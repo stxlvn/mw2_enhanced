@@ -685,6 +685,18 @@ main()
 		case "heliview":
 			heliview();
 			break;
+		case "crosscull":
+			crosscull( true );
+			break;
+		case "crosscull0":
+			crosscull( false );
+			break;
+		case "crosscullw":
+			crosscull( true, true );
+			break;
+		case "headjit":
+			headjit();
+			break;
 		case "downlook":
 			downlook( false );
 			break;
@@ -9114,6 +9126,89 @@ cpfavela()
 	check( !isdefined( level.runner ) || !isalive( level.runner ), "no runner" );
 	qa_shot( "favela" );
 	report( "done" );
+}
+
+// crosscull / crosscull0 (native split screen, a campaign map such as trainer; [native] burst11=-2;burst11n=<n>): does one view's culling take models out of the
+// other view? Vlad 2026-11-27: "the models' geometry still vanishes now and then, even in the middle of both players' pictures; maybe the portal culling". Player 1
+// stands still and looks ahead; player 2 is put 600 units away and turns on the spot all the time (crosscull) or stands still too (crosscull0, the control). A burst
+// of frames is saved meanwhile: with player 1's camera still, what flickers in his half (top) can only come from player 2's view.
+crosscull( turn, wander )
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait 20;
+	p1 = level.player;
+	p2 = level.player2;
+	p1 FreezeControls( true );
+	yaw1 = -77;	// (the same picture in every run: Foley and the soldiers under the range's roof on the Trainer)
+	if ( isdefined( wander ) )
+		yaw1 = 163;	// (the base's buildings, props and wires: no actor in the picture)
+	if ( GetDvar( "mw2coop_qa_yaw1" ) != "" )
+		yaw1 = GetDvarInt( "mw2coop_qa_yaw1" );
+	p1 SetPlayerAngles( ( 0, yaw1, 0 ) );
+	moved = false;
+	for ( dist = 600; dist >= 300 && !moved; dist -= 100 )
+		for ( a = 0; a < 360 && !moved; a += 30 )
+		{
+			spot = p2.origin + AnglesToForward( ( 0, a, 0 ) ) * dist;
+			ground = PlayerPhysicsTrace( spot + ( 0, 0, 48 ), spot - ( 0, 0, 200 ) );
+			if ( abs( ground[ 2 ] - p2.origin[ 2 ] ) > 120 || ground[ 2 ] < spot[ 2 ] - 190 )
+				continue;
+			p2 SetOrigin( ground );
+			moved = true;
+			report( "crosscull: player 2 put " + dist + " units away at " + maps\_mw2coop::vec_text( ground ) + "; player 1 at " + maps\_mw2coop::vec_text( p1.origin ) + " yaw " + int( p1 GetPlayerAngles()[ 1 ] ) );
+		}
+	check( moved, "player 2 was put away from player 1" );
+	p2 FreezeControls( true );
+	wait 2;
+	if ( turn )
+		p2 thread crosscull_turn();
+	if ( isdefined( wander ) )
+		p2 thread crosscull_wander( p1.origin );
+	wait 1;
+	SetDvar( "mw2coop_qa_burst", "1" );
+	wait 6;
+	p2 notify( "crosscull_stop" );
+	report( "done" );
+}
+
+// headjit (any session, single player too): player 1 frozen, looking at yaw -77 (the Trainer's range roof: Foley and soldiers); a burst of frames. The same
+// picture in single player and in split screen tells whether an actor's pose jitter (A-B-A in flickermap.py) is the split's.
+headjit()
+{
+	wait 20;
+	level.player FreezeControls( true );
+	level.player SetPlayerAngles( ( 0, -77, 0 ) );
+	wait 3;
+	SetDvar( "mw2coop_qa_burst", "1" );
+	wait 6;
+	report( "done" );
+}
+
+// player 2 jumps every 0.25 s to another spot 400..2400 units from player 1 (other parts of the map, other cells)
+crosscull_wander( center )
+{
+	self endon( "crosscull_stop" );
+	for ( k = 0; ; k++ )
+	{
+		spot = center + AnglesToForward( ( 0, k * 47, 0 ) ) * ( 400 + ( k * 263 ) % 2000 );
+		ground = PlayerPhysicsTrace( spot + ( 0, 0, 200 ), spot - ( 0, 0, 400 ) );
+		if ( ground[ 2 ] > spot[ 2 ] - 390 )
+			self SetOrigin( ground );
+		wait 0.25;
+	}
+}
+
+crosscull_turn()
+{
+	self endon( "crosscull_stop" );
+	yaw = self GetPlayerAngles()[ 1 ];
+	for ( ;; )
+	{
+		yaw += 6;
+		self SetPlayerAngles( ( 0, yaw, 0 ) );
+		wait 0.05;
+	}
 }
 
 // downlook (any level, MW2COOP_GOD=0; cliffhanger start "camp" as the friend had it): player 1 goes down. A friend's report 2026-11-26: "the weapon goes
