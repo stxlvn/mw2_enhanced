@@ -666,7 +666,8 @@ static void exp11_cycle_shot(IDirect3DDevice9 *dev)
 // [native] perflog=1: where a second of split screen goes (milliseconds, QueryPerformanceCounter): the waits for the renderer's workers, the copying of the contexts' ranges,
 // the two contexts' client frames, the gap between the engine's frames, and the Present hook's work (render thread)
 static LARGE_INTEGER perf_freq;
-static volatile LONGLONG perf_wait, perf_copy, perf_ctx[2], perf_comp, perf_gap_sum, perf_step, perf_aim, perf_sync;
+static volatile LONGLONG perf_wait, perf_copy, perf_ctx[2], perf_comp, perf_gap_sum, perf_step, perf_aim, perf_sync, perf_sunwait, perf_sunwait_max;
+static volatile LONG perf_sunwait_n;
 static volatile LONG perf_swaps, perf_ctx_n[2], perf_comp_n, perf_gap_n, perf_gap_long;
 static LONGLONG perf_gap_max;
 // smoothness ([native] perflog=1): how even the frames are. Buckets in ms: <2, <4, <6, <8, <12, <16, <24, <33, <50, more
@@ -698,10 +699,19 @@ static void perf_report(void)
 		return;
 	double sec = (double)(now - last) / (double)perf_freq.QuadPart, ms = 1000.0 / (double)perf_freq.QuadPart;
 	LONG n0 = perf_ctx_n[0], n1 = perf_ctx_n[1], nc = perf_comp_n, ng = perf_gap_n, sw = perf_swaps;
-	log_printf("native: perf per second: engine frames %.0f (gap %.2f ms), ctx0 frames %ld (%.2f ms each), ctx1 frames %ld (%.2f ms each), swaps %ld (waits %.1f ms, copies %.1f ms, per second in total), present hook %ld frames (%.2f ms each)",
+	log_printf("native: perf per second: engine frames %.0f (gap %.2f ms), ctx0 frames %ld (%.2f ms each), ctx1 frames %ld (%.2f ms each), swaps %ld (worker waits %.1f ms, copies %.1f ms, per second in total), render-thread waits for the sun state %ld (%.1f ms in total, longest %.1f ms), present hook %ld frames (%.2f ms each)",
 		   ng / sec, ng ? (double)perf_gap_sum * ms / ng : 0.0, n0, n0 ? (double)perf_ctx[0] * ms / n0 : 0.0, n1, n1 ? (double)perf_ctx[1] * ms / n1 : 0.0, sw,
-		   (double)perf_wait * ms / sec, (double)perf_copy * ms / sec, nc, nc ? (double)perf_comp * ms / nc : 0.0);
+		   (double)perf_wait * ms / sec, (double)perf_copy * ms / sec, (long)perf_sunwait_n, (double)perf_sunwait * ms / sec, (double)perf_sunwait_max * ms, nc, nc ? (double)perf_comp * ms / nc : 0.0);
 #ifdef _WIN64
+	{ // the pre-made actor DObjs (112, rva 0xf50ec0: one flag byte each, see the speed entity log): a leak shows as a count that only climbs, a full pool as NPCs without a body
+		static int pool_peak;
+		int pool = 0;
+		for (int k = 0; k < 0x70; k++)
+			pool += base[XR64(0xf50ec0) + k] != 0;
+		if (pool > pool_peak)
+			pool_peak = pool;
+		log_printf("native: perf actor DObj pool: %d of 112 in use, peak %d", pool, pool_peak);
+	}
 	if (CFG_ONCE("sndlog", 0)) { // the engine's two sound listeners (rva 0x1a28f48, 0x3c bytes each: origin, active flag at +0x38)
 		const uint8_t *l = base + XR(0x1a28f48);
 		log_printf("native: sound listeners: 0 %s at %.0f %.0f %.0f, 1 %s at %.0f %.0f %.0f", l[0x38] ? "on" : "off", (double)((const float *)l)[0], (double)((const float *)l)[1], (double)((const float *)l)[2],
@@ -741,6 +751,8 @@ static void perf_report(void)
 	perf_gap_max = 0;
 	perf_gap_long = 0;
 	perf_step = perf_aim = perf_sync = 0;
+	perf_sunwait = perf_sunwait_max = 0;
+	perf_sunwait_n = 0;
 	perf_wait = perf_copy = perf_ctx[0] = perf_ctx[1] = perf_comp = perf_gap_sum = 0;
 	perf_swaps = perf_ctx_n[0] = perf_ctx_n[1] = perf_comp_n = perf_gap_n = 0;
 	last = now;
@@ -4643,7 +4655,15 @@ static void ctx_swap_mask(int to, unsigned mask)
 	// The sun state is written by the render thread while it draws a view's frame ([native] sunwait=0 does not wait for it; QA 2026-11-02: player 1 turning moved player
 	// 2's state). In mode 11 player 2's frame is drawn after his draw has swapped back: the range now stays with him until the next swap that takes it (ctx_swap_after_p2_draw).
 	if ((need & (1u << RANGE_SUN)) && CFG_ONCE("sunwait", 1) && CFG_ONCE("sunsplit", SUNSPLIT_DEFAULT)) {
+		const LONGLONG sw0 = perf_on ? perf_now() : 0;
 		render_wait_idle();
+		if (perf_on) { // (QA perflog: the wait for the render thread is counted on its own, it was part of the "copies" before)
+			const LONGLONG d = perf_now() - sw0;
+			perf_sunwait += d, perf_copy -= d; // (taken out of the copies' time: t0 is before the wait)
+			perf_sunwait_n++;
+			if (d > perf_sunwait_max)
+				perf_sunwait_max = d;
+		}
 	}
 #endif
 	uint8_t cent_keep[2 * CENT_SIZE]; // the players' slots, shared by the contexts (cent_share_on; with cent_all_on the whole table stays in place)
@@ -7087,15 +7107,15 @@ static void client_frame_inner(void)
 				perf_gap_hist[perf_bucket((double)g * 1000.0 / (double)perf_freq.QuadPart)]++;
 			if (g > perf_gap_max)
 				perf_gap_max = g;
-			static LONGLONG c0, c1, cp, wt, st; // the counters at the frame before
-			if (perf_freq.QuadPart && g * 1000 > 50 * perf_freq.QuadPart) { // a hitch: what the last frame spent in the mod's parts (the rest is the engine's)
+			static LONGLONG c0, c1, cp, wt, st, sw0, pc0; // the counters at the frame before
+			if (perf_freq.QuadPart && g * 1000 > (LONGLONG)CFG_ONCE("perfhitchms", 30) * perf_freq.QuadPart) { // a hitch: what the last frame spent in the mod's parts (the rest is the engine's)
 				double ms = 1000.0 / (double)perf_freq.QuadPart;
 				perf_gap_long++;
-				log_printf("native: perf hitch: frame %.1f ms; since the frame before: ctx0 %.1f ms, ctx1 %.1f ms, swap copies %.1f ms, worker waits %.1f ms, server steps %.1f ms",
+				log_printf("native: perf hitch: frame %.1f ms; since the frame before: ctx0 %.1f ms, ctx1 %.1f ms, swap copies %.1f ms, worker waits %.1f ms, render-thread waits for the sun state %.1f ms, server steps %.1f ms, present hook %.1f ms",
 					   (double)g * ms, (double)(perf_ctx[0] - c0) * ms, (double)(perf_ctx[1] - c1) * ms, (double)(perf_copy - cp) * ms, (double)(perf_wait - wt) * ms,
-					   (double)(perf_step - st) * ms);
+					   (double)(perf_sunwait - sw0) * ms, (double)(perf_step - st) * ms, (double)(perf_comp - pc0) * ms);
 			}
-			c0 = perf_ctx[0], c1 = perf_ctx[1], cp = perf_copy, wt = perf_wait, st = perf_step;
+			c0 = perf_ctx[0], c1 = perf_ctx[1], cp = perf_copy, wt = perf_wait, st = perf_step, sw0 = perf_sunwait, pc0 = perf_comp;
 		}
 		perf_prev = perf_start = now;
 		perf_report();
@@ -8246,6 +8266,115 @@ static float ctx_camera_yaw(int ctx, int *ok)
 	*ok = 1;
 	return atan2f(fwd[1], fwd[0]) * (180.0f / 3.14159265f);
 }
+// The other player's body: where it is drawn comes from a history of timestamped samples of his cgame playerState origin (cg.predictedPlayerState +0x1c, the point his camera
+// stands on; in a helicopter his seat), not from extrapolating the game's own position with an averaged velocity and a per-draw error fade (that moved with the frame rate and
+// snapped back at every correction; bodyinterpmode=2 below is that code, kept for a comparison).
+// What the engine gives: each context's cgame builds its playerState in every draw of its own, so a context's origin is as new as that context's last draw, and the two contexts
+// draw one after the other: in context 1's pass player 1's sample is of this very frame, in context 0's pass player 2's is of the frame before (the old raw mode drew it one
+// frame late, and only for player 1's view). Each sample is stamped with the sampling context's cg.time (ms of game time: the order, the duplicates and the time resets are told by
+// it) and with the wall clock (QueryPerformanceCounter, seconds) of the pass that noted it (the time line the two contexts share: the draws are in real time and one after the
+// other). Only the pass of the context that owns the state notes it, so the stamp is the moment of its own draw and an older context cannot put old data over a newer sample.
+// A view draws the other body at (now - the delay) on that line, between the two samples that surround it: an interpolation, never an extrapolation. The delay is the newest sample
+// interval, or the age of the newest sample when that is more (the context that draws first sees the other's sample of the frame before): one frame, measured, not a constant,
+// and the same in both views whichever context ran first; at most 0.1 s, past that the body holds. A step of more than 150 units (teleport, respawn, a new level) or a cg.time that went back by more than a second starts the history
+// over. In the vehicle that the scripts name (dvar mw2coop_ride) the newest sample is used as it is, as the raw mode did: the seat's point is the game's own.
+#define BODY_N 8
+typedef struct {
+	double wall;
+	int cg;
+	float o[3];
+} body_sample_t;
+static struct {
+	body_sample_t s[BODY_N];
+	int n;
+	double last_t; // the time on the line the last draw of a view used (it never goes back)
+} body_hist[2];
+static void body_note(int p, double now)
+{
+	const int cg = *(const int *)(base + RVA_CG_TIME);
+	const float *o = (const float *)(base + RVA_CG_PS + 0x1c);
+	if (o[0] == 0.0f && o[1] == 0.0f)
+		return;
+	if (p < 0 || p > 1)
+		return;
+	typeof(body_hist[0]) *h = &body_hist[p];
+	if (h->n) {
+		body_sample_t *l = &h->s[h->n - 1];
+		if (cg < l->cg) {
+			if (l->cg - cg <= 1000)
+				return; // older than what is held
+			h->n = 0;       // game time went back: a new level, a reset
+			h->last_t = 0.0;
+		} else if (cg == l->cg) {
+			return; // the same state again (more than one pass in a draw)
+		} else {
+			const float d0 = o[0] - l->o[0], d1 = o[1] - l->o[1], d2 = o[2] - l->o[2];
+			if (d0 * d0 + d1 * d1 + d2 * d2 > 150.0f * 150.0f) {
+				h->n = 0; // a teleport or a respawn: no interpolation across it
+				h->last_t = 0.0;
+			}
+		}
+	}
+	if (h->n == BODY_N) {
+		memmove(&h->s[0], &h->s[1], sizeof(h->s[0]) * (BODY_N - 1));
+		h->n--;
+	}
+	body_sample_t *n = &h->s[h->n++];
+	n->wall = now;
+	n->cg = cg;
+	memcpy(n->o, o, 12);
+}
+// Player p's body at wall time `now` for a view; 0 when there is no sample. raw: the newest sample as it is.
+static int body_eval(int p, double now, int raw, float out[3], double *lag_ms, int *mode)
+{
+	typeof(body_hist[0]) *h = &body_hist[p];
+	*lag_ms = 0.0;
+	*mode = 0;
+	if (h->n <= 0)
+		return 0;
+	const body_sample_t *n1 = &h->s[h->n - 1];
+	if (raw || h->n == 1) {
+		memcpy(out, n1->o, 12);
+		return 1;
+	}
+	const body_sample_t *n0 = &h->s[h->n - 2];
+	double gap = n1->wall - n0->wall;
+	if (gap < 0.002)
+		gap = 0.002;
+	if (gap > 0.05)
+		gap = 0.05;
+	// the delay is the newest interval or, when the other context's draw is older than that (it ran first in the frame), the age of its newest sample: then both views
+	// are one frame behind, whichever context ran first, and neither extrapolates (an extrapolation overshot and snapped back at every stop)
+	double delay = now - n1->wall;
+	if (delay < gap)
+		delay = gap;
+	if (delay > 0.1)
+		delay = 0.1;
+	double t = now - delay;
+	if (t < h->last_t)
+		t = h->last_t; // (the view's own time only goes forward)
+	h->last_t = t;
+	*lag_ms = (now - t) * 1000.0;
+	if (t <= h->s[0].wall) {
+		memcpy(out, h->s[0].o, 12);
+		*mode = 1;
+		return 1;
+	}
+	for (int i = h->n - 1; i >= 1; i--) {
+		const body_sample_t *a = &h->s[i - 1], *b = &h->s[i];
+		if (a->wall <= t && t <= b->wall) {
+			const double span = b->wall - a->wall;
+			const float f = span > 1e-6 ? (float)((t - a->wall) / span) : 1.0f;
+			for (int k = 0; k < 3; k++)
+				out[k] = a->o[k] + (b->o[k] - a->o[k]) * f;
+			*mode = 2;
+			return 1;
+		}
+	}
+	memcpy(out, n1->o, 12); // later than the newest sample (no new state for 0.1 s: a stalled draw): it holds
+	*mode = 3;
+	return 1;
+}
 static void pass2_hook(unsigned lc)
 {
 	if (ctx_current == 1 && CFG_ONCE("p2skip", 0)) // QA: context 1 draws no other-player body (is a stray mesh player 1's body?)
@@ -8284,10 +8413,48 @@ static void pass2_hook(unsigned lc)
 		// The game's position of his body (his own-entity write, the snapshot's while he rides something) is carried on between two snapshots at the speed of the last two:
 		// no lag behind what he rides and no tie to his camera (the camera's own sway shook both bodies, owner 2026-11-16). On foot the position changes every frame and this
 		// leaves it as it is. A jump of more than 300 units (a teleport) starts over; past 150 ms without a new position it holds.
-		static float last_go[2][3], vel[2][3], written[2][3], err[2][3];
+		// [native] bodyinterpmode (a key of its own: the old bodysrc is not read, a stale value of it in settings.ini does nothing): 1 (default) the timestamped history above; 0 the newest cgame playerState origin as it is (the old raw mode); 2 the game's position carried on with an
+		// averaged velocity and a per-draw error fade (the old bodylerp, kept for a comparison; its ridefix is in it, off)
+		const int bodyinterpmode_cfg = CFG_ONCE("bodyinterpmode", 1);
+		const int bodyinterpmode = bodyinterpmode_cfg == 0 || bodyinterpmode_cfg == 2 ? bodyinterpmode_cfg : 1; // (anything else is the verified mode)
+		static float written[2][3]; // (what was put in the slot last: the legacy path tells its own write from the game's)
+		const float *go = (const float *)(slot + CF_ORG0 * 4);
+		double ahead = 1.0;
+		float po[3] = {go[0], go[1], go[2]};
+		LARGE_INTEGER qc, qf;
+		QueryPerformanceCounter(&qc);
+		QueryPerformanceFrequency(&qf);
+		const double now = (double)qc.QuadPart / (double)qf.QuadPart;
+		if (bodyinterpmode != 2) {
+			// this context's own state is noted here, the other one's was noted in its own pass (see body_note); both views read the same two histories
+			body_note(ctx_current, now);
+			char rv[16] = "";
+			const int ride = game_dvar_raw("mw2coop_ride", rv, sizeof(rv)) && rv[0] ? atoi(rv) : -1;
+			double lag = 0.0;
+			int how = 0;
+			float q[3];
+			if (bodyinterpmode == 1 && body_eval(other, now, ride >= 2 && ride < 2048, q, &lag, &how))
+				memcpy(po, q, 12);
+			else if (body_eval(other, now, 1, q, &lag, &how))
+				memcpy(po, q, 12);
+			else
+				ahead = 0.0; // no state of his yet: the slot stays as the game wrote it
+			if (CFG_ONCE("bodylog", 0) == 3) { // QA: per view and per player: the newest sample's game time and age, how the origin was found, and its distance from the newest sample
+				static unsigned bn[2];
+				typeof(body_hist[0]) *h = &body_hist[other];
+				if (h->n && bn[ctx_current] < 120 && ++bn[ctx_current] % 15 == 0) {
+					const body_sample_t *n1 = &h->s[h->n - 1];
+					const float dx = po[0] - n1->o[0], dy = po[1] - n1->o[1], dz = po[2] - n1->o[2];
+					log_printf("native: bodyhist view %d of player %d: %d samples, newest cg %d (%.1f ms old), delay %.1f ms, %s, %.2f units from the newest%s", ctx_current, other, h->n, n1->cg,
+						   (now - n1->wall) * 1000.0, lag, how == 2 ? "interpolated" : how == 1 ? "before the oldest" : how == 3 ? "held" : "newest",
+						   (double)sqrtf(dx * dx + dy * dy + dz * dz), ride >= 2 && ride < 2048 ? " (vehicle)" : "");
+				}
+			}
+		} else {
+		static float last_go[2][3], vel[2][3], err[2][3];
 		const float *slot_o = (const float *)(slot + CF_ORG0 * 4);
 		// (what is there may be our own write of the last frame, when nothing wrote the slot since: then the game's position is the one we had)
-		const float *go = memcmp(slot_o, written[other], 12) == 0 ? last_go[other] : slot_o;
+		go = memcmp(slot_o, written[other], 12) == 0 ? last_go[other] : slot_o;
 		static double last_t[2];
 		LARGE_INTEGER qc, qf;
 		QueryPerformanceCounter(&qc);
@@ -8323,12 +8490,12 @@ static void pass2_hook(unsigned lc)
 			memcpy(last_go[other], go, 12);
 			last_t[other] = now;
 		}
-		double ahead = now - last_t[other];
+		ahead = now - last_t[other];
 		if (ahead > 0.15)
 			ahead = 0.15;
 		for (int k = 0; k < 3; k++)
 			err[other][k] *= 0.6f; // (per draw of this view)
-		float po[3] = {go[0] + vel[other][0] * (float)ahead + err[other][0], go[1] + vel[other][1] * (float)ahead + err[other][1], go[2] + vel[other][2] * (float)ahead + err[other][2]};
+		po[0] = go[0] + vel[other][0] * (float)ahead + err[other][0], po[1] = go[1] + vel[other][1] * (float)ahead + err[other][1], po[2] = go[2] + vel[other][2] * (float)ahead + err[other][2];
 		// Riding a vehicle the scripts name (dvar mw2coop_ride: its entity number, set while the players sit in it): the body is held to it as the level's men are (owner: "the
 		// way he is fixed to the helicopter", MacTavish beside the players): the game's position of the body moved by what the vehicle has moved since the same snapshot, i.e. the
 		// vehicle's drawn position minus its current state's (both of the snapshot the body's position is of). No extrapolation then.
@@ -8360,13 +8527,6 @@ static void pass2_hook(unsigned lc)
 				}
 			}
 		}
-		// [native] bodysrc=1 (default; owner, 2026-11-16: "put the players' seating back as it was"): his cgame playerState origin (cg.predictedPlayerState +0x1c, every frame: in a
-		// helicopter the point of his seat); 2: the game's position carried on as above
-		if (CFG_ONCE("bodysrc", 1) == 1) {
-			const float *pso = (const float *)(ctx_store[other][0] + (RVA_CG_PS - RANGE_RVA(0)) + 0x1c);
-			if (pso[0] != 0.0f || pso[1] != 0.0f)
-				po[0] = pso[0], po[1] = pso[1], po[2] = pso[2];
-			ahead = 1.0; // (written)
 		}
 		if (ahead > 0.0) {
 			static const int offs[3] = {CF_ORG0 * 4, CF_ORG1 * 4, CF_ORG2 * 4}; // the pose's origin, the current and the next state's origin
