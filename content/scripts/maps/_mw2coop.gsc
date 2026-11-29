@@ -165,6 +165,7 @@ main()
 	state( "level " + level.script + ", start dvar '" + GetDvar( "start" ) + "', qa '" + GetDvar( "mw2coop_qa" ) + "'" );
 
 	thread no_saves();
+	thread watch_downed_autosaves();	// never write a campaign checkpoint while a co-op player is down
 	fov_pilot( undefined );	// a level that ended in a pilot's view must not leave it on
 	friendly_fire_setting();
 	// Endgame's boat chase has its own no-friendly-fire rule, independent of the lobby setting.
@@ -389,6 +390,96 @@ no_saves()
 	SetSavedDvar( "sv_saveOnStartMap", false );
 	if ( isdefined( level.flag ) && isdefined( level.flag[ "disable_autosaves" ] ) )
 		flag_set( "disable_autosaves" );
+}
+
+// A downed player is a recoverable state, not a valid campaign checkpoint state. Keep the
+// game's own autosave gate closed for as long as either co-op player has coop_downed set. The
+// flag is only cleared if this watcher set it; mw2coop_saves=0 and level-specific save locks stay
+// untouched.
+watch_downed_autosaves()
+{
+	level endon( "mw2coop_level_end" );
+	wait 0.1;	// let no_saves() install its permanent lock first, if the user disabled saves
+	for ( ;; )
+	{
+		if ( any_player_downed() )
+			hold_autosaves_for_downed();
+		else
+			release_autosaves_after_downed();
+		wait 0.05;
+	}
+}
+
+any_player_downed()
+{
+	if ( isdefined( level.player ) && is_downed( level.player ) )
+		return true;
+	if ( isdefined( level.player2 ) && is_downed( level.player2 ) )
+		return true;
+	return false;
+}
+
+hold_autosaves_for_downed()
+{
+	if ( !flag_exist( "disable_autosaves" ) || flag( "disable_autosaves" ) )
+		return;
+	flag_set( "disable_autosaves" );
+	level.mw2coop.downed_autosaves_held = true;
+	state( "autosaves held: a co-op player is down" );
+}
+
+release_autosaves_after_downed()
+{
+	if ( !isdefined( level.mw2coop.downed_autosaves_held ) || !level.mw2coop.downed_autosaves_held
+		|| any_player_downed() || level.mw2coop.failing || level.mw2coop.completing )
+		return;
+	if ( flag_exist( "disable_autosaves" ) )
+		flag_clear( "disable_autosaves" );
+	level.mw2coop.downed_autosaves_held = false;
+	state( "autosaves released: both co-op players are up" );
+}
+
+// Called before any custom checkpoint is recorded and, for section checkpoints, before the
+// level's section function runs. This also protects native autosaves that the section takes.
+// maps\_coop::player_coop_revive_self() is the same revive path exercised by QA sceneskill and
+// downlook; do not invent a second way of clearing coop_downed or restoring the player's state.
+checkpoint_prepare_players( name )
+{
+	if ( !is_campaign_coop() || !isdefined( level.mw2coop ) || !any_player_downed() )
+		return true;
+	if ( level.mw2coop.failing || level.mw2coop.completing )
+		return false;
+	hold_autosaves_for_downed();
+	if ( isdefined( level.player2 ) && is_downed( level.player ) && is_downed( level.player2 ) )
+	{
+		state( "checkpoint " + name + " not saved: both players are down and the mission is failing" );
+		return false;
+	}
+	foreach ( player in level.players )
+	{
+		if ( IsAlive( player ) && is_downed( player ) )
+		{
+			state( "checkpoint " + name + ": automatically reviving " + player_label( player ) + " before saving" );
+			player maps\_coop::player_coop_revive_self();
+		}
+	}
+	for ( waited = 0; waited < 100; waited++ )	// up to 5 s for the normal revive sequence to finish
+	{
+		if ( !any_player_downed() )
+			break;
+		if ( level.mw2coop.failing || level.mw2coop.completing )
+			return false;
+		wait 0.05;
+	}
+	if ( any_player_downed() || level.mw2coop.failing || level.mw2coop.completing )
+	{
+		state( "checkpoint " + name + " not saved: a player did not finish reviving" );
+		return false;
+	}
+	waittillframeend;	// let the revive cleanup finish before snapshots or level autosave code runs
+	release_autosaves_after_downed();
+	state( "checkpoint " + name + ": both players are up; saving may proceed" );
+	return true;
 }
 
 // --------------------------------------------------------------------------------------------
@@ -1310,6 +1401,8 @@ checkpoint_wait( index, cp )
 		return;
 	if ( just_started_at_checkpoint() )
 		return;
+	if ( !checkpoint_prepare_players( cp.start ) )
+		return;
 	level.mw2coop.checkpoint = index;
 	SetDvar( "start", cp.start );
 	state( "checkpoint " + cp.start );
@@ -1395,9 +1488,14 @@ section_reached( name, leader, by_table )
 		state( "checkpoint " + name + " not taken: " + GetTime() + " ms after the start at " + level.start_point + " (the start function's own flags and the sections it skips)" );
 		return;
 	}
-	level.mw2coop.section = index;
 	if ( start_is_dev( name ) )
+	{
+		level.mw2coop.section = index;
 		return;
+	}
+	if ( !checkpoint_prepare_players( name ) )
+		return;
+	level.mw2coop.section = index;
 	rank = note_checkpoint_rank();
 	SetDvar( "start", name );
 	state( "checkpoint " + name + " (section " + index + ")" );

@@ -2,6 +2,7 @@
 // deterministic). Chosen before launch with the dvar mw2coop_qa on BOTH machines:
 //   intro    - player 2 joins player 1 at the range, same weapons, not player 1's rifle
 //   restart  - reach a checkpoint, down both players, expect a restart at that checkpoint
+//   cpdown   - down one player just before checkpoint preparation; he is revived before saving
 //   end      - (launch with "start end") run the ending, expect both machines on the next mission
 //   resume   - (qa_pair.sh resume @continue) both machines start at the saved checkpoint
 //   god      - with god mode on, heavy damage downs neither player
@@ -386,6 +387,9 @@ main()
 			break;
 		case "cpcheck":
 			cpcheck();
+			break;
+		case "cpdown":
+			cpdown();
 			break;
 		case "cprestart":
 			cprestart();
@@ -1820,6 +1824,28 @@ cpcheck()
 	report( level.script + ": " + pairs.size + " checkpoint flags" );
 	foreach ( p in pairs )
 		check( isdefined( level.flag[ p[ 0 ] ] ), "flag " + p[ 0 ] + " (" + p[ 1 ] + ") exists" );
+	report( "done" );
+}
+
+// cpdown: a player who is downed just before a checkpoint is raised through the normal revive
+// path before the checkpoint can be written. The autosave gate is held while he is down and
+// restored only if it was not already held by the level or mw2coop_saves=0.
+cpdown()
+{
+	common_checks();
+	wait 1;
+	has_save_gate = flag_exist( "disable_autosaves" );
+	gate_was_set = has_save_gate && flag( "disable_autosaves" );
+	level.player2 DoDamage( level.player2.health + 500, level.player2.origin );
+	wait 1;
+	check( maps\_mw2coop::is_downed( level.player2 ), "player 2 is down before checkpoint preparation" );
+	if ( has_save_gate )
+		check( flag( "disable_autosaves" ), "native autosaves are held while player 2 is down" );
+	ready = maps\_mw2coop::checkpoint_prepare_players( "QA" );
+	check( ready, "checkpoint preparation completes after the revive" );
+	check( !maps\_mw2coop::is_downed( level.player ) && !maps\_mw2coop::is_downed( level.player2 ), "both players are up before checkpoint saving" );
+	if ( has_save_gate && !gate_was_set )
+		check( !flag( "disable_autosaves" ), "the temporary autosave lock is released after the revive" );
 	report( "done" );
 }
 
