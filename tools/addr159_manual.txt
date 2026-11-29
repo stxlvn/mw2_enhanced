@@ -49,7 +49,7 @@
 0x17eb4e4 -> 0x0    # STEAM_LOBBY_FAIL_NODE: no mapping for the iw4x-sp 1.0.159 exe yet (0: the feature stays off there)
 0x1c8ed9c -> 0x0    # RVA_RENDER_WIDTH: no mapping for the iw4x-sp 1.0.159 exe yet
 0x1c8eda0 -> 0x0    # RVA_RENDER_HEIGHT: no mapping for the iw4x-sp 1.0.159 exe yet
-0x86920 -> 0x0    # RVA_CLIENT_COMMAND: no mapping for the iw4x-sp 1.0.159 exe yet (the delivery is off there)
+0x86920 -> 0xdf4b0    # RVA_CLIENT_COMMAND: map159 finds no unique match; the ring delivery 0x4c6f30 (159: 0x4b13c0) calls thunk 0x448950 -> 0x486920, in 159 thunk 0x4264f0 -> 0x4df4b0 (same prologue)
 0xd0450 -> 0x18ce0    # RVA_LOAD_LEVEL_ZONES (zones.c)
 0x9edb0 -> 0xcfc90    # RVA_DB_LOAD_XASSETS (zones.c)
 0x330510 -> 0x333510    # RVA_POOL_SIZES (zones.c)

@@ -7558,11 +7558,17 @@ static void ctx1_deliver_commands(void)
 {
 	static unsigned fn_rva = ~0u;
 	if (fn_rva == ~0u)
-		fn_rva = RVA_CLIENT_COMMAND; // (0 in the iw4x-sp profile: tools/gen_addr159.py cannot map it, the delivery is off there)
+		fn_rva = RVA_CLIENT_COMMAND; // (the iw4x-sp 1.0.159 exe: VA 0x4df4b0, tools/addr159_manual.txt; it was unmapped until 2026-11-29)
 	uint8_t *clc = ctx_store[1][6];
-	if (!clc || !fn_rva || !CFG_ONCE("p1cmds", 1))
+	if (!clc)
 		return;
 	int *seq = (int *)(clc + CLC_SEQ), *ack = (int *)(clc + CLC_ACK);
+	// Without a delivery the ring still has to be emptied: its texts are queued with nobody acknowledging them, and at 128 the engine ends the game with "Reliable
+	// command buffer overflow" (a player's report 2026-11-29, iw4x-sp split screen: the client dropped after 128 key presses of player 2's, then hung on the error).
+	if (!fn_rva || !CFG_ONCE("p1cmds", 1)) {
+		*ack = *seq;
+		return;
+	}
 	if (!ctx1_clc_synced) { // the ring was copied from context 0's at the init: what was pending there is not player 2's
 		*ack = *seq;
 		ctx1_clc_synced = 1;

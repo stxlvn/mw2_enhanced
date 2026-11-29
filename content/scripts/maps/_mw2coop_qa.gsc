@@ -697,6 +697,9 @@ main()
 		case "headjit":
 			headjit();
 			break;
+		case "p2ring":
+			p2ring();
+			break;
 		case "downlook":
 			downlook( false );
 			break;
@@ -9169,6 +9172,27 @@ crosscull( turn, wander )
 	SetDvar( "mw2coop_qa_burst", "1" );
 	wait 6;
 	p2 notify( "crosscull_stop" );
+	report( "done" );
+}
+
+// p2ring (native split screen, e.g. the iw4x-sp client on trainer): player 2's pad presses 240 buttons in 60 s (d-pad, X, Y, LB). Each action queues "n <index>"
+// in his reliable command ring; undelivered, the ring ran over at 128 and the game ended with "Reliable command buffer overflow" and hung (a player's report
+// 2026-11-29, iw4x-sp: src/native.c ctx1_deliver_commands had no ClientCommand address there). The session must go on; the log shows the deliveries.
+p2ring()
+{
+	level.mw2coop_no_follow = true;
+	wait 20;
+	masks = strtok( "1 4 8 16384 32768 256 2", " " );
+	for ( i = 0; i < 240; i++ )
+	{
+		SetDvar( "mw2coop_qa_pad2", "0 0 0 0 " + masks[ i % masks.size ] + " 0 0 0" );
+		wait 0.1;
+		SetDvar( "mw2coop_qa_pad2", "0 0 0 0 0 0 0 0" );
+		wait 0.15;
+		if ( level.players.size != 2 )
+			break;
+	}
+	check( level.players.size == 2, "both players still in the level after " + i + " presses of player 2" );
 	report( "done" );
 }
 
