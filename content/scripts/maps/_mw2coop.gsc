@@ -167,6 +167,9 @@ main()
 	thread no_saves();
 	fov_pilot( undefined );	// a level that ended in a pilot's view must not leave it on
 	friendly_fire_setting();
+	// Endgame's boat chase has its own no-friendly-fire rule, independent of the lobby setting.
+	if ( level.script == "af_chase" )
+		maps\_mw2coop_boat::start_damage_protection();
 	flag_init( "mw2coop_regrouped" );
 	thread regroup_after_start();
 	thread edge_guard();
@@ -1136,6 +1139,7 @@ sync_weapons()
 		// (also when both ride something and player 1 has his weapon there: the Gulag fly-in gives player 1 the scoped M14 to shoot from the helicopter, player 2 sat beside him with
 		// empty hands; owner, 2026-11-16: "the bottom player should get a weapon", "not only this level")
 		// (not while he flies the Predator: maps\_remotemissile unlinks him and turns his weapons off for the missile's flight, and gives his weapon back itself)
+		// This recovery takes the leader's current weapon, so it is disabled when each player keeps his own inventory.
 		// (not in the middle of a weapon change of his own: a pickup from the ground leaves his hands "none" for about 350 ms between the weapon he drops and the
 		// one he takes, and the key pressed then switched him from the picked weapon to the next one: a player's friend "could not pick weapons up, the game
 		// switched them for him", 2026-11-25, QA deadpick3 with network co-op. The hands must stay empty for 1 s, and not within 2 s of a change of his weapons
@@ -1149,7 +1153,7 @@ sync_weapons()
 			level.mw2coop_p2_inv = inv2;
 		}
 		level.mw2coop_p1_inv = now1;
-		if ( level.player2 GetCurrentWeapon() == "none" && ( !level.player2 IsLinked() || level.player IsLinked() )
+		if ( level.mw2coop_weapon_sync != "own" && level.player2 GetCurrentWeapon() == "none" && ( !level.player2 IsLinked() || level.player IsLinked() )
 			&& ( !isdefined( level.mw2coop_p2_inv_at ) || GetTime() - level.mw2coop_p2_inv_at >= 2000 ) && !is_downed( level.player2 ) && !is_downed( level.player ) && level.player GetCurrentWeapon() != "none" && level.player2 GetWeaponsListPrimaries().size > 0
 			&& !isdefined( level.player2.is_flying_missile ) && !( isdefined( level.player2.is_controlling_UAV ) && level.player2.is_controlling_UAV ) )
 		{
@@ -1981,8 +1985,9 @@ friendly_fire_setting()
 		return;
 	}
 	SetSavedDvar( "g_friendlyfireDamageScale", 0 );
-	foreach ( player in level.players )
-		player thread give_back_partner_damage();
+	if ( level.script != "af_chase" || !isdefined( level.player2 ) )	// af_chase installs its owner-aware watcher when both co-op players are present
+		foreach ( player in level.players )
+			player thread give_back_partner_damage();
 	state( "friendly fire between players off" );
 }
 

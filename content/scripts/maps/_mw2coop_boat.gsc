@@ -6,8 +6,9 @@
 //
 // Owner's design (2026-10-21): whoever mounts the boat first drives it (the level's player,
 // level.mw2coop_lead, every level.player of the chase); the other player rides in the boat as a
-// gunner with his own weapons and normal damage. Nobody can revive anyone in the boat, so a
-// player going down there is the single player death: the boat flips and the mission fails.
+// gunner and keeps his own Mini-Uzi. On this mission the two co-op players cannot hurt each other
+// or Price, and the front passenger is invulnerable for the ride: he cannot steer the boat and
+// cannot be revived if he goes down. The driver remains vulnerable, as in the original chase.
 #include common_scripts\utility;
 #include maps\_utility;
 #using_animtree( "generic_human" );
@@ -29,6 +30,111 @@ player_name( player )
 	if ( player == level.player )
 		return "player 1";
 	return "player 2";
+}
+
+// --------------------------------------------------------------------------------------------
+// Mission-specific damage protection
+
+// Called from maps\_mw2coop::main() at the start of af_chase, not from the boat trigger: neither
+// player should be able to hurt the other or Price at any point in this mission. The next level's
+// normal friendly_fire_setting() restores the lobby's choice.
+start_damage_protection()
+{
+	if ( !coop() || isdefined( level.mw2coop_af_chase_damage_protection ) )
+		return;
+	level.mw2coop_af_chase_damage_protection = true;
+	// Each player keeps his own weapons on this level. In particular, do not mirror the driver's
+	// RPD or auto-switch the linked passenger to the driver's current weapon.
+	level.mw2coop_weapon_sync = "own";
+	SetSavedDvar( "g_friendlyfireDamageScale", 0 );
+	// At scale 0 the engine can still apply one point per hit. Use the mission-specific watcher
+	// for both lobby settings: it also recognizes damage attributed to a player-owned script weapon.
+	foreach ( player in level.players )
+		player thread return_partner_damage();
+	level thread wait_for_price_damage_guard();
+	maps\_mw2coop::state( "af_chase: own weapon inventories; partner damage disabled; player damage to Price returned" );
+}
+
+// Price can be assigned by the level script after the co-op framework's main() has started.
+wait_for_price_damage_guard()
+{
+	level endon( "mw2coop_level_end" );
+	for ( ;; )
+	{
+		if ( isdefined( level.price ) )
+		{
+			level.price thread return_player_damage_to_price();
+			return;
+		}
+		wait 0.05;
+	}
+}
+
+// Resolve a damage source back to one of the two local players. Normal bullets report the
+// player directly; mounted/scripted weapons may report their turret or proxy entity instead.
+// Follow only explicit ownership links, so enemy AI and enemy boats remain valid damage sources.
+player_damage_source( attacker )
+{
+	for ( depth = 0; depth < 3; depth++ )
+	{
+		if ( !isdefined( attacker ) )
+			return undefined;
+		if ( attacker == level.player || attacker == level.player2 )
+			return attacker;
+		next = undefined;
+		if ( isdefined( attacker.code_classname ) && attacker.code_classname == "misc_turret" )
+			next = attacker GetTurretOwner();
+		if ( !isdefined( next ) && isdefined( attacker.owner ) )
+			next = attacker.owner;
+		if ( !isdefined( next ) || next == attacker )
+			return undefined;
+		attacker = next;
+	}
+	return undefined;
+}
+
+// The engine can still apply residual damage at zero friendly-fire scale. Undo only damage
+// attributed to the other co-op player (directly or through a player-owned script weapon).
+return_partner_damage()
+{
+	self endon( "death" );
+	level endon( "mw2coop_level_end" );
+	partner = maps\_mw2coop::other_player( self );
+	for ( ;; )
+	{
+		self waittill( "damage", amount, attacker );
+		if ( !isdefined( amount ) || amount <= 0 )
+			continue;
+		if ( player_damage_source( attacker ) != partner )
+			continue;
+		if ( isdefined( self.maxhealth ) )
+			self.health = int( min( self.maxhealth, self.health + amount ) );
+		else
+			self.health += amount;
+	}
+}
+
+// Do not make Price invulnerable to the enemy boats: only undo damage attributed to one of the
+// two local co-op players, including damage routed through a player-owned script weapon. The
+// damage notify is emitted after health is reduced, so adding that amount back preserves his
+// previous health without changing enemy damage behavior.
+return_player_damage_to_price()
+{
+	self endon( "death" );
+	level endon( "mw2coop_level_end" );
+	for ( ;; )
+	{
+		self waittill( "damage", amount, attacker );
+		source = player_damage_source( attacker );
+		if ( !isdefined( source ) )
+			continue;
+		if ( !isdefined( amount ) || amount <= 0 )
+			continue;
+		if ( isdefined( self.maxhealth ) )
+			self.health = int( min( self.maxhealth, self.health + amount ) );
+		else
+			self.health += amount;
+	}
 }
 
 // --------------------------------------------------------------------------------------------
@@ -59,6 +165,22 @@ boat_boarded()
 		passenger thread passenger_ride( level.players_boat );
 }
 
+// self: the front passenger. Some mission scripts toggle invulnerability during the chase,
+// so keep it enabled while he is the boat passenger. Stop it explicitly at the waterfall.
+maintain_boat_passenger_invulnerability()
+{
+	self endon( "death" );
+	self endon( "mw2coop_boat_invulnerability_end" );
+	level endon( "mw2coop_level_end" );
+	for ( ;; )
+	{
+		self EnableInvulnerability();
+		if ( self.health < self.maxhealth )
+			self.health = self.maxhealth;
+		wait 0.05;
+	}
+}
+
 // self: the passenger. He lies at the bow as Price does, with Price's own boat animations
 // (maps\_zodiac_ai): Price's "left" pose lies on the right tube and aims ahead and across to the
 // left, "right" is the mirror. In co-op Price keeps his "left" pose (price_keeps_tube) and the
@@ -74,6 +196,11 @@ passenger_ride( boat )
 	self endon( "death" );
 	level endon( "mw2coop_level_end" );
 	boat endon( "death" );
+	// The front passenger cannot steer and has no revive path in this sequence. Keep only this
+	// player invulnerable for the boat ride; the driver remains subject to normal mission damage.
+	self.mw2coop_boat_invulnerable = true;
+	self EnableInvulnerability();
+	self thread maintain_boat_passenger_invulnerability();
 	pose = other_pose( price_pose() );
 	body = Spawn( "script_model", boat GetTagOrigin( "tag_guy2" ) );
 	body.angles = boat GetTagAngles( "tag_guy2" );
@@ -97,6 +224,10 @@ passenger_ride( boat )
 	// The body is hidden from himself, as the game does for a dog attack's drone
 	// (animscripts\dog\dog_combat PlayerView_Show)
 	self maps\_utility::SetModelFunc( undefined );
+	// SetModelFunc removes the passenger's player model, but the first-person hands must remain
+	// available for his current weapon. Do this synchronously: after fast_restart the second
+	// cgame context can start drawing before sync_weapons()' periodic viewmodel copy runs.
+	sync_passenger_viewmodel( self );
 	body hideOnClient( self );
 	// without his model his name floated far ahead of the boat on the driver's screen: no names
 	// in the boat (the DLL draws them at size 0, as in the knife fight)
@@ -121,7 +252,6 @@ passenger_ride( boat )
 	self.mw2coop_boat_ignore_random = isdefined( self.baseIgnoreRandomBulletDamage ) && self.baseIgnoreRandomBulletDamage;
 	self.baseIgnoreRandomBulletDamage = true;
 	self.IgnoreRandomBulletDamage = true;
-	self thread passenger_weapon();
 	// he starts looking ahead over the bow, as Price does when he has nobody to shoot at
 	self SetPlayerAngles( ( 0, boat.angles[ 1 ], 0 ) );
 	// his camera covers a half circle, 90 degrees either way of the seat's centre, and the seat's
@@ -135,6 +265,14 @@ passenger_ride( boat )
 	// down, so little of that
 	self PlayerLinkTo( seat, "tag_origin", 0.8, 90, 90, 20, 15 );
 	self SetPlayerAngles( ( 0, boat.angles[ 1 ], 0 ) );	// ahead over the bow again once he is linked (the link eased his view toward the arc's centre)
+	if ( !self HasWeapon( "uzi" ) )
+	{
+		self GiveWeapon( "uzi" );
+		self GiveMaxAmmo( "uzi" );
+	}
+	if ( self GetCurrentWeapon() != "uzi" )
+		self SwitchToWeapon( "uzi" );
+	maps\_mw2coop::state( "boat: passenger keeps the Mini-Uzi as his active weapon (other weapons remain available)" );
 	self thread body_aims( body, boat );
 	maps\_mw2coop::state( "boat: " + player_name( self ) + " lies at the bow in the " + pose + " pose (" + seat_text( boat, seat.origin ) + "; Price in the " + price_pose() + " pose)" );
 	for ( ;; )
@@ -242,22 +380,26 @@ eye_seat( body )
 	return body GetTagOrigin( "tag_eye" ) + AnglesToForward( body GetTagAngles( "tag_eye" ) ) * 6 - ( 0, 0, 35 );
 }
 
-// self: the passenger. His gun is an M4A1 with the under-barrel grenade launcher, not the Uzi of
-// the zodiac (owner, 2026-11-10). The level's own weapon sync gave him player 1's Uzi; the M4A1
-// grenadier is Price's weapon (aitype ally_hero_price_afghan_ar), so the level has it loaded.
-passenger_weapon()
+// Keep the passenger's first-person hands initialized when his third-person model is removed.
+// SetModelFunc(undefined) and a fast_restart can leave the passenger without hands for a frame;
+// the general sync_weapons() watcher is periodic and may run too late for cgame 1.
+sync_passenger_viewmodel( passenger )
 {
-	self endon( "death" );
-	level endon( "mw2coop_level_end" );
-	weapon = "m4_grenadier";
-	if ( !self HasWeapon( weapon ) )
-		self GiveWeapon( weapon );
-	self GiveMaxAmmo( weapon );
-	if ( self HasWeapon( "uzi" ) )
-		self TakeWeapon( "uzi" );
-	self SwitchToWeapon( weapon );
-	maps\_mw2coop::state( "boat: " + player_name( self ) + " holds " + weapon + " (" + self GetCurrentWeapon() + " now)" );
+	driver = level.mw2coop_lead;
+	if ( !isdefined( driver ) || driver == passenger )
+		driver = maps\_mw2coop::other_player( passenger );
+	if ( !isdefined( driver ) )
+		return false;
+	hands = driver GetViewModel();
+	if ( hands == "" )
+		return false;
+	if ( passenger GetViewModel() != hands )
+		passenger SetViewModel( hands );
+	return true;
 }
+
+// The passenger keeps the Mini-Uzi the level has already given him. Do not equip Price's
+// m4_grenadier here: it belongs to the NPC and must remain his weapon.
 
 // self: the passenger. His body aims where he looks, as Price's aims at his target
 // (maps\_zodiac_ai::updateBoatAim()).
@@ -337,7 +479,7 @@ passenger()
 // --------------------------------------------------------------------------------------------
 // Death in the boat
 
-// flip_when_player_dies(), in place of the player's death: either player going down (or dying).
+// flip_when_player_dies(), in place of the player's death: the driver going down or a scripted death.
 boat_rider_down()
 {
 	if ( !coop() )
@@ -403,6 +545,12 @@ passenger_over_edge()
 		p.IgnoreRandomBulletDamage = p.mw2coop_boat_ignore_random;
 		p.mw2coop_boat_maxhealth = undefined;
 	}
+	if ( isdefined( p.mw2coop_boat_invulnerable ) )
+	{
+		p notify( "mw2coop_boat_invulnerability_end" );
+		p DisableInvulnerability();
+		p.mw2coop_boat_invulnerable = undefined;
+	}
 	maps\_mw2coop::state( "boat: over the waterfall" );
 }
 
@@ -413,6 +561,12 @@ passenger_underwater( linkent )
 	p = passenger();
 	if ( !isdefined( p ) || !IsAlive( p ) )
 		return;
+	if ( isdefined( p.mw2coop_boat_invulnerable ) )
+	{
+		p notify( "mw2coop_boat_invulnerability_end" );
+		p DisableInvulnerability();
+		p.mw2coop_boat_invulnerable = undefined;
+	}
 	right = AnglesToRight( linkent.angles );
 	spot = spawn_tag_origin();
 	spot.origin = linkent.origin + right * 40;

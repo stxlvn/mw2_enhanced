@@ -6304,6 +6304,7 @@ boat()
 		wait 0.25;
 	d = Distance( other.origin, level.players_boat.origin );
 	check( other IsLinked() && d < 150, "the other player rides in the boat (" + int( d ) + " units from it, seated after " + t + " s)" );
+	check( other.invulnerable, "the front passenger is invulnerable while riding" );
 	if ( isdefined( level.mw2coop_qa_boat_autopilot ) )
 		level.players_boat thread [[ level.mw2coop_qa_boat_autopilot ]]( 60 );
 	// the body's eyes (forward right up in the boat's frame) every 0.5 s
@@ -6343,9 +6344,9 @@ boat()
 		}
 	}
 	check( gun_follows_view( other ), "after looking about, the gun still follows (gun " + gun_yaw( level.mw2coop_boat_body ) + ", view " + view_yaw( other ) + ")" );
-	// his gun is an M4A1 with the grenade launcher, not the Uzi (owner, 2026-11-10)
-	check( other HasWeapon( "m4_grenadier" ) && !other HasWeapon( "uzi" ), "the passenger has the M4A1 grenadier and no Uzi (" + other GetCurrentWeapon() + ")" );
-	check( other GetCurrentWeapon() == "m4_grenadier", "the passenger holds the M4A1 grenadier (" + other GetCurrentWeapon() + ")" );
+	// The passenger keeps the level's Mini-Uzi; Price's M4 belongs to the NPC.
+	check( other HasWeapon( "uzi" ), "the passenger has the Mini-Uzi" );
+	check( other GetCurrentWeapon() == "uzi", "the passenger holds the Mini-Uzi (" + other GetCurrentWeapon() + ")" );
 	// his camera covers a half circle turned to -15 degrees of the bow in the right pose (owner, 2026-11-10): -105 to +75, clear of the driver behind him (-173); asked for -100 it gets there, asked for +100 it stops at about +75
 	foreach ( want in strtok( "-100 100", " " ) )
 	{
