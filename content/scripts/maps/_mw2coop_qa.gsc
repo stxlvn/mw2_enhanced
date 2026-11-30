@@ -143,6 +143,11 @@
 //   deadpick3 - deadpick and three more pickups of the weapon lying nearest (the one he just dropped among them): each must stay in his hands 2.5 s
 //              later, and sync_weapons' empty-hands rule must not press his weapon key during one (a player's report, 2026-11-25: "the game switched
 //              the weapons he picked up")
+//   hostpick - (network pair; invasion) player 1 takes weapons off the ground, both hands full and with a free one: player 2's weapons stay as they
+//              were (issue 32); a weapon the script gives player 1 still reaches player 2
+//   nrwalk   - (airport, start "stairs") both players walk Makarov's trail behind him through the massacre: he must reach the elevator, the cover
+//              holds, the massacre ends (issue 33: "Makarov gets lost half way to the elevator"); nrwalk2: they wait ahead by the elevator;
+//              nrwalk3: player 2 runs into the guards' trigger as soon as Makarov is up the escalator (the guards come early)
 //   pingtest - (native split screen; invasion: enemies, cars, Humvees) the co-op markers (maps\_mw2coop_ping.gsc), the script's events given straight: player 1
 //              marks the ground in front (place), again on it (gone), twice quickly (danger), opens the wheel (frame ping-wheel), picks "watching" and lets go
 //              (a watch marker); then, as targets come in sight (90 s at most): player 2 marks an enemy (enemy, an anchor above him), the weapon he drops when
@@ -726,6 +731,18 @@ main()
 			level.mw2coop_qa_repeat = true;
 		case "deadpick":
 			deadpick();
+			break;
+		case "hostpick":
+			hostpick();
+			break;
+		case "nrwalk":
+			nrwalk( "behind" );
+			break;
+		case "nrwalk2":
+			nrwalk( "ahead" );
+			break;
+		case "nrwalk3":
+			nrwalk( "rush" );
 			break;
 		case "scenewatch":
 			scenewatch();
@@ -3144,6 +3161,218 @@ deadpick_round( p, round )
 	check( p GetCurrentWeapon() == w, "round " + round + ": " + w + " is in his hands 2.5 s later (" + p GetCurrentWeapon() + ")" );
 	presses1 = maps\_mw2coop::int_or_zero( level.mw2coop_weapnext_presses );
 	check( presses1 == presses0, "round " + round + ": nobody pressed his weapon key during the pickup (" + ( presses1 - presses0 ) + " presses)" );
+}
+
+// hostpick (a network pair; invasion, where weapons lie by the start): player 1 takes weapons off the ground; issue 32 (2026-11-29): "the client gets any
+// weapon the host picks up, sometimes as a third weapon, sometimes in place of the one he holds". Round 1 with both of player 1's hands full (a swap: one
+// weapon goes, one comes), round 2 with a free hand (one of his primaries taken by the script first: a level's take, which still goes to player 2 too),
+// round 3 a swap again. After each: player 2's weapons as before, player 1 holds the new one. Last, a weapon given to player 1 by the script (as a
+// level's loadout does) still reaches player 2.
+hostpick()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	wait_intro();
+	wait 4;
+	p1 = level.player;
+	p2 = level.player2;
+	for ( t = 0; t < 70 && ( p1 IsLinked() || p2 IsLinked() ); t += 0.5 )
+		wait 0.5;
+	check( !p1 IsLinked(), "player 1 is on his feet (" + t + " s)" );
+	wait 4;
+	level.mw2coop_no_follow = true;
+	for ( t = 0; t < 30 && !isdefined( deadpick_nearest_item( p1, 100000 ) ); t++ )
+		wait 1;
+	report( "hostpick: player 1 " + weapons_text( p1 ) + "; player 2 " + weapons_text( p2 ) );
+	for ( round = 1; round <= 3; round++ )
+	{
+		if ( round == 2 )
+		{
+			prim = p1 GetWeaponsListPrimaries();
+			if ( prim.size >= 2 )
+			{
+				gone = prim[ prim.size - 1 ];
+				if ( prim[ 0 ] != p1 GetCurrentWeapon() )
+					gone = prim[ 0 ];
+				p1 TakeWeapon( gone );
+				wait 1;
+				check( !p2 HasWeapon( gone ), "round 2: the script's take of " + gone + " from player 1 reached player 2 too, as a level's take does" );
+			}
+			check( p1 GetWeaponsListPrimaries().size < 2, "round 2: player 1 has a free hand (" + weapons_text( p1 ) + ")" );
+		}
+		reach = 2500;
+		if ( round == 3 )
+			reach = 100000;	// (by then the weapons near the start may all be his: any weapon lying in the level)
+		hostpick_round( p1, p2, round, reach );
+	}
+	// a level's give still reaches both: the script gives player 1 a weapon lying in the level that neither has
+	item = deadpick_nearest_item( p1, 100000 );
+	if ( isdefined( item ) )
+	{
+		w = GetSubStr( item.classname, 7 );
+		if ( !p2 HasWeapon( w ) )
+		{
+			p1 GiveWeapon( w );
+			wait 1;
+			check( p2 HasWeapon( w ), "a weapon the script gives player 1 (" + w + ", none on the ground by him) reaches player 2 too" );
+		}
+	}
+	report( "done" );
+}
+
+// nrwalk (airport, start "stairs"; issue 33, 2026-11-29: "after the first massacre and going up the escalator, Makarov gets lost and forgets his pathing
+// half way to the elevator; he stands there for a few minutes before attacking us as if we were idling"): both players walk Makarov's own trail, 150 and
+// 230 units behind him (places he passed, so they touch the triggers he does), and every 2 s the report gives his place, goal and the section's flags.
+// nrwalk2: once the massacre begins the players go ahead and wait by the elevator (what players who know the level do). nrwalk3: player 2 runs ahead into
+// the guards' trigger nearest Makarov as soon as Makarov is at the top of the escalator (the guards come early), player 1 follows behind. Names no airport script.
+nrwalk( mode )
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	wait_intro();
+	for ( t = 0; t < 30 && !isdefined( level.makarov ); t += 0.5 )
+		wait 0.5;
+	check( isdefined( level.makarov ), "Makarov is there" );
+	if ( !isdefined( level.makarov ) )
+	{
+		report( "done" );
+		return;
+	}
+	mak = level.makarov;
+	elevator = GetNode( "massacre_elevator_nade_node", "targetname" );
+	flags = StrTok( "stairs_go_up massacre_rentacop_stop massacre_rentacop_stop_dead massacre_rentacop_rush massacre_nadethrow massacre_elevator_start massacre_elevator_down massacre_elevator_guys_ready massacre_eleveator_should_come_up massacre_elevator_up massacre_elevator_at_top massacre_elevator_grenade_exp gate_main friendly_fire_warning", " " );
+	trail = [];
+	trail[ 0 ] = mak.origin;
+	still = 0;
+	worst = 0;
+	worst_at = mak.origin;
+	worst_t = 0;
+	rush = undefined;
+	for ( t = 0; t < 320 && !flag( "gate_main" ) && !flag( "friendly_fire_warning" ); t += 0.25 )
+	{
+		wait 0.25;
+		if ( !isdefined( mak ) || !IsAlive( mak ) )
+			break;
+		moved = Distance( mak.origin, trail[ trail.size - 1 ] );
+		if ( moved > 4 )
+			trail[ trail.size ] = mak.origin;
+		if ( moved < 4 )
+			still += 0.25;
+		else
+			still = 0;
+		if ( still > worst )
+		{
+			worst = still;
+			worst_at = mak.origin;
+			worst_t = t;
+		}
+		foreach ( i, player in level.players )
+		{
+			if ( player IsLinked() )
+				continue;
+			if ( mode == "rush" && player == level.player2 && !flag( "massacre_rentacop_stop" ) && mak ent_flag_exist( "stairs_at_top" ) && mak ent_flag( "stairs_at_top" ) )
+			{
+				if ( !isdefined( rush ) )
+				{
+					// (the trigger's own place: trigger_off moves a trigger 10000 units down and keeps the place in realOrigin; the level turns them all off
+					// once one is set off, and the mod holds them off until the massacre's section begins)
+					foreach ( trig in GetEntArray( "massacre_rentacop_stop_trigs", "targetname" ) )
+					{
+						place = trig.origin;
+						if ( isdefined( trig.realOrigin ) )
+							place = trig.realOrigin;
+						if ( !isdefined( rush ) || Distance( place, mak.origin ) < Distance( rush, mak.origin ) )
+							rush = place;
+					}
+					if ( isdefined( rush ) )
+						report( "nrwalk: player 2 runs ahead into the guards' trigger at " + vec_int( rush ) + ", Makarov at " + vec_int( mak.origin ) + ", " + t + " s" );
+				}
+				if ( isdefined( rush ) )
+					at = rush;
+				else
+					at = nrwalk_behind( trail, 150 + 80 * i );
+			}
+			else if ( mode == "ahead" && isdefined( elevator ) && flag( "massacre_rentacop_stop" ) )
+				at = elevator.origin + AnglesToRight( ( 0, elevator.angles[ 1 ], 0 ) ) * ( 90 * ( i * 2 - 1 ) ) - AnglesToForward( ( 0, elevator.angles[ 1 ], 0 ) ) * 120;
+			else
+				at = nrwalk_behind( trail, 150 + 80 * i );
+			if ( Distance( player.origin, at ) > 24 )
+				player SetOrigin( PlayerPhysicsTrace( at + ( 0, 0, 40 ), at - ( 0, 0, 60 ) ) );
+			player SetPlayerAngles( VectorToAngles( mak GetEye() - player GetEye() ) );
+		}
+		if ( int( t * 4 ) % 8 == 0 )
+		{
+			set = "";
+			foreach ( f in flags )
+				if ( flag_exist( f ) && flag( f ) )
+					set += " " + f;
+			if ( mak ent_flag_exist( "massacre_node_end" ) && mak ent_flag( "massacre_node_end" ) )
+				set += " (makarov) massacre_node_end";
+			if ( mak ent_flag_exist( "massacre_ready" ) && mak ent_flag( "massacre_ready" ) )
+				set += " (makarov) massacre_ready";
+			if ( isdefined( level.massacre_elevator ) )
+				set += " (the massacre's section runs)";
+			guards = 0;
+			foreach ( ai in GetAIArray() )
+				if ( isdefined( ai.script_noteworthy ) && ai.script_noteworthy == "massacre_rentacop_stop" )
+					guards++;
+			set += "; guards alive " + guards;
+			goal = "none";
+			if ( isdefined( mak.goalpos ) )
+				goal = vec_int( mak.goalpos ) + " r " + mak.goalradius;
+			report( "nrwalk " + t + " s: Makarov at " + vec_int( mak.origin ) + ", goal " + goal + ", still " + still + " s, players " + int( Distance( level.player.origin, mak.origin ) ) + " and "
+				+ int( Distance( level.player2.origin, mak.origin ) ) + " away; flags:" + set );
+		}
+	}
+	report( "nrwalk: Makarov stood longest " + worst + " s, at " + vec_int( worst_at ) + " (" + worst_t + " s in)" );
+	check( flag( "massacre_eleveator_should_come_up" ), "Makarov reached the end of his walk to the elevator (" + t + " s)" );
+	check( flag( "massacre_elevator_at_top" ), "the elevator came up" );
+	check( !flag( "friendly_fire_warning" ), "the cover was not blown (Makarov did not turn on the players)" );
+	check( flag( "gate_main" ), "the massacre ended: the walk on to the gate began" );
+	report( "done" );
+}
+
+// the place on Makarov's trail the given length behind him
+nrwalk_behind( trail, length )
+{
+	at = trail[ trail.size - 1 ];
+	for ( i = trail.size - 1; i > 0 && length > 0; i-- )
+	{
+		step = Distance( trail[ i ], trail[ i - 1 ] );
+		if ( step >= length )
+			return trail[ i ] + VectorNormalize( trail[ i - 1 ] - trail[ i ] ) * length;
+		length -= step;
+		at = trail[ i - 1 ];
+	}
+	return at;
+}
+
+// one pickup of the weapon lying nearest player 1 that he lacks; player 2's weapons must not change
+hostpick_round( p1, p2, round, reach )
+{
+	item = deadpick_nearest_item( p1, reach );
+	check( isdefined( item ), "round " + round + ": a weapon lies near player 1 that he does not have" );
+	if ( !isdefined( item ) )
+		return;
+	w = GetSubStr( item.classname, 7 );
+	before2 = p2 GetWeaponsListAll();
+	before1 = weapons_text( p1 );
+	had2 = p2 HasWeapon( w );	// (his own already: then only "did not change" tells)
+	fwd = AnglesToForward( ( 0, p1 GetPlayerAngles()[ 1 ], 0 ) );
+	p1 SetOrigin( PlayerPhysicsTrace( item.origin - fwd * 40 + ( 0, 0, 30 ), item.origin - fwd * 40 - ( 0, 0, 100 ) ) );
+	p1 SetPlayerAngles( VectorToAngles( item.origin - p1 GetEye() ) );
+	wait 0.8;
+	for ( presses = 0; presses < 3 && !p1 HasWeapon( w ); presses++ )
+	{
+		if ( isdefined( item ) )
+			p1 SetPlayerAngles( VectorToAngles( item.origin - p1 GetEye() ) );
+		press( p1, "activate", 1200 );
+		wait 1.5;
+	}
+	wait 2;
+	check( p1 HasWeapon( w ), "round " + round + ": player 1 picked " + w + " up (" + presses + " presses; " + before1 + "-> " + weapons_text( p1 ) + ")" );
+	check( maps\_mw2coop::same_weapon_list( p2 GetWeaponsListAll(), before2 ), "round " + round + ": player 2's weapons did not change (" + weapons_text( p2 ) + ")" );
+	check( had2 || !p2 HasWeapon( w ), "round " + round + ": player 2 was not given " + w + " (his own before: " + had2 + ")" );
+	check( p2 GetWeaponsListPrimaries().size <= 2, "round " + round + ": player 2 has no third weapon (" + p2 GetWeaponsListPrimaries().size + " primaries)" );
 }
 
 // every change of the weapon in his hands, frame by frame, for s seconds (a pickup that leaves the hands "none" for a moment set off sync_weapons' empty-hands rule)
@@ -7681,6 +7910,22 @@ wheelnew()
 	wait 1;
 	qa_shot( "wheel-ammohint" );
 	markers_expect( "ammo", "waypoint_ammo", 0, 3 );	// (the marker over player 2's head, 50 units away, with its distance: src/markers.c)
+	// the hint is player 1's only: player 2, who needs the ammo, sees none, also when he looks down past his own chest (Vlad 2026-11-30: his Use went to
+	// "give ammo" instead of a weapon on the ground)
+	check( isdefined( p1.mw2coop_ammo_hint ), "player 1, facing player 2 50 units away, sees 'give ammo'" );
+	p2 SetPlayerAngles( ( 70, yaw2, 0 ) );
+	wait 0.3;
+	check( !isdefined( p2.mw2coop_ammo_hint ), "player 2, who needs the ammo, sees no 'give ammo' looking down" );
+	p2 SetPlayerAngles( ( 0, yaw2, 0 ) );
+	// a giver with less than a magazine in reserve is offered nothing
+	if ( w1 != "none" && WeaponClipSize( w1 ) > 0 )
+	{
+		p1 SetWeaponAmmoStock( w1, WeaponClipSize( w1 ) - 1 );
+		wait 0.3;
+		check( !isdefined( p1.mw2coop_ammo_hint ), "player 1 with less than a magazine in reserve sees no 'give ammo'" );
+		p1 SetWeaponAmmoStock( w1, before1 );
+		wait 0.3;
+	}
 	held = 0;
 	foreach ( button in StrTok( "activate usereload", " " ) )
 	{
@@ -7700,9 +7945,9 @@ wheelnew()
 	report( "wheelnew: player 1's Use seen held by the server in " + held + " of 20 looks, " + int( Distance( p1.origin, p2.origin ) ) + " units from player 2" );
 	check( after2 > before2 && after1 < before1, "player 1's Use gave player 2 ammo (player 2 " + w2 + " " + before2 + " -> " + after2 + ", player 1 " + w1 + " " + before1 + " -> " + after1 + ")" );
 	qa_shot( "wheel-ammogiven" );
-	if ( after2 <= before2 && isdefined( p2.mw2coop_ammo_use ) )
-	{ // (the give itself, without the use detection: the use entity's trigger as the engine sends it)
-		p2.mw2coop_ammo_use notify( "trigger", p1 );
+	if ( after2 <= before2 )
+	{ // (the give itself, without the Use detection)
+		maps\_mw2coop_partner::give_ammo( p1, p2 );
 		wait 0.5;
 		check( p2 GetWeaponAmmoStock( w2 ) > before2, "the give itself works when the use entity is triggered (player 2 " + before2 + " -> " + p2 GetWeaponAmmoStock( w2 ) + ")" );
 	}
@@ -7713,8 +7958,8 @@ wheelnew()
 		p2.mw2coop_ammo_asked = GetTime();
 		wait 0.8;
 		b1 = p1 GetWeaponAmmoStock( w1 );
-		if ( isdefined( p2.mw2coop_ammo_use ) )
-			p2.mw2coop_ammo_use notify( "trigger", p1 );
+		check( !isdefined( p1.mw2coop_ammo_hint ), "no 'give ammo' for a full partner" );
+		maps\_mw2coop_partner::give_ammo( p1, p2 );
 		wait 0.5;
 		check( !( p2 maps\_mw2coop_partner::ammo_needed() ), "a full partner is offered no ammo" );
 		check( p1 GetWeaponAmmoStock( w1 ) == b1, "a full partner takes nothing from the giver (player 1 " + b1 + " -> " + p1 GetWeaponAmmoStock( w1 ) + ")" );
@@ -9296,6 +9541,18 @@ downlook( no_pistol )
 	check( p1 GetCurrentWeapon() != "none", "player 1 holds a weapon while down (" + p1 GetCurrentWeapon() + ")" );
 	check( p1 GetStance() == "prone", "player 1 lies while down (" + p1 GetStance() + ")" );
 	check( !isdefined( level.mw2coop_qa_p2_disabled ), "player 2 kept his weapon through player 1's down (" + p2 GetCurrentWeapon() + ")" );
+	// shot again while down: maps\_coop player_coop_set_down_part2 puts the downed player's weapons away (disableweapons); issue 32 (2026-11-29): "if the
+	// host is downed and then shot to where he loses his ability to shoot, the client also loses his weapons until the host is revived"
+	p1 DoDamage( 10, p1.origin + ( 0, 0, 40 ) );
+	for ( i = 0; i < 4; i++ )
+	{
+		wait 1;
+		if ( p2 GetCurrentWeapon() != p2_from )
+			level.mw2coop_qa_p2_disabled = true;
+		report( "downlook part 2, " + i + ": player 1 weapon " + p1 GetCurrentWeapon() + ", part 2 " + isdefined( p1.down_part2_proc_ran ) + "; player 2 weapon " + p2 GetCurrentWeapon() );
+	}
+	check( isdefined( p1.down_part2_proc_ran ), "player 1 shot while down lost his weapon (the game's down, part 2)" );
+	check( !isdefined( level.mw2coop_qa_p2_disabled ), "player 2 kept his weapon while player 1 lay down without his (" + p2 GetCurrentWeapon() + ")" );
 	p1 maps\_coop::player_coop_revive_self();
 	wait 3;
 	report( "downlook: after the revive player 1 down " + maps\_mw2coop::is_downed( p1 ) + " holds " + p1 GetCurrentWeapon() + " stance " + p1 GetStance() + " (" + weapons_list_text( p1 ) + ")" );

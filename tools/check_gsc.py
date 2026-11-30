@@ -69,6 +69,20 @@ def patch_new_texts(text):
 REF = re.compile(r"\bmaps\\(\w+)::", re.I)
 
 
+# The game's maps/_*.gsc scripts that only some levels' zones hold (the 64-bit Steam build's zones, extracted 2026-11-30): a name with "_" in front is not
+# always a common script. 2026-11-29: maps\_mw2coop called maps\_mw2coop_boat, whose QA autopilot calls maps\_vehicle_spline_zodiac (Endgame's), and every
+# other co-op level stopped with "Could not find script 'maps/_vehicle_spline_zodiac'"; this check let it through because of the "_".
+ZONE_ONLY = set("""
+_aftermath_player _barrett _blackhawk_minigun _blizzard _breach_explosive_left _breach_hinges_left _bridge_layer _c4 _casual_killer _climb _climb_anim
+_credits _dynamic_run_speed _hand_signals _idle _idle_coffee _idle_lean_smoke _idle_phone _idle_sit_load_ak _idle_sleep _idle_smoke _javelin _juggernaut
+_minigun _minigun_viewmodel _nightvision _patrol_anims _pmc _potted_plant _rambo _remotemissile _riotshield _sandstorm _slowmo_breach _snowmobile_friendly
+_stealth _stealth_accuracy_friendly _stealth_animation_funcs _stealth_anims _stealth_behavior_enemy _stealth_behavior_friendly _stealth_behavior_system
+_stealth_color_friendly _stealth_corpse_enemy _stealth_corpse_system _stealth_event_enemy _stealth_shared_utilities _stealth_smartstance_friendly
+_stealth_threat_enemy _stealth_utility _stealth_visibility_enemy _stealth_visibility_friendly _stealth_visibility_system _stinger _swat_van_troops
+_underwater _vehicle_spline_zodiac _zodiac_ai _zodiac_drive
+""".split())
+
+
 def level_reach(bad):
     """A script compiled on every level must not reach, through the mod's own scripts, a level's script (maps\\<level>::...): on any other level the compiler
     stops with "Could not find script 'maps/<level>'" and the level does not load (2026-11-17: a QA scenario called maps\\_mw2coop_oilrig::, which calls
@@ -80,6 +94,8 @@ def level_reach(bad):
         mod[name] = set(n.lower() for n in REF.findall(code_only(open(path, encoding="utf-8", errors="replace").read())))
     roots = {"_mw2coop", "_mw2coop_qa", "_mw2coop_dbg"} & set(mod)
     for path in glob.glob(os.path.join(ROOT, "content", "patches", "maps", "_*.patch")):
+        if os.path.basename(path).split(".")[0].lower() in ZONE_ONLY:
+            continue  # (a patch of a script only some levels hold, maps\_climb's: what it calls is compiled on those levels only)
         for piece in patch_new_texts(open(path, encoding="utf-8", errors="replace").read()):
             roots |= set(n.lower() for n in REF.findall(code_only(piece))) & set(mod)
     for root in sorted(roots):
@@ -87,7 +103,7 @@ def level_reach(bad):
         while todo:
             f = todo.pop()
             for r in mod.get(f, ()):
-                if not r.startswith("_"):
+                if not r.startswith("_") or (r in ZONE_ONLY and r not in mod):
                     bad.append("content/scripts/maps/%s.gsc is compiled on every level (%s) and calls maps\\%s:: (the level's own script)" % (f, via[f], r))
                 elif r in mod and r not in seen:
                     seen.add(r)

@@ -873,7 +873,7 @@ wheel_close( n )
 // something that explodes), else the spot
 wheel_ping( kind )
 {
-	// "need ammo": a marker over himself that follows him (the partner then sees "press Use to give ammo" on him: maps\_mw2coop_partner::ammo_offer)
+	// "need ammo": a marker over himself that follows him (the partner, looking at him close by with a magazine to spare, then sees "press Use to give ammo": maps\_mw2coop_partner::ammo_offer)
 	if ( kind == "needammo" )
 	{
 		self.mw2coop_ammo_asked = GetTime();

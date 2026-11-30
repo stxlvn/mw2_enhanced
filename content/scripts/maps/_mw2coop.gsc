@@ -170,7 +170,7 @@ main()
 	friendly_fire_setting();
 	// Endgame's boat chase has its own no-friendly-fire rule, independent of the lobby setting.
 	if ( level.script == "af_chase" )
-		maps\_mw2coop_boat::start_damage_protection();
+		maps\_mw2coop_boat_ff::start_damage_protection();	// (not maps\_mw2coop_boat: that one names Endgame's own scripts)
 	flag_init( "mw2coop_regrouped" );
 	thread regroup_after_start();
 	thread edge_guard();
@@ -1179,6 +1179,7 @@ sync_weapons()
 	thread follow_first_weapon_switch();
 	prev1 = level.player GetWeaponsListAll();
 	prev2 = level.player2 GetWeaponsListAll();
+	near1 = [];
 	for ( ;; )
 	{
 		wait 0.25;
@@ -1187,30 +1188,27 @@ sync_weapons()
 		{
 			prev1 = level.player GetWeaponsListAll();
 			prev2 = level.player2 GetWeaponsListAll();
+			near1 = ground_weapons_by_free_hand( level.player );
 			continue;
 		}
 		now1 = level.player GetWeaponsListAll();
 		now2 = level.player2 GetWeaponsListAll();
 		// the revive system takes and returns weapons of a downed player: leave it alone
-		// Each player's own inventory (owner, 2026-11-16: "the players' inventories must be separate"): a weapon player 1 picks up from the ground (one weapon in
-		// his hands goes, another comes, in the same moment) is his alone, and the one he left there is not taken from player 2. What a level gives or takes
-		// (a weapon that comes or goes alone, a whole loadout) still goes to both.
-		swapped = false;
-		if ( !isdefined( level.mw2coop_shared_inventory ) )
-		{
-			gained = 0;
-			lost = 0;
-			foreach ( weapon in now1 )
-				if ( !is_in_array( prev1, weapon ) )
-					gained++;
-			foreach ( weapon in prev1 )
-				if ( !is_in_array( now1, weapon ) )
-					lost++;
-			swapped = gained == 1 && lost == 1;
-			if ( swapped )
-				state( "player 1 swapped a weapon on the ground: his own (player 2 keeps his)" );
-		}
+		// Each player's own inventory (owner, 2026-11-16: "the players' inventories must be separate"): a weapon player 1 takes from the ground is his alone,
+		// and the one he left there is not taken from player 2. What a level gives or takes (a weapon that comes or goes, a whole loadout) still goes to both.
+		// A pickup is told by the ground, not by the count of the change (issue 32, 2026-11-29: "the client gets any weapon the host picks up, sometimes as a
+		// third weapon, sometimes in place of the one he holds"): the rule was "one weapon came and one went in the same quarter second", which a pickup
+		// breaks whenever a weapon with a grenade launcher or a shotgun under the barrel comes or goes (two entries in the list: the weapon and its alternate
+		// mode), when player 1 had a free hand (nothing goes), or when the drop and the take fall into two quarter seconds; player 2 was then given the weapon
+		// and lost his own. Now it is player 1's own when a weapon he gained lay on the ground by him a moment before (kept while he has a free hand: a take
+		// with nothing given back), or a weapon he lost lies by him now (dropped for the one he took). A level's gives and takes lay nothing on the ground.
 		downed = is_downed( level.player ) || is_downed( level.player2 );
+		swapped = false;
+		if ( !downed && !isdefined( level.mw2coop_shared_inventory ) && !same_weapon_list( prev1, now1 ) && ground_change( level.player, prev1, now1, near1 ) )
+		{
+			swapped = true;
+			state( "player 1 took a weapon from the ground: his own, player 2 keeps his (" + weapons_diff( prev1, now1 ) + ")" );
+		}
 		if ( level.mw2coop_weapon_sync != "own" && !swapped && !downed )
 		{
 			foreach ( weapon in now1 )
@@ -1271,7 +1269,68 @@ sync_weapons()
 			prev1 = level.player GetWeaponsListAll();
 			prev2 = level.player2 GetWeaponsListAll();
 		}
+		near1 = ground_weapons_by_free_hand( level.player );
 	}
+}
+
+// The weapons lying on the ground by a player (weapon_<name> items within 200 units of his feet: the game's Use reaches 128 units from his eyes, and a
+// weapon he drops lands at his feet), by name.
+ground_weapons_near( player )
+{
+	names = [];
+	list_e = GetEntArray();
+	foreach ( e in list_e )
+	{
+		if ( !isdefined( e ) || DistanceSquared( e.origin, player.origin ) > 40000 || !isdefined( e.classname ) )
+			continue;
+		if ( e.classname.size > 7 && GetSubStr( e.classname, 0, 7 ) == "weapon_" )
+			names[ names.size ] = GetSubStr( e.classname, 7 );
+	}
+	return names;
+}
+
+// the same, kept only while the player has a free hand (fewer than two primary weapons): only then can he take a weapon with nothing given back; with
+// both hands full a pickup drops a weapon, which is seen afterwards (the entity list is not walked four times a second for nothing)
+ground_weapons_by_free_hand( player )
+{
+	if ( player GetWeaponsListPrimaries().size >= 2 )
+		return [];
+	return ground_weapons_near( player );
+}
+
+// a change of the player's weapons that came from the ground: a weapon he gained lay by him a moment before (near_before), or a primary weapon he lost
+// lies by him now (the one he dropped for another)
+ground_change( player, prev, now, near_before )
+{
+	foreach ( weapon in now )
+		if ( !is_in_array( prev, weapon ) && is_in_array( near_before, weapon ) )
+			return true;
+	near_now = undefined;
+	foreach ( weapon in prev )
+	{
+		if ( is_in_array( now, weapon ) || WeaponInventoryType( weapon ) != "primary" )
+			continue;
+		if ( !isdefined( near_now ) )
+			near_now = ground_weapons_near( player );
+		if ( is_in_array( near_now, weapon ) )
+			return true;
+	}
+	return false;
+}
+
+// "+a -b" for a log line
+weapons_diff( prev, now )
+{
+	text = "";
+	foreach ( weapon in now )
+		if ( !is_in_array( prev, weapon ) )
+			text += " +" + weapon;
+	foreach ( weapon in prev )
+		if ( !is_in_array( now, weapon ) )
+			text += " -" + weapon;
+	if ( text == "" )
+		return "";
+	return GetSubStr( text, 1 );
 }
 
 // the same weapons in two lists (any order)

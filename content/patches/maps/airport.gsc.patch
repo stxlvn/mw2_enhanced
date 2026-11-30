@@ -105,3 +105,24 @@ level.player allowsprint( true );
 @@@ to
 maps\_mw2coop_airport::all_allow_sprint( true );
 @@@ end
+
+6. The guards who stop the crew on the upper deck (issue 33): their triggers spawn them when a player walks in, and the massacre's section adds their
+   spawn function (the flag the crew waits for) only when the stairs' section is over. The game's one player cannot be there before then; in co-op the
+   other one can, and the guards came without it: the crew and Makarov stood, then the straying check turned them on the players. In co-op the triggers
+   are off from the stairs' section until the massacre's section has added the function (maps\_mw2coop_airport::guards_wait_for_massacre, guards_ready).
+@@@ subst stairs_main
+level endon( "friendly_fire_warning" );
+@@@ to
+level endon( "friendly_fire_warning" );
+	maps\_mw2coop_airport::guards_wait_for_massacre();
+@@@ end
+@@@ subst massacre_main
+add_func( ::trigger_off, "massacre_rentacop_stop_trigs", "targetname" );
+		thread do_wait();
+	}
+@@@ to
+add_func( ::trigger_off, "massacre_rentacop_stop_trigs", "targetname" );
+		thread do_wait();
+	}
+	maps\_mw2coop_airport::guards_ready();
+@@@ end

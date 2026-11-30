@@ -199,3 +199,35 @@ level.player AllowSprint( false );
 @@@ to
 maps\_mw2coop_airport::all_allow_sprint( false );
 @@@ end
+
+7. Makarov on the upper deck when the guards come early (issue 33: "Makarov gets lost half way to the elevator and stands there, then the crew attacks us"):
+   the guards come when a player walks into their trigger ahead of the crew, and the crew's massacre waits for Makarov's massacre_ready, which only his
+   walk to the end of the upper deck path sets. Guards that came before his first stop made him leave that walk at once, and guards that came before the
+   civilian whose death starts his spray left him waiting for that death (the canned deaths stop with the guards): massacre_ready never came, he stood,
+   and the crew's straying check turned on the players. The game holds one player back behind the crew (the walk speed); in co-op the other player can
+   be ahead. Now in co-op both cases make Makarov ready for the massacre (maps\_mw2coop_airport::makarov_ready_early).
+@@@ subst upperdeck_makarov_moveup
+self enable_exits();
+	if ( flag( "massacre_rentacop_stop" ) )
+		return;
+
+	self set_moveplaybackrate( .9, 2 );
+@@@ to
+self enable_exits();
+	if ( flag( "massacre_rentacop_stop" ) )
+	{
+		maps\_mw2coop_airport::makarov_ready_early( self, "before his first stop" );
+		return;
+	}
+
+	self set_moveplaybackrate( .9, 2 );
+@@@ end
+@@@ subst upperdeck_makarov_moveup
+flag_wait( "upperdeck_mak_spray" );
+@@@ to
+if ( maps\_mw2coop_airport::guards_before_spray() )
+	{
+		maps\_mw2coop_airport::makarov_ready_early( self, "before his spray" );
+		return;
+	}
+@@@ end

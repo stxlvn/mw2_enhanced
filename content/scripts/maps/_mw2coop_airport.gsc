@@ -158,6 +158,58 @@ walk_cap()
 	return 1.1;
 }
 
+// Makarov's walk on the upper deck (airport_code.gsc upperdeck_makarov_moveup) when the guards came early (issue 33, 2026-11-29: "after going up the
+// escalator Makarov gets lost half way to the elevator and stands there for a few minutes, then attacks us as if we were idling"). The guards
+// (massacre_rentacop_stop) come when a player walks into their trigger ahead of the crew; the crew's massacre (massacre_killers) waits for every member's
+// massacre_ready, and Makarov's is set only at the end of his upper deck walk. Guards before his first stop made him leave the walk at once, and guards before
+// the civilian whose death starts his spray (upperdeck_mak_spray, a canned death that the guards cancel) left him waiting for it: no massacre_ready, he
+// stood, the crew stood, and the straying check (friendly_fire_wander_away) turned the crew on the players. The game keeps its one player behind the crew
+// (player_dynamic_move_speed slows him when he is ahead); in co-op that speed is player 1's for both, so player 2 can be ahead. In co-op Makarov is now
+// ready for the massacre then; outside co-op the original return.
+makarov_ready_early( mak, when )
+{
+	if ( !coop() )
+		return;
+	mak thread ent_flag_set_delayed( "massacre_ready", 0.15 );
+	maps\_mw2coop::state( "airport: the guards came " + when + " on the upper deck: Makarov is ready for the massacre" );
+}
+
+// The guards who stop the crew on the upper deck: player-touch triggers (massacre_rentacop_stop_trigs) spawn them, and their spawn function, which sets the
+// flag the crew waits for (massacre_rentacop_stop), is added by the massacre's section (airport.gsc massacre_main) only once the stairs' section is over
+// (its upperdeck_save). The game's one player cannot reach a trigger before then, the walk speed keeps him behind the crew; in co-op player 2 can (QA
+// nrwalk3, 2026-11-30, before this: he was at one 7 s after the escalator, 3 s before the massacre's section began; the guards came without their function,
+// the flag never came, Makarov stood at the end of his walk for 51 s and the straying check blew the cover at 94 s, as issue 33 tells). In co-op the triggers
+// are off from the start of the stairs' section until the massacre's section has added the function and its own waits on them.
+guards_wait_for_massacre()
+{
+	if ( !coop() )
+		return;
+	trigger_off( "massacre_rentacop_stop_trigs", "targetname" );
+	level.mw2coop_guards_held = true;
+	maps\_mw2coop::state( "airport: the upper deck guards' triggers wait for the massacre's section" );
+}
+
+guards_ready()
+{
+	if ( !isdefined( level.mw2coop_guards_held ) )
+		return;
+	level.mw2coop_guards_held = undefined;
+	trigger_on( "massacre_rentacop_stop_trigs", "targetname" );
+	maps\_mw2coop::state( "airport: the upper deck guards' triggers on (the massacre's section began)" );
+}
+
+// in place of flag_wait( "upperdeck_mak_spray" ): true when the guards came first (co-op only; outside co-op the original wait, false)
+guards_before_spray()
+{
+	if ( !coop() )
+	{
+		flag_wait( "upperdeck_mak_spray" );
+		return false;
+	}
+	flag_wait_any( "upperdeck_mak_spray", "massacre_rentacop_stop" );
+	return !flag( "upperdeck_mak_spray" );
+}
+
 // player_loses_speed(): the player at the van slows down.
 slowed_players()
 {
