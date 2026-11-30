@@ -5,6 +5,7 @@
 //   settings.ini [native] players=2 ...                 QA: the session starts with the game
 //   native_split_start() / native_split_stop()          the menu's split screen lobby: the session starts with its Start and ends when the game is back in the menus
 void native_install(void);
+void native_light_cache_early(void); // the model light cache sized for two views, before the game configures its renderer (called from DllMain)
 // The pad button a game command ("+attack", "weapnext") is on in the mod's pad layout: an XInput button mask, or one of these (the triggers, the left stick pushed);
 // 0 none. tactical: the tactical layout (B and the right stick click change places).
 #define NATIVE_PAD_LT 0x10000u

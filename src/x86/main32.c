@@ -410,6 +410,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	log_printf("main32: %04d-%02d-%02d, 32-bit proxy attached, pid %lu", day.wYear, day.wMonth, day.wDay,
 		   GetCurrentProcessId());
 	detect_iw4x_process();
+	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
 	d3dcap_install(); // the exe's imports are loaded and its code has not run: the game has not created its device yet
 	if (!proxy_init()) {
 		log_printf("main32: could not load the real winmm.dll");

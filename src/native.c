@@ -3542,6 +3542,99 @@ static void vis_swap(void)
 }
 static int vis_swapped; // vis_swap has given player 2's draw his own marks: add_entity_hook's older per-entity swap (swapbits) must not undo them at +0xec
 static int ent_bits_swapped; // add_entity_hook's per-entity swap (swapbits, the 32-bit builds) is in force for the entity being added: the renderer needs the bits back (m11mask)
+// QA ([native] skellog=1, iw4x-sp 159 image only for now): how much of the client's skeleton memory each view of the split used. Every cgame draw (CG_DrawActiveFrame, VA 0x448b40
+// in the 159 image) resets it (VA 0x4e1aa0: position 0x8979b8 = 0, stamp 0x8979b4 + 1) and a skeleton that does not fit in 0x8fff0 bytes is not calculated ("CL_SKEL_MEMORY_SIZE
+// exceeded - not calculating skeleton", VA 0x44d5f0): its model is not drawn. Read right before the next draw resets it: the bytes the view before used.
+static void skel_note(int view)
+{
+#ifndef _WIN64
+	if (!CFG_ONCE("skellog", 0) || !game_is_iw4x())
+		return;
+	static unsigned peak[2], over[2], frames[2], lfail[2], lfree_min[2] = {~0u, ~0u}, lslots;
+	static DWORD at;
+	const unsigned used = *(const volatile unsigned *)(base + 0x4979b8); // raw-ok: iw4x-sp diagnostics, 159 image
+	if (used > peak[view])
+		peak[view] = used;
+	if (used > 0x8fff0u * 9 / 10)
+		over[view]++;
+	frames[view]++;
+	{ // the model light cache (VA 0x526710 starts a renderer frame: a ring of 4 bitmaps, a slot is free when it is free in this frame's and the two frames' before; 0x5264a0.. takes
+	  // one, and when none is free sets 0x21fd2c8 and warns "model light cache alloc failed - not drawing model"): failures and the fewest free slots, per view
+		const unsigned words = *(const volatile unsigned *)(base + 0x1dfd2ec); // raw-ok: iw4x-sp diagnostics, 159 image
+		const unsigned *b2 = *(const unsigned *const volatile *)(base + 0x1dfd2dc), *b1 = *(const unsigned *const volatile *)(base + 0x1dfd2e0), *b0 = *(const unsigned *const volatile *)(base + 0x1dfd2e4); // raw-ok
+		if (*(const volatile int *)(base + 0x1dfd2c8)) // raw-ok
+			lfail[view]++;
+		if (b0 && b1 && b2 && words && words < 4096) {
+			unsigned freec = 0;
+			for (unsigned w = 0; w < words; w++)
+				freec += (unsigned)__builtin_popcount(b0[w] & b1[w] & b2[w]);
+			if (freec < lfree_min[view])
+				lfree_min[view] = freec;
+			lslots = words * 32;
+		}
+	}
+	if (GetTickCount() - at >= 1000) {
+		at = GetTickCount();
+		log_printf("native: skellog: skeleton memory of the last second: player 1's view peak %u, player 2's view peak %u of %u bytes; draws over 90%%: %u of %u and %u of %u | model light cache of %u: fewest free %u / %u, "
+			   "draws with a failed alloc %u / %u", peak[0], peak[1], 0x8fff0u, over[0], frames[0], over[1], frames[1], lslots, lfree_min[0], lfree_min[1], lfail[0], lfail[1]);
+		peak[0] = peak[1] = over[0] = over[1] = frames[0] = frames[1] = lfail[0] = lfail[1] = 0;
+		lfree_min[0] = lfree_min[1] = ~0u;
+	}
+#else
+	(void)view;
+#endif
+}
+
+// The model light cache for two views. The renderer keeps the lighting of the models it draws in a cache of [GfxConfiguration +8] x 1024 slots in 32 bits (x 2048 in
+// 64 bits); the PC's single player sets that field to 1 (VA 0x48a410 in the 159 image). It is sized once, when the game configures its renderer (R_ConfigureRenderer, VA 0x50ca90
+// -> 0x50d3f0 -> the set-up below; the slot count, the bitmaps' words and the rows of the lighting texture, VA 0x526f94, all follow from it). A slot stays taken for three renderer
+// frames and the split screen draws two renderer frames per engine frame, each with its own models: in No Russian's shops (dozens of bodies) both views ran out of slots for 35 s
+// ("model light cache alloc failed - not drawing model", VA 0x526563 in the 159 image, warning 4 of the renderer's table), and the models that asked last went undrawn: the
+// partner's body and the player's own weapon (a player's clip, 2026-11-30; QA nrbody with [native] skellog=1: no free slot and a failed alloc in every draw of both views, and none
+// with 2 x 1024 slots, the fewest free 870). [native] lightcache=<n> multiplies the game's own size by n (default 2, as for two views; 1 the game's own size). The set-up's read of
+// the field becomes "n": patched when the DLL is loaded, before the game runs (the code is in place then in all three builds: checked by its bytes).
+void native_light_cache_early(void)
+{
+	char path[MAX_PATH];
+	snprintf(path, sizeof(path), "%s", settings_ini_path());
+	const int n = (int)GetPrivateProfileIntA("native", "lightcache", 2, path);
+	if (n <= 1 || n > 8)
+		return;
+	uint8_t *img = (uint8_t *)GetModuleHandleW(NULL);
+	static const struct {
+		uint32_t rva;
+		uint8_t len, want[7], plen, put[7]; // (len: the bytes checked; plen: the bytes written)
+		const char *build;
+	} sites[] = {
+#ifndef _WIN64
+	    {0x126ca0, 7, {0xa1, 0x98, 0x1a, 0xc9, 0x01, 0x56, 0xe8}, 5, {0xb8, 0, 0, 0, 0}, "iw4x-sp 1.0.159"}, // raw-ok: mov eax,[0x1c91a98] -> mov eax,n
+	    {0x126640, 7, {0xa1, 0xd8, 0xed, 0xc8, 0x01, 0x56, 0xe8}, 5, {0xb8, 0, 0, 0, 0}, "official 32-bit"}, // raw-ok: mov eax,[0x1c8edd8] -> mov eax,n
+#else
+	    {0x2a5da, 7, {0x44, 0x8b, 0x15, 0xa7, 0xb4, 0x0e, 0x04}, 7, {0x41, 0xba, 0, 0, 0, 0, 0x90}, "64-bit"}, // raw-ok: mov r10d,[rip+..] (0x144115a88) -> mov r10d,n; nop
+#endif
+	};
+	for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++) {
+		uint8_t *p = img + sites[i].rva;
+		MEMORY_BASIC_INFORMATION mbi;
+		if (!VirtualQuery(p, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || memcmp(p, sites[i].want, sites[i].len))
+			continue;
+		uint8_t put[7];
+		memcpy(put, sites[i].put, sizeof(put));
+		const int at = put[0] == 0xb8 ? 1 : 2; // (the immediate after the opcode: b8 imm32 / 41 ba imm32)
+		const uint32_t v = (uint32_t)n;
+		memcpy(put + at, &v, 4);
+		DWORD old;
+		if (!VirtualProtect(p, sites[i].len, PAGE_EXECUTE_READWRITE, &old))
+			continue;
+		memcpy(p, put, sites[i].plen);
+		VirtualProtect(p, sites[i].len, old, &old);
+		FlushInstructionCache(GetCurrentProcess(), p, sites[i].len);
+		log_printf("native: lightcache: the model light cache gets %d times the game's own size (%s), for the two views of the split screen", n, sites[i].build);
+		return;
+	}
+	log_printf("native: lightcache: the model light cache's set-up is not at a known place in this build: it keeps the game's own size");
+}
+
 static void cg_draw_vis(unsigned local_client, int a, int b)
 {
 #ifdef _WIN64
@@ -3804,6 +3897,7 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 #endif
 		if (CFG_ONCE("animleaf", 0)) // QA: both bodies' trees before and after player 1's view
 			animleaf_log("d0", 0, NULL), animleaf_log("d0", CFG_ONCE("animleafent", 1), NULL);
+		skel_note(1); // (QA skellog: what player 2's view of the frame before used)
 		cg_draw_original(local_client, a, b);
 		if (CFG_ONCE("animleaf", 0))
 			animleaf_log("e0", 0, NULL), animleaf_log("e0", CFG_ONCE("animleafent", 1), NULL);
@@ -3959,6 +4053,7 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 #endif
 			if (CFG_ONCE("animleaf", 0)) // QA: both bodies' trees before player 2's view
 				animleaf_log("d1", 0, NULL), animleaf_log("d1", CFG_ONCE("animleafent", 1), NULL);
+			skel_note(0); // (QA skellog: what player 1's view used)
 			cg_draw_vis(0, a, b);
 			if (CFG_ONCE("npclog", 0) && ctx_current == 1) // QA: the actors as player 2's draw placed them (the frame hook logs context 0 only in mode 11)
 				npc_log();
