@@ -687,6 +687,25 @@ static LONGLONG perf_now(void)
 	QueryPerformanceCounter(&c);
 	return c.QuadPart;
 }
+long long native_perf_cmd_begin(void)
+{
+	if (!CFG_ONCE("perflog", 0))
+		return 0;
+	if (!perf_freq.QuadPart)
+		QueryPerformanceFrequency(&perf_freq);
+	return perf_now();
+}
+void native_perf_cmd_end(const char *name, long long t0)
+{
+	static int lines;
+	if (!t0 || lines >= 60 || !perf_freq.QuadPart)
+		return;
+	const double ms = (double)(perf_now() - t0) * 1000.0 / (double)perf_freq.QuadPart;
+	if (ms >= 3.0) {
+		lines++;
+		log_printf("native: perf command %s took %.1f ms", name, ms);
+	}
+}
 static void perf_report(void)
 {
 	static LONGLONG last;

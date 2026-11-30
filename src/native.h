@@ -22,6 +22,9 @@ void native_level_load(void);
 void native_poll_players(void);
 // 1 while a session runs
 int native_split_active(void);
+// [native] perflog=1: how long the mod's own console commands (the main thread's ticks) take. begin returns 0 with perflog off; end logs a command of 3 ms or more (60 lines at most)
+long long native_perf_cmd_begin(void);
+void native_perf_cmd_end(const char *name, long long t0);
 // 0 or 1: the player whose context gets the keyboard and the mouse in the split screen (player 2 only when player 1 plays on a pad and player 2 on none)
 int native_kb_player(void);
 // Where context ctx (0 player 1, 1 player 2) keeps the bytes the game has at a reference rva of the client statics that a split screen keeps per context; NULL outside a session

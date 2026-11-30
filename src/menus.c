@@ -4062,8 +4062,12 @@ static volatile DWORD tick_queued_at;
 static volatile LONG pause_routes_tick_queued;
 static volatile DWORD pause_routes_tick_queued_at;
 static volatile DWORD pause_routes_last_queue_at;
+static volatile LONG pause_routes_pause_attempts;
+static int pause_routes_was_paused; // menus_poll's control thread only
 static volatile LONG pause_menu_route_mask; // bit 0: savegame_warning; bit 1: pausedmenu
 static volatile LONG pause_direct_route_ready; // set when the currently visible pause menu has a direct return
+#define PAUSE_ROUTE_RETRY_MS 500
+#define PAUSE_ROUTE_MAX_TRIES 4
 static volatile LONG logo_tick_queued; // queue the main-thread logo material swap / menu layout refresh
 static volatile DWORD logo_tick_queued_at;
 
@@ -4627,28 +4631,43 @@ void menus_poll(void)
 	}
 	report_poll(v[0] == '1'); // (the pause menu's "Report a bug": the menu tick below does not run while a level does)
 	if (v[0] == '1') {
-		// Prepatch both known pause menus on the game's main thread during active gameplay.
-		// A UI zone may register only one; when paused, only the currently visible menu's route
-		// arms the direct return. Retry while paused if that menu was loaded lazily.
+		// Patch pause-menu return scripts only while the pause menu is actually open.
+		// The previous pre-pause polling retried every 750 ms in gameplay, and the ui==2 path
+		// requeued on every control poll even after the visible menu already had its route.
+		// A lazily registered pause menu gets a few spaced retries; once its visible route is
+		// patched, or the player leaves the menu, no more main-thread scan is queued.
 		int ui = *(volatile int *)(base + RVA_UI_STATE);
 		DWORD now = GetTickCount();
-		LONG mask = InterlockedCompareExchange(&pause_menu_route_mask, 0, 0);
 		if (ui == 3 || ui == 6) {
 			InterlockedExchange(&pause_menu_route_mask, 0);
 			InterlockedExchange(&pause_direct_route_ready, 0);
-			mask = 0;
+			InterlockedExchange(&pause_routes_pause_attempts, 0);
+			pause_routes_was_paused = 0;
 		}
-		int due = (ui == 2) || (ui == 0 && mask != 3 && now - pause_routes_last_queue_at >= 750);
+		if (ui == 2 && !pause_routes_was_paused) {
+			// A new pause-menu visit: allow a fresh, bounded probe sequence.
+			InterlockedExchange(&pause_routes_pause_attempts, 0);
+			InterlockedExchange(&pause_direct_route_ready, 0);
+			pause_routes_last_queue_at = 0;
+		}
+		pause_routes_was_paused = (ui == 2);
+		LONG attempts = InterlockedCompareExchange(&pause_routes_pause_attempts, 0, 0);
+		LONG ready = InterlockedCompareExchange(&pause_direct_route_ready, 0, 0);
+		int due = ui == 2 && !ready && attempts < PAUSE_ROUTE_MAX_TRIES &&
+			(!pause_routes_last_queue_at || now - pause_routes_last_queue_at >= PAUSE_ROUTE_RETRY_MS);
 		LONG queued = InterlockedCompareExchange(&pause_routes_tick_queued, 0, 0);
 		if (queued && now - pause_routes_tick_queued_at > 1500)
-			InterlockedExchange(&pause_routes_tick_queued, 0); // recover if a map transition cleared the queued command
+			InterlockedExchange(&pause_routes_tick_queued, 0); // recover if a map/UI transition cleared the queued command
 		if (due && InterlockedCompareExchange(&pause_routes_tick_queued, 1, 0) == 0) {
 			pause_routes_tick_queued_at = now;
 			pause_routes_last_queue_at = now;
+			InterlockedIncrement(&pause_routes_pause_attempts);
 			game_cbuf_addtext("mw2coop_pause_routes_tick\n");
 		}
 		return;
 	}
+	pause_routes_was_paused = 0;
+	InterlockedExchange(&pause_routes_pause_attempts, 0);
 	InterlockedExchange(&pause_routes_tick_queued, 0);
 	// the queue is cleared by a map load; a tick queued before it never runs
 	if (tick_queued && GetTickCount() - tick_queued_at < 3000)
@@ -4658,8 +4677,6 @@ void menus_poll(void)
 	game_cbuf_addtext("mw2coop_menus_tick\n");
 }
 
-// This narrow command is queued by menus_poll while a level runs. It executes on the game's main
-// thread (not the control thread) and only patches the two pause-menu return scripts.
 static void logo_tick_f(void)
 {
 	InterlockedExchange(&logo_tick_queued, 0);
@@ -4669,25 +4686,31 @@ static void logo_tick_f(void)
 	}
 }
 
+// This narrow command is queued by menus_poll only while an in-level pause menu is open. It
+// executes on the game's main thread (not the control thread) and patches the two pause-menu return scripts.
 static void pause_routes_tick_f(void)
 {
 	InterlockedExchange(&pause_routes_tick_queued, 0);
-	if (base) {
-		int visible = 0;
-		int found = patch_pause_menu_main_selection_return(&visible);
-		if (found) {
-			LONG old_mask, new_mask;
-			do {
-				old_mask = InterlockedCompareExchange(&pause_menu_route_mask, 0, 0);
-				new_mask = old_mask | found;
-			} while (InterlockedCompareExchange(&pause_menu_route_mask, new_mask, old_mask) != old_mask);
-			if (new_mask != old_mask)
-				log_printf("menus: pause return scripts prepatched (route mask 0x%x)", (unsigned)new_mask);
-			if (*(volatile int *)(base + RVA_UI_STATE) == 2 && (visible & new_mask) != 0 &&
-			    !InterlockedExchange(&pause_direct_route_ready, 1))
-				log_printf("menus: visible pause menu has a direct main_selection return; delayed fallback disabled (mask 0x%x)", (unsigned)(visible & new_mask));
-		}
+	// A command can remain in the buffer while the user resumes or leaves the level. Do not
+	// perform a stale menu-tree scan after the pause UI has gone away.
+	if (!base || *(volatile int *)(base + RVA_UI_STATE) != 2)
+		return;
+	const long long perf_t0 = native_perf_cmd_begin();
+	int visible = 0;
+	int found = patch_pause_menu_main_selection_return(&visible);
+	if (found) {
+		LONG old_mask, new_mask;
+		do {
+			old_mask = InterlockedCompareExchange(&pause_menu_route_mask, 0, 0);
+			new_mask = old_mask | found;
+		} while (InterlockedCompareExchange(&pause_menu_route_mask, new_mask, old_mask) != old_mask);
+		if (new_mask != old_mask)
+			log_printf("menus: pause return scripts prepatched (route mask 0x%x)", (unsigned)new_mask);
+		if (*(volatile int *)(base + RVA_UI_STATE) == 2 && (visible & new_mask) != 0 &&
+		    !InterlockedExchange(&pause_direct_route_ready, 1))
+			log_printf("menus: visible pause menu has a direct main_selection return; delayed fallback disabled (mask 0x%x)", (unsigned)(visible & new_mask));
 	}
+	native_perf_cmd_end("mw2coop_pause_routes_tick", perf_t0);
 }
 
 // ---- going on with a network session that broke off (rejoin.c has the record and finds the break; owner 2026-11-23) ----

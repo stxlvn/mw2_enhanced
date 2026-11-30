@@ -23,6 +23,7 @@
 #include "menus_ui.h"
 #include "settings.h"
 #include "console.h"
+#include "native.h"
 
 #ifdef _WIN64
 #define REF_DVAR_REGISTER_BOOL 0x26c930  // dvar_t *(const char *name, bool value, unsigned flags, const char *description)
@@ -778,8 +779,10 @@ void enhopts_level_tick(void)
 
 static void enh_tick_f(void)
 {
+	const long long t0 = native_perf_cmd_begin();
 	if (registered)
 		follow_all();
+	native_perf_cmd_end("mw2coop_enh_tick", t0);
 }
 
 static cmd_function_t commands[] = {
