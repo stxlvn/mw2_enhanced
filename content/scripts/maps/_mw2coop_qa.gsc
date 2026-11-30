@@ -57,6 +57,14 @@
 //   laptop2 - (contingency, start "ridge", native split with "p1pad=0;p0pad=1") player 2 gets the Predator laptop with the d-pad slot and the laptop thread; he raises it (d-pad right), then puts it away (Y): his weapon after each
 //   allyrestore - (any level with a start point) the allies' places are snapshotted, one ally's recorded place is moved 1500 units away, the mission is failed: after the restart that ally must be at the recorded place (maps/_mw2coop restore_ally_positions)
 //   squadgather - (any level, with a start point) how far the allies are from the nearest player 3 s and 14 s into the level: the squad is brought to player 1 after a restart at a checkpoint
+//   dualfire - (native split, any level with room; airport start "stairs") both players get an m240 and look at the floor; player 1 fires through his key binding,
+//              player 2 through his pad, then 12 s for a real mouse click from outside ("dualfire: click window"): each player's attack button and clip every 0.4 s;
+//              the one who does not press must keep his clip (a player's clip, 2026-11-30: "when one fires, the other fires too")
+//   dualfire2 - the same face to face, 200 units apart, each aiming 25 degrees past the other, a frame at every step (df-<phase>-<step>, mw2coop_qa_shot)
+//   nrbody - (airport, native split, start "stairs") nrwalk's walk behind Makarov through the massacre, player 2 looking at player 1 (who walks between him and Makarov),
+//              a composed frame every 1.5 s (nb-<quarter seconds>): is player 1's body drawn in player 2's half in the crowded scenes?
+//   bodyflick - (native split; airport start "stairs") player 1 stands, walks forward, back and sideways (key bindings, p0pad=-1), then is carried across player 2's
+//              view: frames bf-/bw-/bs- of the composed picture; is his body drawn under his name in player 2's half in every frame (a clip of the shops, 2026-11-30)
 //   airspeed - (airport, native split) both walk forward on their pads for 6 s after the elevator: the distance each covers
 //   heldweapons - (any level) the weapon each player holds in his hands, every 2 s for 40 s (player 2 must not stand with empty hands while player 1 holds one)
 //   gulagturn - (gulag, start "intro") player 2's view in the helicopter is turned to player 1 (what does his body look like from the next seat?); the angles of both and
@@ -186,6 +194,15 @@ main()
 	{
 		case "firecheck":
 			firecheck();
+			break;
+		case "dualfire":
+			dualfire();
+			break;
+		case "dualfire2":
+			dualfire2();
+			break;
+		case "bodyflick":
+			bodyflick();
 			break;
 		case "shadowcheck":
 			shadowcheck();
@@ -743,6 +760,9 @@ main()
 			break;
 		case "nrwalk3":
 			nrwalk( "rush" );
+			break;
+		case "nrbody":
+			nrwalk( "body" );
 			break;
 		case "scenewatch":
 			scenewatch();
@@ -3297,8 +3317,13 @@ nrwalk( mode )
 				at = nrwalk_behind( trail, 150 + 80 * i );
 			if ( Distance( player.origin, at ) > 24 )
 				player SetOrigin( PlayerPhysicsTrace( at + ( 0, 0, 40 ), at - ( 0, 0, 60 ) ) );
-			player SetPlayerAngles( VectorToAngles( mak GetEye() - player GetEye() ) );
+			if ( mode == "body" && player == level.player2 )	// (nrbody: player 2 looks at player 1, who walks between him and Makarov)
+				player SetPlayerAngles( VectorToAngles( level.player.origin + ( 0, 0, 40 ) - player GetEye() ) );
+			else
+				player SetPlayerAngles( VectorToAngles( mak GetEye() - player GetEye() ) );
 		}
+		if ( mode == "body" && int( t * 4 ) % 6 == 0 )	// nrbody: a composed frame every 1.5 s (nb-<quarter seconds>)
+			SetDvar( "mw2coop_qa_shot", "nb-" + int( t * 4 ) );
 		if ( int( t * 4 ) % 8 == 0 )
 		{
 			set = "";
@@ -8276,6 +8301,174 @@ firecheck()
 		}
 		wait 2;
 	}
+	report( "done" );
+}
+
+// Native split screen (a player's clip, 2026-11-30: "when one fires, the other fires too", iw4x-sp, player 1 on the keyboard, player 2 on a pad): both players get an
+// m240 and look at the floor beside each other; player 1 fires through his key binding (press(), the command buffer's "+attack" as a mouse button's binding), then
+// player 2 through his pad (mw2coop_qa_pad2), then a window of 12 s for a real mouse click from outside ("dualfire: click window" in the log). Every 0.4 s each player's
+// attack button (the server's usercmd) and his clip. A player who does not press must keep his clip.
+dualfire()
+{
+	dualfire_run( false );
+}
+
+// dualfire2: the same with the players facing each other 200 units apart (as in the clip), each aiming 25 degrees past the other, and a composed frame at every
+// step (df-<phase>-<step>): does the partner's gun show a muzzle flash in either half while only one player fires?
+dualfire2()
+{
+	dualfire_run( true );
+}
+
+dualfire_run( face )
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	wait 4;
+	yaw = level.player GetPlayerAngles()[ 1 ];
+	fwd = AnglesToForward( ( 0, yaw, 0 ) );
+	right = AnglesToRight( ( 0, yaw, 0 ) );
+	if ( face )
+		level.player2 SetOrigin( level.player.origin + fwd * 200 );
+	else
+		level.player2 SetOrigin( level.player.origin + right * 64 );
+	foreach ( player in level.players )
+	{
+		player EnableWeapons();
+		player FreezeControls( false );
+		player GiveWeapon( "m240" );
+		player GiveMaxAmmo( "m240" );
+		player SwitchToWeapon( "m240" );
+	}
+	wait 2;
+	if ( face )
+	{
+		level.player SetPlayerAngles( ( 8, yaw + 25, 0 ) );
+		level.player2 SetPlayerAngles( ( 8, yaw + 180 + 25, 0 ) );
+	}
+	else
+	{
+		foreach ( player in level.players )
+			player SetPlayerAngles( ( 70, yaw, 0 ) );
+	}
+	wait 1;
+	clip = [];
+	foreach ( n, player in level.players )
+		clip[ n ] = player GetCurrentWeaponClipAmmo();
+	report( "dualfire: weapons " + level.player GetCurrentWeapon() + " / " + level.player2 GetCurrentWeapon() + ", clips " + clip[ 0 ] + " / " + clip[ 1 ] );
+	phases = [];
+	phases[ 0 ] = "player 1 key";
+	phases[ 1 ] = "player 2 pad";
+	phases[ 2 ] = "click window";
+	foreach ( k, phase in phases )
+	{
+		foreach ( n, player in level.players )
+			clip[ n ] = player GetCurrentWeaponClipAmmo();
+		report( "dualfire: " + phase );
+		if ( k == 0 )
+			press( level.player, "attack", 2000 );
+		if ( k == 1 )
+			SetDvar( "mw2coop_qa_pad2", "0 0 0 0 0 0 255 0" );
+		steps = 8;
+		if ( k == 2 )
+			steps = 30;
+		pressed = [];
+		pressed[ 0 ] = 0;
+		pressed[ 1 ] = 0;
+		for ( i = 0; i < steps; i++ )
+		{
+			if ( k == 1 && i == 5 )
+				SetDvar( "mw2coop_qa_pad2", "0 0 0 0 0 0 0 0" );
+			row = "dualfire: " + phase + " t " + i;
+			foreach ( n, player in level.players )
+			{
+				if ( player AttackButtonPressed() )
+					pressed[ n ]++;
+				row = row + " | " + player_name( player ) + " attack " + player AttackButtonPressed() + " clip " + player GetCurrentWeaponClipAmmo();
+			}
+			if ( face )
+				SetDvar( "mw2coop_qa_shot", "df-" + k + "-" + i );
+			report( row );
+			wait 0.1;
+		}
+		SetDvar( "mw2coop_qa_pad2", "0 0 0 0 0 0 0 0" );
+		wait 1.5;
+		used = [];
+		foreach ( n, player in level.players )
+		{
+			used[ n ] = clip[ n ] - player GetCurrentWeaponClipAmmo();
+			if ( used[ n ] < 0 )
+				used[ n ] = clip[ n ]; // (reloaded meanwhile)
+		}
+		report( "dualfire: " + phase + ": player 1 attack seen " + pressed[ 0 ] + ", used " + used[ 0 ] + "; player 2 attack seen " + pressed[ 1 ] + ", used " + used[ 1 ] );
+		if ( k == 0 )
+			check( used[ 0 ] > 0 && used[ 1 ] == 0 && pressed[ 1 ] == 0, "player 1 fires alone (player 2 used " + used[ 1 ] + ")" );
+		if ( k == 1 )
+			check( used[ 1 ] > 0 && used[ 0 ] == 0 && pressed[ 0 ] == 0, "player 2 fires alone (player 1 used " + used[ 0 ] + ")" );
+		if ( k == 2 )
+			check( used[ 1 ] == 0 && pressed[ 1 ] == 0, "a mouse click fires player 1's gun only (player 1 used " + used[ 0 ] + ", player 2 used " + used[ 1 ] + ")" );
+		foreach ( player in level.players )
+			player GiveMaxAmmo( "m240" );
+		wait 1;
+	}
+	report( "done" );
+}
+
+// Native split screen (a player's clip, 2026-11-30, No Russian's shops: "the player's texture vanishes"; player 2's half lost player 1's body for most frames, his
+// name stayed): player 2 stands, player 1 stands 250 units in front of him with his back to him; a composed frame every 0.25 s for 8 s (bf-<n>), then the same with
+// player 1 walking forward on his pad (bw-<n>). Run with [native] p0log=1 for what context 1 draws as entity 0.
+bodyflick()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	wait 6;
+	a = level.player;
+	b = level.player2;
+	yaw = b GetPlayerAngles()[ 1 ];
+	b SetPlayerAngles( ( 5, yaw, 0 ) );
+	a SetOrigin( b.origin + AnglesToForward( ( 0, yaw, 0 ) ) * 250 + ( 0, 0, 8 ) );
+	a SetPlayerAngles( ( 0, yaw, 0 ) );
+	wait 1;
+	report( "bodyflick: still, p1 " + a.origin + " p2 " + b.origin + " yaw " + yaw );
+	for ( i = 0; i < 32; i++ )
+	{
+		SetDvar( "mw2coop_qa_shot", "bf-" + i );
+		wait 0.25;
+	}
+	// player 1 walks away from player 2 and back through his key bindings (the keyboard's way, run with p0pad=-1), then sideways: frames all the while
+	moves = [];
+	moves[ 0 ] = "forward";
+	moves[ 1 ] = "back";
+	moves[ 2 ] = "moveright";
+	foreach ( k, move in moves )
+	{
+		report( "bodyflick: player 1 " + move + ", p1 " + a.origin );
+		press( a, move, 3000 );
+		for ( i = 0; i < 12; i++ )
+		{
+			SetDvar( "mw2coop_qa_shot", "bw-" + k + "-" + i );
+			wait 0.25;
+		}
+		wait 0.5;
+	}
+	// then player 1 is carried sideways across player 2's view and back (SetOrigin every 0.05 s, 150 units a second, as a walk), frames all the while (bs-<n>)
+	report( "bodyflick: player 1 carried, p1 " + a.origin );
+	side = AnglesToRight( ( 0, yaw, 0 ) );
+	start = a.origin;
+	for ( i = 0; i < 160; i++ )
+	{
+		t = i;
+		if ( i >= 80 )
+			t = 160 - i;
+		a SetOrigin( start + side * ( t - 40 ) * 7.5 );
+		if ( i % 5 == 0 )
+			SetDvar( "mw2coop_qa_shot", "bs-" + int( i / 5 ) );
+		wait 0.05;
+	}
+	report( "bodyflick: p1 " + a.origin + " p2 " + b.origin );
 	report( "done" );
 }
 
