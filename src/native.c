@@ -9731,6 +9731,62 @@ static void viewmodel_setup_hook(int lc, void *a, unsigned weapon, void *b, char
 	viewmodel_setup_original(native_active && ctx_current == 1 ? 1 : lc, a, weapon, b, c, d);
 }
 
+// Player 2's view model effects (the muzzle flash, the barrel's smoke, the spent cases): the game bolts them to the view model's DObj under the handle 0x800 + 2 x local
+// client + hand (64-bit rva 0xc3560; 32-bit VA 0x574576 in the 159 image), and context 1 runs as local client 0, so his flashes were bolted to player 1's view model
+// (0x800/0x801; QA dualfire2 with MW2COOP_FXBOLTLOG=1: 52 of 52 of his flashes) while his own is 0x802/0x803 (viewmodel_setup_hook). The game's helper that bolts an
+// effect to a DObj by a tag's name gets his own handles in context 1: 64-bit rva 0xa1990 (effect, handle, tag); 32-bit VA 0x470ff0 (effect, handle, tag) and VA 0x491f30
+// (x, effect, handle, tag), both cdecl ([native] boltfix=0 off). Together with weaponfov.c's fx_other_view (an effect on the other player's view model is kept out of a
+// view): each player's flash shows at his own barrel only.
+static int bolt_handle_fix(int handle)
+{
+	return native_active && ctx_current == 1 && (handle == 0x800 || handle == 0x801) ? handle + 2 : handle;
+}
+#ifdef _WIN64
+static void *(*bolt_helper_original)(void *, int, unsigned);
+static void *bolt_helper_hook(void *effect, int handle, unsigned tag)
+{
+	return bolt_helper_original(effect, bolt_handle_fix(handle), tag);
+}
+static const uint8_t bolt_helper_bytes[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x30};
+#else
+static int (*bolt_helper_a_original)(void *, int, int);
+static int bolt_helper_a_hook(void *effect, int handle, int tag)
+{
+	return bolt_helper_a_original(effect, bolt_handle_fix(handle), tag);
+}
+static int (*bolt_helper_b_original)(int, void *, int, int);
+static int bolt_helper_b_hook(int x, void *effect, int handle, int tag)
+{
+	return bolt_helper_b_original(x, effect, bolt_handle_fix(handle), tag);
+}
+static const uint8_t bolt_helper_a_bytes[] = {0x51, 0x56, 0x8b, 0x74, 0x24, 0x10}; // push ecx; push esi; mov esi,[esp+0x10]
+static const uint8_t bolt_helper_b_bytes[] = {0x51, 0x56, 0x8b, 0x74, 0x24, 0x14}; // push ecx; push esi; mov esi,[esp+0x14]
+#endif
+static void bolt_fix_install(void)
+{
+	if (!cfg("boltfix", 1))
+		return;
+#ifdef _WIN64
+	const int ok = addr_resolved(0xa1990) && jhook_function(base + XR(0xa1990), bolt_helper_bytes, sizeof(bolt_helper_bytes), (void *)bolt_helper_hook, (void **)&bolt_helper_original);
+#else
+	const int ok = addr_resolved(0x70ff0) && addr_resolved(0x91f30) &&
+		       jhook_function(base + XR(0x70ff0), bolt_helper_a_bytes, sizeof(bolt_helper_a_bytes), (void *)bolt_helper_a_hook, (void **)&bolt_helper_a_original) &&
+		       jhook_function(base + XR(0x91f30), bolt_helper_b_bytes, sizeof(bolt_helper_b_bytes), (void *)bolt_helper_b_hook, (void **)&bolt_helper_b_original);
+#endif
+	log_printf("native: boltfix: %s", ok ? "player 2's view model effects are bolted to his own view model" : "the effect bolting helper is not as expected: player 2's view model effects stay on player 1's");
+}
+
+int native_view_model_owner(const void *dobj)
+{
+	if (!native_active || !dobj || !dobj_fns_ok())
+		return -1;
+	const uint8_t *(*client_dobj)(int) = (const uint8_t *(*)(int))(base + RVA_CLIENT_DOBJ);
+	for (int h = 0x800; h < 0x804; h++)
+		if ((const void *)client_dobj(h) == dobj)
+			return (h - 0x800) / 2;
+	return -1;
+}
+
 // The sound listener (rva 0x6a570, called at 0xbd2c5 near the end of the cgame draw) takes the camera's position and axes of local client 0: both contexts would set it, the hearing would jump between
 // the players every frame. Only context 0's player is heard.
 // The call at rva 0xbd2c5 is the aim assist's screen target update (rva 0x6a570: eye, view origin, view angles), not the sound listener it was once taken for: it runs
@@ -10619,6 +10675,7 @@ static int hooks_apply32_contexts(void)
 		}
 	if (cfg("entities", 1) && !hooks_apply32_entities())
 		return 0;
+	bolt_fix_install();
 	{ // the 2D texts of the HUD (docs/32bit-native-map/inputui.md): message windows, the title lines' element draw, the names over the other player
 		static const uint8_t key_event_bytes32[] = {0x8b, 0x4c, 0x24, 0x0c, 0x53};
 		uint8_t msgwin_bytes32[] = {0xa1, 0xc0, 0xa7, 0x86, 0x00}; // mov eax, [0x86a7c0]
@@ -10725,6 +10782,7 @@ static void contexts_install(void)
 	skip_entity = cfg("skipent", 1); // context 1's own entity (player 2) is never drawn by the first pass either
 	log_entities = cfg("entdraw", 0);
 	vision_forward_install();
+	bolt_fix_install();
 #ifdef _WIN64
 	cmd_deliver_install();
 	p2cmd_filter_install();

@@ -53,6 +53,7 @@
 #include "hook.h"
 #include "log.h"
 #include "native.h"
+#include "settings.h"
 #include "shot.h"
 #include "weaponfov.h"
 
@@ -188,6 +189,14 @@ static int fx_spawning; // 32 bits: FX_PlayBoltedEffect's call of FX_GetBoneOrie
 static int (*boneorient_original)(int lc, int handle, int bone, float *orient);
 static int fx_bolt_hook(int lc, int handle, int bone, float *orient)
 {
+	static int boltlog = -1;
+	if (boltlog < 0)
+		boltlog = getenv("MW2COOP_FXBOLTLOG") != NULL; // QA: which context bolts an effect to which DObj (the split screen's muzzle flash in the other half)
+	if (boltlog) {
+		static LONG n;
+		if (handle >= 0x800 && InterlockedIncrement(&n) <= 400)
+			log_printf("weaponfov: fxbolt spawn: context %d, local client %d, DObj handle 0x%x, bone %d", native_live_ctx(), lc, (unsigned)handle, bone);
+	}
 	fx_spawning = 1;
 	const int r = boneorient_original(lc, handle, bone, orient);
 	fx_spawning = 0;
@@ -199,7 +208,7 @@ static const char *fx_shot_prefix;
 
 // The main thread (the cgame of the player whose view it is): a bone of the view model as the effects system sees it, its origin moved to the depth the
 // weapon's projection shows it at (z/k along the view's forward axis); `spawn`: an effect is being bolted to it now
-static void fx_bone_move(float *origin, int spawn)
+static void fx_bone_move_ctx(float *origin, int spawn, int ctx)
 {
 	if (fx_off < 0) {
 		fx_off = getenv("MW2COOP_FLASH_OFF") != NULL;
@@ -228,10 +237,14 @@ static void fx_bone_move(float *origin, int spawn)
 	}
 	if (fx_off || !original)
 		return;
-	const float k = weapon_k(*(volatile float *)(base + XR(REF_WF_CG) + WF_ADS_OFFSET), native_live_ctx());
+	// (ctx >= 0: a view model of that context's player while another context is live: his view's refdef and ADS fraction from his context's copy of the cgame)
+	const volatile float *ads = ctx >= 0 ? (const volatile float *)native_ctx_addr(ctx, REF_WF_CG + WF_ADS_OFFSET) : (const volatile float *)(base + XR(REF_WF_CG) + WF_ADS_OFFSET);
+	const float *rd = ctx >= 0 ? (const float *)native_ctx_addr(ctx, REF_WF_REFDEF) : (const float *)(base + XR(REF_WF_REFDEF)); // origin [0..2], forward [3..5]
+	if (!ads || !rd)
+		return;
+	const float k = weapon_k(*ads, ctx >= 0 ? ctx : native_live_ctx());
 	if (k == 0.0f || fabsf(k - 1.0f) < 0.001f)
 		return;
-	const float *rd = (const float *)(base + XR(REF_WF_REFDEF)); // origin [0..2], forward [3..5]
 	const float v[3] = {origin[0] - rd[0], origin[1] - rd[1], origin[2] - rd[2]};
 	const float d = v[0] * rd[3] + v[1] * rd[4] + v[2] * rd[5];
 	if (d <= 0.0f)
@@ -255,16 +268,70 @@ static void fx_bone_move(float *origin, int spawn)
 	}
 }
 
+static void fx_bone_move(float *origin, int spawn)
+{
+	fx_bone_move_ctx(origin, spawn, -1);
+}
+
 static int is_view_model_pose(const void *pose)
 {
 	const uint8_t *vm = base + XR(REF_WF_VMPOSE);
 	return pose == vm || pose == vm + WF_VMPOSE2;
 }
 
+// The split screen (2026-11-30: a player's clip, "when one fires, the other fires too"; Vlad on the 64-bit build: "the other player's muzzle flashes"): the effects
+// system is one for both views ([native] fxsplit=0, as the world's effects must be), and its updates run mostly in player 1's frame, so an effect bolted to a player's
+// view model (his muzzle flash, the barrel's smoke, the spent cases) was placed with the view model pose of whichever context was live: right at the other player's
+// barrel, as if he had fired (recorded composed frames: player 1's flash in player 2's half at the same place on the screen as in his own; the bone log: 20% of the
+// updates of player 1's flash ran while context 1 was live). Such an effect is placed with its owner's view model pose, from his context's copy of the cgame (and his
+// refdef and ADS fraction for cg_weaponFov): it shows at his own barrel in his view whichever context updated it last, and at his body in the other player's view, where
+// he fires. ([native] fxown=0 off.)
+static int fx_owner_bone(void *pose, void *dobj, int bone, float *axis, float *origin, int spawn, int *r)
+{
+	static int on = -1;
+	if (on < 0)
+		on = (int)GetPrivateProfileIntA("native", "fxown", 1, settings_ini_path());
+	if (!on || !native_split_active() || !is_view_model_pose(pose))
+		return 0;
+	const int owner = native_view_model_owner(dobj);
+	if (owner < 0 || owner == native_live_ctx())
+		return 0;
+	const unsigned off = (unsigned)((const uint8_t *)pose - (base + XR(REF_WF_VMPOSE)));
+	void *own_pose = native_ctx_addr(owner, REF_WF_VMPOSE + off);
+	if (!own_pose)
+		return 0;
+	*r = bone_original(own_pose, dobj, bone, axis, origin);
+	if (*r && origin)
+		fx_bone_move_ctx(origin, spawn, owner);
+	static LONG n;
+	if (InterlockedIncrement(&n) <= 3)
+		log_printf("weaponfov: an effect on player %d's view model is placed with his view while player %d's runs", owner + 1, native_live_ctx() + 1);
+	return 1;
+}
+
 // the effects system's call of the bone matrix when it bolts an effect (both builds) and, on 32 bits, in every frame's update too
 static int fx_bone_spawn_hook(void *pose, void *dobj, int bone, float *axis, float *origin)
 {
-	const int r = bone_original(pose, dobj, bone, axis, origin);
+	int r;
+#ifdef _WIN64
+	if (fx_owner_bone(pose, dobj, bone, axis, origin, 1, &r))
+#else
+	if (fx_owner_bone(pose, dobj, bone, axis, origin, fx_spawning, &r))
+#endif
+		return r;
+	r = bone_original(pose, dobj, bone, axis, origin);
+#ifndef _WIN64
+	{
+		static int boltlog = -1;
+		if (boltlog < 0)
+			boltlog = getenv("MW2COOP_FXBOLTLOG") != NULL;
+		if (boltlog && is_view_model_pose(pose)) { // QA: a view model's bone asked for by the effects system (spawn or frame update), per context, with the DObj it reads
+			static LONG n;
+			if (InterlockedIncrement(&n) <= 6000)
+				log_printf("weaponfov: fxbolt bone: context %d, %s, view model pose %p, DObj %p, bone %d", native_live_ctx(), fx_spawning ? "spawn" : "update", pose, dobj, bone);
+		}
+	}
+#endif
 	if (r && origin && is_view_model_pose(pose))
 #ifdef _WIN64
 		fx_bone_move(origin, 1);
@@ -274,8 +341,20 @@ static int fx_bone_spawn_hook(void *pose, void *dobj, int bone, float *axis, flo
 	return r;
 }
 
-// the bolted effect's frame update (64 bits: a call of its own) and the laser's beam start
+// the bolted effect's frame update (64 bits: a call of its own)
 static int fx_bone_frame_hook(void *pose, void *dobj, int bone, float *axis, float *origin)
+{
+	int r;
+	if (fx_owner_bone(pose, dobj, bone, axis, origin, 0, &r))
+		return r;
+	r = bone_original(pose, dobj, bone, axis, origin);
+	if (r && origin && is_view_model_pose(pose))
+		fx_bone_move(origin, 0);
+	return r;
+}
+
+// the laser's beam start (a view model tag: moved to the weapon's projection, never hidden)
+static int fx_bone_laser_hook(void *pose, void *dobj, int bone, float *axis, float *origin)
 {
 	const int r = bone_original(pose, dobj, bone, axis, origin);
 	if (r && origin && is_view_model_pose(pose))
@@ -291,7 +370,7 @@ static void post_step(uint8_t *src)
 	// the split screen: the ADS fraction of the player whose view is being drawn (his context's copy of the cgame), not the live one: player 1 raising his
 	// sights grew player 2's weapon too (QA spwf 2026-11-24, 64-bit and iw4x-sp)
 	const int rp = native_split_active() ? native_render_player() : -1;
-	const volatile float *ap = rp >= 0 ? (const volatile float *)native_ctx_addr(rp, (unsigned)(XR(REF_WF_CG) + WF_ADS_OFFSET)) : NULL;
+	const volatile float *ap = rp >= 0 ? (const volatile float *)native_ctx_addr(rp, REF_WF_CG + WF_ADS_OFFSET) : NULL;
 	const float k = weapon_k(ap ? *ap : *(volatile float *)(base + XR(REF_WF_CG) + WF_ADS_OFFSET), rp == 1 ? 1 : 0);
 	if (k == 0.0f)
 		return; // 0: the game's way
@@ -549,7 +628,7 @@ void weaponfov_install(void)
 		void *again = NULL;
 		uint8_t *site = base + XR(REF_WF_LASER);
 		if (site[0] == 0xe8 && site + 5 + *(const int32_t *)(site + 1) == base + XR(REF_WF_BONE))
-			laser = hook_call(site, (void *)fx_bone_frame_hook, &again);
+			laser = hook_call(site, (void *)fx_bone_laser_hook, &again);
 	}
 	if (fx && !laser)
 		log_printf("weaponfov: the laser's bone call is not the expected code: the laser starts where the game puts it");
