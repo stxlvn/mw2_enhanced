@@ -128,6 +128,9 @@ static const char HDR_PS[] =
 	"  return float4(lin * e * k.x, 1.0);\n"
 	"}\n";
 
+volatile long nat12_version_waits; // (natboot.c logs it; only the Direct3D 12 back end counts)
+extern volatile unsigned nat11_state_epoch; // natdraw11.c: moved on by everything that binds state of its own
+
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ the final pass (HDR)
 static nat_shader *shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, char *err, size_t err_size);
 
@@ -163,6 +166,7 @@ static int pass11(nat_device *d, nat_shader *ps, ID3D11ShaderResourceView *srv, 
 		ID3D11DeviceContext_Unmap(d->ctx, (ID3D11Resource *)d->hdr_cb, 0);
 	}
 	ID3D11DeviceContext *x = d->ctx;
+	nat11_state_epoch++; // (the draws' record of what is bound is stale after this pass, natdraw11.c)
 	ID3D11DeviceContext_OMSetRenderTargets(x, 1, &rtv, NULL);
 	D3D11_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
 	ID3D11DeviceContext_RSSetViewports(x, 1, &vp);
@@ -430,6 +434,7 @@ const nat_caps *nat_get_caps(const nat_device *d)
 int nat_reset(nat_device *d, const nat_params *p, char *err, size_t err_size)
 {
 	ID3D11DeviceContext_ClearState(d->ctx);
+	nat11_state_epoch++;
 	release_targets(d);
 	d->p = *p;
 	d->samples = pick_samples(d, p->msaa);
@@ -724,7 +729,55 @@ static long image_addref(void *self)
 	return 0;
 }
 
+static struct { LONG up_calls, sync_calls; LONG64 up_bytes, sync_bytes, up_qpc, sync_qpc, map_qpc; } PF;
+static LONG64 pf_now(void)
+{
+	LARGE_INTEGER c;
+	QueryPerformanceCounter(&c);
+	return c.QuadPart;
+}
+void nat_perf_take(char *out, unsigned out_size)
+{
+	LARGE_INTEGER f;
+	QueryPerformanceFrequency(&f);
+	snprintf(out, out_size, "; uploads %ld (%.1f MB, %.1f ms), syncs %ld (%.1f MB, %.1f ms, of it the streaming copy %.1f ms)", (long)PF.up_calls, (double)PF.up_bytes / 1048576.0, (double)PF.up_qpc * 1000.0 / (double)f.QuadPart,
+		 (long)PF.sync_calls, (double)PF.sync_bytes / 1048576.0, (double)PF.sync_qpc * 1000.0 / (double)f.QuadPart, (double)PF.map_qpc * 1000.0 / (double)f.QuadPart);
+	memset(&PF, 0, sizeof(PF));
+}
+
+static int nat_image_upload_inner(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch);
 int nat_image_upload(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch)
+{
+	const LONG64 t0 = pf_now();
+	const int r = nat_image_upload_inner(i, face, level, data, row_pitch, slice_pitch);
+	PF.up_calls++;
+	if (i && level < i->levels) {
+		const unsigned h = i->desc.h >> level ? i->desc.h >> level : 1, dl = i->desc.kind == NAT_IMAGE_VOLUME ? (i->desc.d >> level ? i->desc.d >> level : 1) : 1;
+		PF.up_bytes += dl > 1 ? (LONG64)slice_pitch * dl : (LONG64)row_pitch * h;
+	}
+	PF.up_qpc += pf_now() - t0;
+	return r;
+}
+
+int nat_image_upload_box(nat_image *i, const void *data, unsigned row_pitch, unsigned slice_pitch, unsigned x0, unsigned y0, unsigned z0, unsigned x1, unsigned y1, unsigned z1)
+{
+	if (!i || !i->levels || i->f.expand || i->desc.kind == NAT_IMAGE_CUBE)
+		return nat_image_upload(i, 0, 0, data, row_pitch, slice_pitch);
+	const unsigned w = i->desc.w, h = i->desc.h, dl = i->desc.kind == NAT_IMAGE_VOLUME ? (i->desc.d ? i->desc.d : 1) : 1;
+	x1 = x1 > w ? w : x1, y1 = y1 > h ? h : y1, z1 = z1 > dl ? dl : z1;
+	if (x0 >= x1 || y0 >= y1 || z0 >= z1)
+		return 1;
+	const LONG64 t0 = pf_now();
+	D3D11_BOX box = {x0, y0, z0, x1, y1, z1};
+	const uint8_t *src = (const uint8_t *)data + (size_t)z0 * slice_pitch + (size_t)y0 * row_pitch + (size_t)x0 * 4; // (4 bytes a texel: the box is for the plain 32-bit formats)
+	ID3D11DeviceContext_UpdateSubresource(i->dev->ctx, i->res, 0, &box, src, row_pitch, slice_pitch);
+	PF.up_calls++;
+	PF.up_bytes += (LONG64)(x1 - x0) * 4 * (y1 - y0) * (z1 - z0);
+	PF.up_qpc += pf_now() - t0;
+	return 1;
+}
+
+static int nat_image_upload_inner(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch)
 {
 	if (!i || level >= i->levels || (i->desc.kind == NAT_IMAGE_CUBE && face > 5))
 		return 0;
@@ -821,6 +874,8 @@ struct nat_buffer {
 	int mapped;            // a dynamic buffer locked through the vtable (Map until Unlock)
 	int discarded;         // a dynamic buffer that has had its first DISCARD (a no-overwrite map is only valid after one)
 	const volatile int *used; // the engine's own count of the bytes it has reserved in the stage (the ring struct's first field)
+	int stage_wc; // the stage is write-combined memory (VirtualAlloc), freed with VirtualFree
+	uint8_t *bounce; // (a write-combined stage) the cached block the stage is copied into before UpdateSubresource
 };
 
 static long buffer_nop(void *self)
@@ -881,18 +936,81 @@ void nat_buffer_destroy(nat_buffer *b)
 		return;
 	REL(b->buf);
 	free(b->cpu);
-	free(b->stage);
+	if (b->stage_wc)
+		VirtualFree(b->stage, 0, MEM_RELEASE);
+	else
+		free(b->stage);
+	_aligned_free(b->bounce);
 	free(b);
+}
+
+// A copy out of write-combined memory: SSE4.1 streaming loads (MOVNTDQA) read it at full speed where plain loads are uncached reads (QA wcbench on the dev
+// machine: 3.6 GB/s against memcpy's 0.23 GB/s). The source is aligned to 16 bytes first; the destination (a mapped dynamic buffer, write-combined too) takes
+// plain stores (it is the cached bounce block UpdateSubresource reads right after). Without SSE4.1, memcpy.
+#include <immintrin.h>
+__attribute__((target("sse4.1"))) static void stream_copy_sse41(uint8_t *dst, const uint8_t *src, size_t n)
+{
+	while (n && ((uintptr_t)src & 15)) {
+		*dst++ = *src++;
+		n--;
+	}
+	{
+		for (; n >= 64; n -= 64, src += 64, dst += 64) {
+			const __m128i a = _mm_stream_load_si128((__m128i *)src), b2 = _mm_stream_load_si128((__m128i *)(src + 16)), c = _mm_stream_load_si128((__m128i *)(src + 32)),
+				      e = _mm_stream_load_si128((__m128i *)(src + 48));
+			_mm_storeu_si128((__m128i *)dst, a);
+			_mm_storeu_si128((__m128i *)(dst + 16), b2);
+			_mm_storeu_si128((__m128i *)(dst + 32), c);
+			_mm_storeu_si128((__m128i *)(dst + 48), e);
+		}
+	}
+	for (; n >= 16; n -= 16, src += 16, dst += 16)
+		_mm_storeu_si128((__m128i *)dst, _mm_stream_load_si128((__m128i *)src));
+	while (n--)
+		*dst++ = *src++;
+	_mm_sfence();
+}
+static int stream_copy_mode = -1; // 1: SSE4.1 (logged once)
+static void stream_copy(uint8_t *dst, const uint8_t *src, size_t n)
+{
+	if (stream_copy_mode < 0) {
+		__builtin_cpu_init();
+		stream_copy_mode = __builtin_cpu_supports("sse4.1") ? 1 : 0;
+		if (nat_log_hook)
+			nat_log_hook("native11: the skinned-vertex rings are copied %s", stream_copy_mode ? "with SSE4.1 streaming loads" : "with memcpy (no SSE4.1)");
+	}
+	if (stream_copy_mode)
+		stream_copy_sse41(dst, src, n);
+	else
+		memcpy(dst, src, n);
 }
 
 // A vertex buffer the engine locks for a whole frame and writes from several threads (the skinned-vertex rings): a GPU buffer plus a stage of the same size. Lock hands out the stage;
 // `used` is the engine's byte counter for it; nat_buffer_sync copies what is reserved so far to the GPU buffer, and is called before a draw reads the buffer.
+// The skinned-vertex rings (two of 4.5 MB): the game's worker threads skin the frame's models into the memory Lock gives them. On Direct3D 9 that is the driver's
+// write-combined memory, and the game's skinning code is made for it: in ordinary cached memory the same surfaces took about four times as long (QA [native]
+// skincount, airport: 84-93 us a surface against Direct3D 9's 20, 2.7 cores of the worker threads against 1.2; the native renderers ran ~165 fps where Direct3D 9
+// ran ~295, and a weaker CPU makes it worse). The stage is write-combined memory now (skinning back at ~20 us a surface) and the GPU buffer is a dynamic one that
+// nat_buffer_sync fills with streaming copies (SSE4.1 non-temporal loads read write-combined memory at full speed; a plain memcpy from it took more than half of the
+// render thread). The streaming copy goes to a cached bounce block that UpdateSubresource then reads: a mapped dynamic buffer was uncached memory on the dev machine
+// (~125 MB/s), while UpdateSubresource from cached memory ran ~8 GB/s. QA: MW2COOP_STAGE_CACHED=1 the old way (cached stage, UpdateSubresource from it).
+static int stage_old = -1;
 nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatile int *used)
 {
+	if (stage_old < 0)
+		stage_old = getenv("MW2COOP_STAGE_CACHED") != NULL;
 	nat_buffer *b = nat_buffer_create(d, size, 0, 0, NULL);
 	if (!b)
 		return NULL;
-	b->stage = calloc(1, size);
+	b->dynamic = 0; // (the ring is driven by Lock and nat_buffer_sync, not as a dynamic buffer)
+	const int wc = !stage_old;
+	b->stage = wc ? VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE | PAGE_WRITECOMBINE) : calloc(1, size);
+	b->stage_wc = wc && b->stage;
+	if (b->stage_wc && !(b->bounce = _aligned_malloc(size, 64))) {
+		VirtualFree(b->stage, 0, MEM_RELEASE);
+		b->stage = calloc(1, size);
+		b->stage_wc = 0;
+	}
 	if (!b->stage) {
 		nat_buffer_destroy(b);
 		return NULL;
@@ -914,8 +1032,19 @@ void nat_buffer_sync(nat_buffer *b)
 		u = (int)b->size;
 	if ((unsigned)u <= b->synced)
 		return;
-	D3D11_BOX box = {b->synced, 0, 0, (UINT)u, 1, 1};
-	ID3D11DeviceContext_UpdateSubresource(b->dev->ctx, (ID3D11Resource *)b->buf, 0, &box, b->stage + b->synced, 0, 0);
+	const LONG64 t0 = pf_now();
+	if (b->stage_wc) { // write-combined stage -> (streaming loads) the cached bounce block -> UpdateSubresource
+		stream_copy(b->bounce + b->synced, b->stage + b->synced, (size_t)u - b->synced);
+		PF.map_qpc += pf_now() - t0;
+		D3D11_BOX box = {b->synced, 0, 0, (UINT)u, 1, 1};
+		ID3D11DeviceContext_UpdateSubresource(b->dev->ctx, (ID3D11Resource *)b->buf, 0, &box, b->bounce + b->synced, 0, 0);
+	} else {
+		D3D11_BOX box = {b->synced, 0, 0, (UINT)u, 1, 1};
+		ID3D11DeviceContext_UpdateSubresource(b->dev->ctx, (ID3D11Resource *)b->buf, 0, &box, b->stage + b->synced, 0, 0);
+	}
+	PF.sync_calls++;
+	PF.sync_bytes += (LONG64)u - b->synced;
+	PF.sync_qpc += pf_now() - t0;
 	b->synced = (unsigned)u;
 }
 

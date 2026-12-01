@@ -110,6 +110,11 @@ void nat_image_destroy(nat_image *i);
 int nat_image_download(nat_image *i, unsigned level, void **out, unsigned *pitch, unsigned *rows);
 // one level (and face for cubes); data is the level's pixels in the game's layout: rows of (width pixels or 4x4 blocks), slices of volumes one after the other. L8 / A8L8 are widened to 8888.
 int nat_image_upload(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch);
+// QA (MW2COOP_FRAMETIME): the per-frame data the back end pushed since the last call (image uploads, staged buffer syncs: calls, bytes, CPU milliseconds), as text
+void nat_perf_take(char *out, unsigned out_size);
+// the box [x0, x1) x [y0, y1) x [z0, z1) of level 0 from `data`, which is laid out as the whole level (its first byte, row and slice pitches): only that part is written
+// (a back end may write more, up to the whole level, from the same data)
+int nat_image_upload_box(nat_image *i, const void *data, unsigned row_pitch, unsigned slice_pitch, unsigned x0, unsigned y0, unsigned z0, unsigned x1, unsigned y1, unsigned z1);
 void *nat_image_srv(nat_image *i, int srgb);
 void nat_image_addref(nat_image *i); // one more owner (the image is freed with the last nat_image_destroy)
 int nat_image_is_depth(const nat_image *i); // a depth texture (Direct3D 9: a hardware shadow map when sampled by a shader)

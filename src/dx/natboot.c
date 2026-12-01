@@ -2,6 +2,7 @@
 // hook_jump (the originals never run); the device the game believes it has is a tripwire object whose every method logs "unrewritten Direct3D 9 method #slot called from rva ..." and returns 0, so
 // that a run shows exactly which function still has to be rewritten. No Direct3D 9 object is created.
 #include "natboot.h"
+#include "settings.h"
 
 #ifdef _WIN64
 #include <windows.h>
@@ -212,6 +213,17 @@ static void overlay_show(const uint32_t *bits, int w, int h, int repainted)
 		nat_image_upload(overlay_image, 0, 0, bits, (unsigned)w * 4, 0);
 	nd_overlay(N.d, overlay_image);
 }
+// QA switches of the native renderer: the environment variable (MW2COOP_FRAMETIME, MW2COOP_FRAMETIME_AB, MW2COOP_PROFILE), or the same in settings.ini [debug] (frametime=1,
+// frametime_ab=1, profile=1) for a player who starts the game through Steam and sends the log. Read once (they were read with getenv at every frame).
+static int qs_frametime = -1, qs_ab = -1, qs_profile = -1;
+static int qa_switch(int *cache, const char *env, const char *key)
+{
+	if (*cache < 0) {
+		const char *e = getenv(env);
+		*cache = (e && *e && *e != '0') || GetPrivateProfileIntA("debug", key, 0, settings_ini_path()) != 0;
+	}
+	return *cache;
+}
 static char shot_name[96];
 void natboot_shot(const char *name)
 {
@@ -368,7 +380,7 @@ static void w_45060(unsigned flags)
 		if (f == 5500)
 			console_qa_open(0);
 	}
-	if (getenv("MW2COOP_FRAMETIME")) { // QA: frame times, logged every 5 s: frames, worst, how many took over 25 ms and over 50 ms
+	if (qa_switch(&qs_frametime, "MW2COOP_FRAMETIME", "frametime")) { // QA: frame times, logged every 5 s: frames, worst, how many took over 25 ms and over 50 ms
 		static LARGE_INTEGER freq, last, win;
 		static unsigned n, slow, vslow;
 		static double worst;
@@ -387,7 +399,18 @@ static void w_45060(unsigned flags)
 		if (!win.QuadPart)
 			win = now;
 		if ((now.QuadPart - win.QuadPart) * 1000 / freq.QuadPart >= 5000) {
-			log_printf("frametime: %u frames in 5 s, worst %.1f ms, >25 ms: %u, >50 ms: %u", n, worst, slow, vslow);
+			extern volatile long nat12_version_waits; // (Direct3D 12: DISCARDs that drained the GPU; always 0 on Direct3D 11)
+			extern int nd_ab_off;
+			log_printf("frametime: %u frames in 5 s, worst %.1f ms, >25 ms: %u, >50 ms: %u; buffer version waits so far %ld%s", n, worst, slow, vslow, (long)nat12_version_waits,
+				   qa_switch(&qs_ab, "MW2COOP_FRAMETIME_AB", "frametime_ab") ? (nd_ab_off ? "; AB: bind record off" : "; AB: bind record on") : "");
+			{
+				char pf[200];
+				nat_perf_take(pf, sizeof(pf));
+				if (pf[0])
+					log_printf("frametime: back end in these 5 s%s", pf);
+			}
+			if (qa_switch(&qs_ab, "MW2COOP_FRAMETIME_AB", "frametime_ab")) // QA: the next window with the other setting
+				nd_ab_off = !nd_ab_off;
 			n = slow = vslow = 0;
 			worst = 0;
 			win = now;
@@ -660,6 +683,12 @@ static DWORD WINAPI monitor(LPVOID arg)
 			}
 			if (due && (dr != o_draws || rf != o_refused)) {
 				log_printf("native11: draws %u, refused %u, uploads %u, shaders %u, layouts %u, states %u; last refusal: %s", dr, rf, up, sh, ly, st, nd_last_error(N.d));
+				{
+					unsigned bn = 0, bk = 0;
+					nd_bind_stats(N.d, &bn, &bk);
+					if (bn || bk)
+						log_printf("native11: draw state calls made %u, left out (already bound) %u", bn, bk);
+				}
 				if (rf != o_refused) {
 					extern unsigned nd_refuse_why[8];
 					log_printf("native11: refused by reason: no vs %u, no decl %u, no words %u, variant %u, layout %u, no ib %u, no vb %u, no target %u", nd_refuse_why[0], nd_refuse_why[1], nd_refuse_why[2], nd_refuse_why[3], nd_refuse_why[4], nd_refuse_why[5], nd_refuse_why[6], nd_refuse_why[7]);
@@ -936,7 +965,7 @@ static void install_all(void)
 
 	AddVectoredExceptionHandler(1, veh);
 	CloseHandle(CreateThread(NULL, 0, monitor, NULL, 0, NULL));
-	if (getenv("MW2COOP_PROFILE"))
+	if (qa_switch(&qs_profile, "MW2COOP_PROFILE", "profile"))
 		CloseHandle(CreateThread(NULL, 0, profiler, NULL, 0, NULL));
 	make_traps();
 	N.sentinel = trap_object;

@@ -373,6 +373,13 @@ void nd_set_indices(nd *d, nat_buffer *ib, int is32)
 	d->ib32 = is32;
 }
 const char *nd_last_error(const nd *d) { return d->err; }
+int nd_ab_off; // (Direct3D 11 only: natboot.c sets it; nothing reads it here)
+void nd_bind_stats(const nd *d, unsigned *binds, unsigned *skipped) // (Direct3D 11 only: the command list records what a draw needs)
+{
+	(void)d;
+	*binds = *skipped = 0;
+}
+
 void nd_stats(const nd *d, unsigned *states, unsigned *layouts, unsigned *shaders, unsigned *uploads, unsigned *draws, unsigned *refused)
 {
 	*states = d->n_states;

@@ -19,6 +19,10 @@ enum { G_LOCK = 0x488a370, G_BLOCK_OFFS = 0x489a400, G_ROW_PITCH = 0x481b734, G_
 
 static uint8_t *light_shadow;
 static size_t light_shadow_size;
+static nat_image *light_full; // the volume whose whole contents went up last (a new one, or a new size, goes up whole first)
+// The volume used to go up whole at every call (some 440 KB, about 90 times a second, ~1 ms of the render thread each on Direct3D 11 with an RTX 3060, and Direct3D 11's
+// UpdateSubresource of a texture the GPU is still reading can make the CPU wait for it on other drivers: Vlad's DirectX 11 ran 39 fps with the GPU 11% busy, 2026-11-30).
+// Now only the box of the blocks the entries wrote goes up ([native]-free switch for comparisons: MW2COOP_LIGHTFULL=1, the whole volume as before).
 
 void ngr_model_lighting(ngr *r, uint8_t *volume_image, const uint8_t *entries, unsigned count)
 {
@@ -33,7 +37,9 @@ void ngr_model_lighting(ngr *r, uint8_t *volume_image, const uint8_t *entries, u
 		free(light_shadow);
 		light_shadow = calloc(1, total);
 		light_shadow_size = total;
+		light_full = NULL;
 	}
+	unsigned bx0 = ~0u, by0 = ~0u, bx1 = 0, by1 = 0; // the box the entries write (texels)
 	// the "lock": row pitch, slice pitch, pointer
 	RD_I32(e, G_LOCK) = (int32_t)row;
 	RD_I32(e, G_LOCK + 4) = (int32_t)slice;
@@ -60,6 +66,8 @@ void ngr_model_lighting(ngr *r, uint8_t *volume_image, const uint8_t *entries, u
 		// are the offset table's job
 		const unsigned code = RD_U16(en, 0), x = code & 0x3f, zq = ((unsigned)(code >> 4)) & 0xffffffcu;
 		uint8_t *at = light_shadow + (size_t)row * zq + (size_t)x * 0x10;
+		bx0 = x * 4 < bx0 ? x * 4 : bx0, bx1 = x * 4 + 4 > bx1 ? x * 4 + 4 : bx1; // (a block: 4 texels from x * 4, 4 rows from zq, all slices)
+		by0 = zq < by0 ? zq : by0, by1 = zq + 4 > by1 ? zq + 4 : by1;
 		if (RD_U8(en, 3) == 0) {
 			const uint32_t color = RD_U32(en, 4);
 			for (int k = 0; k < 64; k++)
@@ -68,9 +76,18 @@ void ngr_model_lighting(ngr *r, uint8_t *volume_image, const uint8_t *entries, u
 			r->fn_1fa40(en, at);
 		}
 	}
-	if (getenv("MW2COOP_LIGHTWHITE")) // diagnostics: a flat white volume
+	static int full_always = -1;
+	if (full_always < 0)
+		full_always = getenv("MW2COOP_LIGHTFULL") != NULL;
+	if (getenv("MW2COOP_LIGHTWHITE")) { // diagnostics: a flat white volume
 		memset(light_shadow, 0xff, total);
-	nat_image_upload(vol, 0, 0, light_shadow, row, slice);
+		light_full = NULL;
+	}
+	if (full_always || light_full != vol) {
+		nat_image_upload(vol, 0, 0, light_shadow, row, slice);
+		light_full = vol;
+	} else if (bx1 > bx0 && by1 > by0)
+		nat_image_upload_box(vol, light_shadow, row, slice, bx0, by0, 0, bx1, by1, d);
 	RD_I32(e, G_LOCK + 8) = 0;
 	RD_I32(e, G_LOCK + 12) = 0;
 }

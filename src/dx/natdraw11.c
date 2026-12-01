@@ -244,7 +244,44 @@ struct nd {
 	int blit_alpha; // nd_overlay: the blit blends by the source's alpha
 	ID3D11RasterizerState *blit_rs;
 	ID3D11DepthStencilState *blit_ds;
+	// What is bound on the context now (the draws set only what changed): valid while `epoch` equals nat11_state_epoch, which every other user of the context
+	// (nd_stretch, the final passes, a device reset) moves on
+	unsigned epoch;
+	int b_valid;
+	ID3D11RenderTargetView *b_rtv;
+	ID3D11DepthStencilView *b_dsv;
+	D3D11_VIEWPORT b_vp;
+	RECT b_scr;
+	ID3D11RasterizerState *b_rs;
+	ID3D11BlendState *b_bs;
+	ID3D11DepthStencilState *b_dss;
+	unsigned b_sref;
+	ID3D11InputLayout *b_layout;
+	void *b_vs, *b_ps;
+	ID3D11ShaderResourceView *b_srv[16];
+	ID3D11SamplerState *b_smp[16];
+	ID3D11Buffer *b_vb[4];
+	UINT b_stride[4], b_off[4];
+	ID3D11Buffer *b_ib;
+	DXGI_FORMAT b_ibf;
+	float b_alpha[4];
+	int b_alpha_ok;
+	unsigned n_binds, n_skipped; // QA: state calls made / left out (nd_bind_stats)
 };
+
+// The draws used to set the whole pipeline every time: the targets, viewport, scissor, three state objects, layout, two shaders, five constant buffers, 16 texture and 16
+// sampler slots, four vertex streams and the index buffer, and to write the alpha test's constants with a Map DISCARD, for each of the frame's thousands of draws. The
+// Direct3D 11 runtime and driver check and copy every one of those (Vlad, 2026-11-30: DirectX 11 at 39 fps with the GPU 11% busy where DirectX 9 ran 76 fps at 55% and the
+// native DirectX 12 96 fps at 72%). Now a draw sets what differs from what is bound. Binding a target makes Direct3D 11 unbind the target's texture from the inputs, so a
+// change of targets rebinds the textures too. QA: MW2COOP_ND11_NOCACHE=1 binds everything at every draw as before.
+volatile unsigned nat11_state_epoch = 1;
+static int nd_nocache = -1;
+int nd_ab_off; // QA (MW2COOP_FRAMETIME_AB=1): natboot.c flips it at every 5 s window of its frame time log: the record of what is bound is off in every second window
+void nd_bind_stats(const nd *d, unsigned *binds, unsigned *skipped)
+{
+	*binds = d->n_binds;
+	*skipped = d->n_skipped;
+}
 
 static ID3D11Buffer *make_cb(nd *d, unsigned size)
 {
@@ -904,40 +941,104 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	}
 	d->consts_init = 1;
 	const float at[4] = {(float)st.alpha_func, (float)st.alpha_ref, st.alpha_test_enable && !st.a2c ? 1.0f : 0.0f, 0};
-	put_cb(d, d->cb_alpha, at, sizeof(at));
+	if (nd_nocache < 0) {
+		const char *e = getenv("MW2COOP_ND11_NOCACHE");
+		nd_nocache = e && *e && *e != '0';
+	}
+	if (nd_nocache || nd_ab_off || d->epoch != nat11_state_epoch) { // something else used the context: nothing of the record holds
+		d->b_valid = 0;
+		d->epoch = nat11_state_epoch;
+	}
+	const int all = !d->b_valid;
+	if (all || !d->b_alpha_ok || memcmp(at, d->b_alpha, sizeof(at))) { // (the alpha test's constants: their buffer keeps its contents, a change is written)
+		put_cb(d, d->cb_alpha, at, sizeof(at));
+		memcpy(d->b_alpha, at, sizeof(at));
+		d->b_alpha_ok = 1;
+		d->n_uploads++;
+	}
 	float bias = 0, slope = 0;
 	if (st.polygon_offset && d->ops.poly_offset)
 		d->ops.poly_offset(st.polygon_offset, &bias, &slope);
 	ID3D11DeviceContext *c = d->ctx;
-	ID3D11DeviceContext_OMSetRenderTargets(c, rtv ? 1 : 0, &rtv, dsv);
+	unsigned binds = 0, kept = 0;
+#define ND_SET(cond, call) do { if (all || (cond)) { call; binds++; } else kept++; } while (0)
+	const int targets_changed = all || rtv != d->b_rtv || dsv != d->b_dsv;
+	if (targets_changed) {
+		ID3D11DeviceContext_OMSetRenderTargets(c, rtv ? 1 : 0, &rtv, dsv);
+		d->b_rtv = rtv;
+		d->b_dsv = dsv;
+		binds++;
+	} else
+		kept++;
 	// Direct3D 9 has its pixel centres on whole numbers, Direct3D 10+ at half: the game's 2D quads carry the usual -0.5 (the full-screen quad is -0.5 .. size - 0.5), which Direct3D 11 / 12 would not cover
 	// in the last row and column (a line of the previous picture at the bottom and right edges). The viewport is moved half a pixel to give the Direct3D 9 coverage and texel alignment back.
 	const float hx = nd_hud_scale[0] > 0 ? nd_hud_scale[0] : 1.0f, hy = nd_hud_scale[1] > 0 ? nd_hud_scale[1] : 1.0f;
 	D3D11_VIEWPORT vp = {d->vp[0] * hx + 0.5f, d->vp[1] * hy + 0.5f, d->vp[2] * hx, d->vp[3] * hy, d->vp[4], d->vp[5]};
-	ID3D11DeviceContext_RSSetViewports(c, 1, &vp);
+	ND_SET(memcmp(&vp, &d->b_vp, sizeof(vp)), (ID3D11DeviceContext_RSSetViewports(c, 1, &vp), d->b_vp = vp));
 	RECT scr = {(LONG)(d->scissor.left * hx + 0.5f), (LONG)(d->scissor.top * hy + 0.5f), (LONG)(d->scissor.right * hx + 0.5f), (LONG)(d->scissor.bottom * hy + 0.5f)};
-	ID3D11DeviceContext_RSSetScissorRects(c, 1, hx != 1.0f || hy != 1.0f ? &scr : &d->scissor);
-	ID3D11DeviceContext_RSSetState(c, raster_state(d, &st, d->scissor_on, bias, slope));
-	ID3D11DeviceContext_OMSetBlendState(c, blend_state(d, &st), NULL, 0xffffffffu);
-	ID3D11DeviceContext_OMSetDepthStencilState(c, depth_state(d, &st), d->stencil_ref);
-	ID3D11DeviceContext_IASetInputLayout(c, layout);
-	ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	ID3D11DeviceContext_VSSetShader(c, nat_shader_object(vs), NULL, 0);
-	ID3D11DeviceContext_PSSetShader(c, ps ? nat_shader_object(ps) : NULL, NULL, 0);
-	ID3D11Buffer *vcb[2] = {d->cb_vs, d->cb_ints}, *pcb[3] = {d->cb_ps, d->cb_ints, d->cb_alpha};
-	ID3D11DeviceContext_VSSetConstantBuffers(c, 0, 2, vcb);
-	ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 3, pcb);
-	ID3D11DeviceContext_PSSetShaderResources(c, 0, 16, srv);
-	ID3D11DeviceContext_PSSetSamplers(c, 0, 16, smp);
+	if (hx == 1.0f && hy == 1.0f)
+		scr = d->scissor;
+	ND_SET(memcmp(&scr, &d->b_scr, sizeof(scr)), (ID3D11DeviceContext_RSSetScissorRects(c, 1, &scr), d->b_scr = scr));
+	ID3D11RasterizerState *rs = raster_state(d, &st, d->scissor_on, bias, slope);
+	ND_SET(rs != d->b_rs, (ID3D11DeviceContext_RSSetState(c, rs), d->b_rs = rs));
+	ID3D11BlendState *bs = blend_state(d, &st);
+	ND_SET(bs != d->b_bs, (ID3D11DeviceContext_OMSetBlendState(c, bs, NULL, 0xffffffffu), d->b_bs = bs));
+	ID3D11DepthStencilState *dss = depth_state(d, &st);
+	ND_SET(dss != d->b_dss || d->stencil_ref != d->b_sref, (ID3D11DeviceContext_OMSetDepthStencilState(c, dss, d->stencil_ref), d->b_dss = dss, d->b_sref = d->stencil_ref));
+	ND_SET(layout != d->b_layout, (ID3D11DeviceContext_IASetInputLayout(c, layout), d->b_layout = layout));
+	if (all) { // (the same for every draw: set again only after something else used the context)
+		ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11Buffer *vcb[2] = {d->cb_vs, d->cb_ints}, *pcb[3] = {d->cb_ps, d->cb_ints, d->cb_alpha};
+		ID3D11DeviceContext_VSSetConstantBuffers(c, 0, 2, vcb);
+		ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 3, pcb);
+		binds += 3;
+	}
+	void *vso = nat_shader_object(vs), *pso = ps ? nat_shader_object(ps) : NULL;
+	ND_SET(vso != d->b_vs, (ID3D11DeviceContext_VSSetShader(c, vso, NULL, 0), d->b_vs = vso));
+	ND_SET(pso != d->b_ps, (ID3D11DeviceContext_PSSetShader(c, pso, NULL, 0), d->b_ps = pso));
+	{ // textures and samplers: the range of slots that differ (all textures after a change of targets, which unbinds a target's texture from the inputs)
+		int lo = 16, hi = -1;
+		for (int i = 0; i < 16; i++)
+			if (targets_changed || srv[i] != d->b_srv[i]) {
+				lo = i < lo ? i : lo;
+				hi = i;
+			}
+		if (hi >= lo) {
+			ID3D11DeviceContext_PSSetShaderResources(c, (UINT)lo, (UINT)(hi - lo + 1), srv + lo);
+			memcpy(d->b_srv + lo, srv + lo, (size_t)(hi - lo + 1) * sizeof(srv[0]));
+			binds++;
+		} else
+			kept++;
+		lo = 16, hi = -1;
+		for (int i = 0; i < 16; i++)
+			if (all || smp[i] != d->b_smp[i]) {
+				lo = i < lo ? i : lo;
+				hi = i;
+			}
+		if (hi >= lo) {
+			ID3D11DeviceContext_PSSetSamplers(c, (UINT)lo, (UINT)(hi - lo + 1), smp + lo);
+			memcpy(d->b_smp + lo, smp + lo, (size_t)(hi - lo + 1) * sizeof(smp[0]));
+			binds++;
+		} else
+			kept++;
+	}
 	ID3D11Buffer *vbs[4];
 	UINT strides[4], offs[4];
+	int vb_changed = all;
 	for (int i = 0; i < 4; i++) {
 		vbs[i] = d->vb[i] ? nat_buffer_resource(d->vb[i]) : NULL;
 		strides[i] = d->vb_stride[i];
 		offs[i] = d->vb_off[i];
+		vb_changed |= vbs[i] != d->b_vb[i] || strides[i] != d->b_stride[i] || offs[i] != d->b_off[i];
 	}
-	ID3D11DeviceContext_IASetVertexBuffers(c, 0, 4, vbs, strides, offs);
-	ID3D11DeviceContext_IASetIndexBuffer(c, nat_buffer_resource(d->ib), d->ib32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT, 0);
+	ND_SET(vb_changed, (ID3D11DeviceContext_IASetVertexBuffers(c, 0, 4, vbs, strides, offs), memcpy(d->b_vb, vbs, sizeof(vbs)), memcpy(d->b_stride, strides, sizeof(strides)), memcpy(d->b_off, offs, sizeof(offs))));
+	ID3D11Buffer *ibuf = nat_buffer_resource(d->ib);
+	const DXGI_FORMAT ibf = d->ib32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
+	ND_SET(ibuf != d->b_ib || ibf != d->b_ibf, (ID3D11DeviceContext_IASetIndexBuffer(c, ibuf, ibf, 0), d->b_ib = ibuf, d->b_ibf = ibf));
+#undef ND_SET
+	d->b_valid = 1;
+	d->n_binds += binds;
+	d->n_skipped += kept;
 	ID3D11DeviceContext_DrawIndexed(c, prim_count * 3, start_index, base_vertex);
 	d->n_draws++;
 	return 1;
@@ -1081,6 +1182,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	const float c[8] = {(float)sr->left / (float)sw, (float)sr->top / (float)sh, (float)(sr->right - sr->left) / (float)sw, (float)(sr->bottom - sr->top) / (float)sh, 0, 0, 0, 0};
 	put_cb(d, d->blit_cb, c, sizeof(c));
 	ID3D11DeviceContext *x = d->ctx;
+	nat11_state_epoch++; // (the draws' record of what is bound is stale after this)
 	ID3D11DeviceContext_OMSetRenderTargets(x, 1, &rtv, NULL);
 	D3D11_VIEWPORT vp = {(float)dr->left, (float)dr->top, (float)(dr->right - dr->left), (float)(dr->bottom - dr->top), 0, 1};
 	ID3D11DeviceContext_RSSetViewports(x, 1, &vp);

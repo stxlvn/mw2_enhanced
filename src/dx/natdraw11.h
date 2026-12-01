@@ -74,3 +74,4 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *src_rect, nat_image *dst, c
 const char *nd_last_error(const nd *d);
 // statistics: state objects and layouts created, shader variants compiled, constant uploads, draws, draws refused
 void nd_stats(const nd *d, unsigned *states, unsigned *layouts, unsigned *shaders, unsigned *uploads, unsigned *draws, unsigned *refused);
+void nd_bind_stats(const nd *d, unsigned *binds, unsigned *skipped); // Direct3D 11: the state calls the draws made and left out (what was bound already)

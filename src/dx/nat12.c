@@ -777,6 +777,12 @@ int nat_image_upload(nat_image *i, unsigned face, unsigned level, const void *da
 	return nat_image_upload_impl(i, face, level, data, row_pitch, slice_pitch);
 }
 
+int nat_image_upload_box(nat_image *i, const void *data, unsigned row_pitch, unsigned slice_pitch, unsigned x0, unsigned y0, unsigned z0, unsigned x1, unsigned y1, unsigned z1)
+{
+	(void)x0, (void)y0, (void)z0, (void)x1, (void)y1, (void)z1; // (the whole level: the copy runs on the GPU's copy queue and does not hold the frame up)
+	return nat_image_upload_impl(i, 0, 0, data, row_pitch, slice_pitch);
+}
+
 static void cpu_wait_copy(nat_device *d, UINT64 v)
 {
 	if (ID3D12Fence_GetCompletedValue(d->cfence) < v) {
@@ -1933,6 +1939,7 @@ struct nat_buffer {
 	uint8_t *stage;
 	unsigned synced;
 	const volatile int *used;
+	int direct; // a staged ring written straight into its current upload version (no stage copy)
 };
 
 static long buffer_nop(void *self)
@@ -1979,6 +1986,14 @@ static int add_version(nat_buffer *b, int piece)
 	return b->nver++;
 }
 
+void nat_perf_take(char *out, unsigned out_size) // (Direct3D 11's counters only)
+{
+	if (out_size)
+		out[0] = 0;
+}
+
+volatile long nat12_version_waits; // QA: DISCARDs that found all versions of a buffer in flight (each one drained the GPU)
+
 // a fresh memory for a DISCARD: a version the GPU is done with, or a new one
 static uint8_t *next_version(nat_buffer *b)
 {
@@ -1996,9 +2011,11 @@ static uint8_t *next_version(nat_buffer *b)
 		b->cur = i;
 		return b->ver[i].map;
 	}
-	// all eight versions are in flight: finish the frame's commands and reuse the oldest
+	// all eight versions are in flight: finish the frame's commands (nat12_flush waits for the GPU to go idle) and reuse the oldest. Counted for the log: each one
+	// stalls the frame (nat12_version_waits)
 	nat12_flush(d);
 	b->cur = (b->cur + 1) % b->nver;
+	nat12_version_waits++;
 	return b->ver[b->cur].map;
 }
 
@@ -2054,6 +2071,12 @@ nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatil
 	if (!b)
 		return NULL;
 	b->dynamic = 0;
+	// The game's worker threads skin straight into the upload version (write-combined memory the GPU reads, as Direct3D 9's driver memory was): its skinning code
+	// took about four times as long writing into the cached stage (see nat11.c), and the copy to the version is gone. QA: MW2COOP_STAGE_CACHED=1 the old way.
+	static int old = -1;
+	if (old < 0)
+		old = getenv("MW2COOP_STAGE_CACHED") != NULL;
+	b->direct = !old;
 	b->stage = calloc(1, size);
 	if (!b->stage) {
 		nat_buffer_destroy(b);
@@ -2074,7 +2097,7 @@ void nat_buffer_sync(nat_buffer *b)
 		return;
 	if ((unsigned)u > b->size)
 		u = (int)b->size;
-	if ((unsigned)u <= b->synced)
+	if ((unsigned)u <= b->synced || b->direct)
 		return;
 	memcpy(b->ver[b->cur].map + b->synced, b->stage + b->synced, (size_t)u - b->synced);
 	b->synced = (unsigned)u;
@@ -2120,7 +2143,7 @@ static long buffer_lock(void *self, unsigned off, unsigned size, void **out, uns
 	if (b->stage) { // a staged ring: a new frame (Lock with DISCARD) is a fresh version and the whole stage is free again
 		next_version(b);
 		b->synced = 0;
-		*out = b->stage + off;
+		*out = (b->direct ? b->ver[b->cur].map : b->stage) + off;
 		return 0;
 	}
 	if (b->dynamic) {

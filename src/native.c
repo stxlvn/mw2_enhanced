@@ -3,6 +3,7 @@
 // draw runs in a second client context (his client statics swapped in, see ctx_swap_mask).
 #define COBJMACROS
 #include <windows.h>
+#include <xmmintrin.h>
 #include <tlhelp32.h>
 #include <math.h>
 #include <d3d9.h>
@@ -11681,6 +11682,77 @@ void native_poll_players(void)
 // The markers' wheel (src/ping.c) holds the view of a player who has it open and gives his mouse's movement to it, in network co-op too, where no split screen
 // session hooks anything: the mouse read of CL_MouseMove (64-bit call at rva 0xcfd23; 32-bit 0x179000) is hooked from the start. The hook passes the movement on as
 // the game has it (context 0's, no session) unless the wheel is open. The split screen's context hooks leave that call to this one. [native] pingmouse=0 off.
+#ifdef _WIN64
+// QA ([native] skincount=1, 64-bit): the renderer's skinning work, counted at the worker command switch's call of the skin command (rva 0x58020 from 0x2fa9f; the command
+// holds its surface count at +0x28): commands and surfaces per second, logged every 5 s, the same in the Direct3D 9 game and on the native renderers (2026-11-30: the
+// native renderers spent about six times the CPU skinning per frame that Direct3D 9 did).
+static void (*skin_cmd_original)(void *);
+static volatile LONG skin_cmds, skin_surfs, skin_mxcsr_seen;
+static volatile LONG64 skin_qpc;
+static volatile LONG skin_log_at;
+static void skin_cmd_hook(void *cmd)
+{
+	InterlockedIncrement(&skin_cmds);
+	InterlockedAdd(&skin_surfs, (LONG)*(const uint16_t *)((const uint8_t *)cmd + 0x28));
+	{ // the memory a command reads and writes, for the first few: the page protection tells write-combined (0x400) and uncached (0x200) memory
+		static volatile LONG told;
+		const uint8_t *rec = *(const uint8_t *const *)cmd;
+		if (rec && *(const int *)rec >= 0 && InterlockedIncrement(&told) <= 4) {
+			const void *ptrs[4] = {*(const void *const *)(rec + 0x8), *(const void *const *)(rec + 0x20), *(const void *const *)(base + XR(0x41165b8)), *(const void *const *)(rec + 0x28)};
+			static const char *const names[4] = {"rec+8", "rec+0x20 (source)", "skin buffer (0x41165b8)", "rec+0x28"};
+			char line[400];
+			int len = snprintf(line, sizeof(line), "native: skincount: command memory (record offset %d):", *(const int *)rec);
+			for (int i = 0; i < 4; i++) {
+				MEMORY_BASIC_INFORMATION mbi;
+				memset(&mbi, 0, sizeof(mbi));
+				if (ptrs[i])
+					VirtualQuery(ptrs[i], &mbi, sizeof(mbi));
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %s %p protect %lx type %lx;", names[i], ptrs[i], (unsigned long)mbi.Protect, (unsigned long)mbi.Type);
+			}
+			log_printf("%s", line);
+		}
+	}
+	const unsigned mx = _mm_getcsr();
+	InterlockedOr(&skin_mxcsr_seen, (LONG)(mx & 0xffc0)); // (the control bits of the worker threads that run it: FTZ 0x8000, DAZ 0x40, rounding 0x6000, masks 0x1f80)
+	static int ftz = -1;
+	if (ftz < 0)
+		ftz = cfg("skinftz", 0);
+	if (ftz)
+		_mm_setcsr(mx | 0x8040);
+	LARGE_INTEGER a, b;
+	QueryPerformanceCounter(&a);
+	skin_cmd_original(cmd);
+	QueryPerformanceCounter(&b);
+	if (ftz)
+		_mm_setcsr(mx);
+	InterlockedAdd64(&skin_qpc, b.QuadPart - a.QuadPart);
+	const LONG now = (LONG)GetTickCount(), at = skin_log_at;
+	if (!at)
+		InterlockedCompareExchange(&skin_log_at, now, 0);
+	else if (now - at >= 5000 && InterlockedCompareExchange(&skin_log_at, now, at) == at) {
+		const LONG c = InterlockedExchange(&skin_cmds, 0), n = InterlockedExchange(&skin_surfs, 0);
+		const LONG64 q = InterlockedExchange64(&skin_qpc, 0);
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		const double ms = (double)q * 1000.0 / (double)f.QuadPart;
+		log_printf("native: skincount: %ld skin commands, %ld surfaces in %.1f s; %.1f ms of worker time (%.2f us a surface); MXCSR control bits seen %04lx%s", (long)c, (long)n,
+			   (double)(now - at) / 1000.0, ms, n ? ms * 1000.0 / n : 0.0, (long)skin_mxcsr_seen, ftz ? " (skinftz: FTZ and DAZ set around each command)" : "");
+	}
+}
+static void skin_count_install(void)
+{
+	if (!cfg("skincount", 0) || !addr_resolved(0x2fa9f))
+		return;
+	uint8_t *site = base + XR(0x2fa9f);
+	if (site[0] != 0xe8 || site + 5 + *(const int32_t *)(site + 1) != base + XR(0x58020) || !jhook_call(site, (void *)skin_cmd_hook, (void **)&skin_cmd_original))
+		log_printf("native: skincount: the skin command's call is not where it was expected");
+	else
+		log_printf("native: skincount: counting the skin commands");
+}
+#else
+static void skin_count_install(void) {}
+#endif
+
 static void mouse_early_install(void)
 {
 	if (mouse_early || !cfg("pingmouse", 1))
@@ -11739,6 +11811,7 @@ void native_install(void)
 		log_printf("native: dobj add bytes differ (treelog in the plain game)");
 #endif
 	mouse_early_install();
+	skin_count_install();
 	// the QA runs: settings.ini [native] players=2 starts the session at once (the menu's button does it later, native_split_start)
 	int players = cfg("players", 0);
 	if (players >= 2)
