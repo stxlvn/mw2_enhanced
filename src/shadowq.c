@@ -10,12 +10,13 @@
 //                                 its low-quality branch (0x144113700 set) uses the spot map instead (mov r13d, 0x200 at 0x53e8), which this leaves alone
 // The world area a partition covers is sm_sunSampleSizeNear (0.25 by default) times a constant, not times the size: a bigger map gives sharper sun shadows over the same
 // distance.
-// The sun in the spot lights' map: when no spot light needs that map (rva 0x1d140) or the sun hardly reaches the view (the scene's test loop, rva 0x656e) the game sets the
-// flag 0x144113700 and the next set-up draws the sun's shadow into the spot map instead (512 a side, four partitions: the low branch above). One flag for every view: in the
-// split screen the two players' frames took each other's decision (QA, [native] sundiag: the branch changed between the players' frames). At 1024 that mix-up hardly shows,
-// because both maps are 2048 texels high and the shader's partition step (0.5 / 2048) is the same for both; with a bigger sun map the steps differ and the wrong branch's
-// shadow showed as dark rectangles with straight edges on the floor and the walls (the museum, player 2's half, DX9 and DX12 alike; QA 2026-12-01). So with a bigger map
-// the flag is never set (both writes of 1 write 0): the sun always uses its own map, and the spot lights keep the whole spot map. Both sizes are patched together from DllMain (before the renderer makes the map; the address table is not resolved yet, so the places are the build's own,
+// The game's "quality spot shadow" mode (sm_qualitySpotShadow, default 1): when the sun hardly reaches the view (the scene's test loop, rva 0x656e) or no spot light is
+// visible (rva 0x1d140) it sets the flag 0x144113700; the next set-up then draws the sun's shadow into the spot lights' map (512 a side: the low branch above), and the
+// spot light set-up (rva 0x46cc0, the reader at 0x46d4e) gives the first two spot lights tiles in the sun's map instead, with the tile size written as a constant:
+//   rva 0x46d86  mov r11d, 0x400   (41 bb 00 04 00 00)
+// With a bigger sun map those two spot lights were laid out as 1024 tiles in a 2048 / 4096 map: dark rectangles with straight edges on the museum's floor and walls (QA
+// 2026-12-01, DX9 and DX12 alike, not at 1024). That constant is patched to the map's size as well. (The first fix, 2026-12-01, kept the flag at 0 instead, which also
+// removed the rectangles but turned the quality spot mode off: the first two spot lights fell to 512 tiles; review 2026-12-01. [native] sqflag=0 is that way, for QA.) Both sizes are patched together from DllMain (before the renderer makes the map; the address table is not resolved yet, so the places are the build's own,
 // checked byte for byte, as native_light_cache_early does). The native DirectX 11 / 12 renderers make the map themselves (src/dx/natbring.c shadow_map), with
 // shadowq_sun_size(). 32-bit builds: not done yet (the game's own 1024).
 #include <windows.h>
@@ -78,19 +79,24 @@ void shadowq_early(void)
 		log_printf("shadowq: the sun shadow map's size is not at a known place in this build: the game's 1024");
 		return;
 	}
-	// the "sun in the spot map" flag's two writes of 1: mov dword [rip+rel], 1 (c7 05 rel32 01 00 00 00) at rva 0x656e and 0x1d140, both to 0x144113700
-	uint8_t *flag_a = img + 0x656e, *flag_b = img + 0x1d140; // raw-ok: DllMain, checked byte for byte
+	// the quality spot mode's tile size in the sun's map (mov r11d, 0x400), or for QA ([native] sqflag=0) the flag's two writes of 1 (mov dword [rip+rel], 1 at rva 0x656e
+	// and 0x1d140, both to 0x144113700) made writes of 0
+	const int keep_mode = GetPrivateProfileIntA("native", "sqflag", 1, path) != 0;
+	uint8_t *spot = img + 0x46d86, *flag_a = img + 0x656e, *flag_b = img + 0x1d140; // raw-ok: DllMain, checked byte for byte
+	static const uint8_t want_spot[6] = {0x41, 0xbb, 0x00, 0x04, 0x00, 0x00};
 	static const uint8_t want_a[10] = {0xc7, 0x05, 0x88, 0xd1, 0x10, 0x04, 0x01, 0x00, 0x00, 0x00}, want_b[10] = {0xc7, 0x05, 0xb6, 0x65, 0x0f, 0x04, 0x01, 0x00, 0x00, 0x00};
-	if (!readable(flag_a, 10) || !readable(flag_b, 10) || memcmp(flag_a, want_a, 10) || memcmp(flag_b, want_b, 10)) {
-		log_printf("shadowq: the sun-in-the-spot-map flag is not at a known place in this build: the game's 1024");
+	if (!readable(spot, 6) || memcmp(spot, want_spot, 6) || !readable(flag_a, 10) || !readable(flag_b, 10) || memcmp(flag_a, want_a, 10) || memcmp(flag_b, want_b, 10)) {
+		log_printf("shadowq: the spot lights' tiles in the sun's map are not at a known place in this build: the game's 1024");
 		return;
 	}
-	if (!patch_u32(create + 1, size) || !patch_u32(frame + 2, size) || !patch_u32(flag_a + 6, 0) || !patch_u32(flag_b + 6, 0)) {
+	if (!patch_u32(create + 1, size) || !patch_u32(frame + 2, size) ||
+	    (keep_mode ? !patch_u32(spot + 2, size) : (!patch_u32(flag_a + 6, 0) || !patch_u32(flag_b + 6, 0)))) {
 		log_printf("shadowq: the code could not be written: the game's 1024");
 		return;
 	}
 	sun_size = size;
-	log_printf("shadowq: the sun's shadow map is %ux%u ([display] shadowmap=%d; the game's 1024x2048), and the sun always uses it (never the spot lights' map)", size, size * 2, level);
+	log_printf("shadowq: the sun's shadow map is %ux%u ([display] shadowmap=%d; the game's 1024x2048); %s", size, size * 2, level,
+		   keep_mode ? "the quality spot mode's two spot light tiles in it are that size too" : "the sun always uses it, the quality spot mode is off ([native] sqflag=0)");
 }
 #else
 void shadowq_early(void)

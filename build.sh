@@ -35,7 +35,10 @@ B12SRC="src/dx/nat12.c src/dx/natfsr3.c src/dx/natdraw12.c src/dx/natdrawfn.c sr
 for f in $B12SRC; do
 	"$CC" -O2 -g -Wall -Wextra -Wno-missing-field-initializers -DNAT_BACKEND_12 -Isrc -Ithird_party/fidelityfx/api/include -Ithird_party/fidelityfx/upscalers/include -c -o $B12/$(basename $f .c).o $f
 done
-"$LLVM_MINGW/bin/llvm-nm" --defined-only -g $B12/*.o | awk 'NF == 3 && $3 !~ /^\./ { print $3 " b12_" $3 }' | sort -u > $B12/map.txt
+# (with each symbol its MinGW .refptr.<name> stub, the pointer through which code reaches a global of another file: the stubs are COMDAT, one per name in the DLL, so the
+# Direct3D 12 copy's stub, left with its name, was dropped for the Direct3D 11 copy's, and the copy wrote the other copy's variables; QA 2026-12-01: natboot's
+# natframe_skip_present = 1 went to the Direct3D 11 flag, and Direct3D 12 showed player 1's unfinished split screen frame at every engine frame)
+"$LLVM_MINGW/bin/llvm-nm" --defined-only -g $B12/*.o | awk 'NF == 3 && $3 !~ /^\./ { print $3 " b12_" $3; print ".refptr." $3 " .refptr.b12_" $3 }' | sort -u > $B12/map.txt
 for o in $B12/*.o; do "$LLVM_MINGW/bin/llvm-objcopy" --redefine-syms=$B12/map.txt $o; done
 if [ "$1" = release ]; then
 	"$CC" -O2 -Wall -Wextra $VER_DEF -shared -static -static-libgcc -Isrc -Ithird_party/fidelityfx/api/include -Ithird_party/fidelityfx/upscalers/include -s -o build/winmm.dll $SRC $B12/*.o -lws2_32 -liphlpapi -lgdi32 -lshell32 -ld3d11 -ld3d12 -ldxgi -ldxguid -luuid -lwinhttp -lbcrypt

@@ -1838,6 +1838,7 @@ int native_nat_clear_rect(unsigned flags, long rect[4])
 // renderer frame drew (with its post passes: the game's film, glow). A level only (client state 6: the menus' background is not a world picture, and a frame that drew no world would
 // grade the last one again). In the split screen (mode 11) each player's renderer frame does its own half: the top for player 1, the bottom for player 2 (as the frame's screen clears,
 // native_nat_clear_rect).
+static void exp11_pixels(int idx, int sw, int sh, int *cvr);
 static void native_post_effects(void)
 {
 #ifdef _WIN64
@@ -1853,10 +1854,11 @@ static void native_post_effects(void)
 	if (w <= 0 || h <= 0)
 		return;
 	long r[4] = {0, 0, w, h};
-	if (mode == 11 && split_on && p2_fd) {
+	if (mode == 11 && split_on && p2_fd) { // the view's own rectangle: a half, or with [native] viewlayout=1 the console's staggered box (review 2026-12-01: the half was used for both)
 		const int p2 = *(void **)(base + XR64(0x4358f58)) == p2_fd;
-		r[1] = p2 ? h / 2 : 0;
-		r[3] = p2 ? h : h / 2;
+		int cvr[4];
+		exp11_pixels(p2, w, h, cvr);
+		r[0] = cvr[0], r[1] = cvr[1], r[2] = cvr[0] + cvr[2], r[3] = cvr[1] + cvr[3];
 	}
 	if (ssao > 0) {
 		float vfov, zn, zmin, zmax;
@@ -1868,7 +1870,7 @@ static void native_post_effects(void)
 			InterlockedIncrement(&tried);
 			if (ok)
 				InterlockedIncrement(&drawn);
-			if (tried % 60000 == 0)
+			if (tried == 600 || tried % 60000 == 0) // (the first count early, after about five seconds of the split screen)
 				log_printf("native: SSAO: %ld of %ld views drawn (debug %d)", (long)drawn, (long)tried, settings_ssao_debug());
 			if (InterlockedCompareExchange(&told_ao[ok ? 0 : 1], 1, 0) == 0)
 				log_printf("native: SSAO over the view (%ld,%ld)-(%ld,%ld): strength %.2f, near plane %.2f, vertical fov %.1f, world depth %.4f..%.4f%s", r[0], r[1], r[2], r[3], a[0], zn,
@@ -11808,7 +11810,10 @@ int native_skin_stores_plain(void)
 	if (done >= 0)
 		return done;
 	done = 0;
-	if (!cfg("skinplain", 1)) {
+	// (called from the native renderer's device creation on the game's main thread, which can run before native_install has set base and settings_path: both
+	// are taken here; review 2026-12-01)
+	uint8_t *const img = (uint8_t *)GetModuleHandleW(NULL);
+	if (!GetPrivateProfileIntA("native", "skinplain", 1, settings_ini_path())) {
 		log_printf("native: skinplain: off ([native] skinplain=0): the game's own skinning stores");
 		return 0;
 	}
@@ -11819,7 +11824,7 @@ int native_skin_stores_plain(void)
 			log_printf("native: skinplain: the skinning store at ref rva 0x%x was not found in this build: the game's own stores", (unsigned)skin_nt_stores[i]);
 			return 0;
 		}
-		uint8_t *p = base + XR(skin_nt_stores[i]);
+		uint8_t *p = img + XR(skin_nt_stores[i]);
 		const int rex = (p[0] & 0xf0) == 0x40;
 		if (p[rex] != 0x0f || (p[rex + 1] != 0x2b && p[rex + 1] != 0x11) || (p[rex + 2] & 0xc0) == 0xc0) {
 			log_printf("native: skinplain: the skinning store at ref rva 0x%x is not a movntps (%02x %02x %02x %02x): the game's own stores", (unsigned)skin_nt_stores[i], p[0], p[1], p[2], p[3]);

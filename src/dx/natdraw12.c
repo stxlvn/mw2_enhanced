@@ -1329,8 +1329,13 @@ static ID3D12PipelineState *ssao_pso(nd *d, int pass, int ms, DXGI_FORMAT rtvf, 
 	pd.VS.BytecodeLength = sz;
 	pd.PS.pShaderBytecode = nat12_shader_blob(d->ssao_ps[pass][ms], &sz);
 	pd.PS.BytecodeLength = sz;
-	pd.BlendState.RenderTarget[0].RenderTargetWriteMask = 15;
-	pd.BlendState.RenderTarget[0].LogicOp = D3D12_LOGIC_OP_NOOP;
+	// (the blend fields as the blits have them, though blending is off: left at 0 they are not valid D3D12_BLEND values)
+	D3D12_RENDER_TARGET_BLEND_DESC *rb = &pd.BlendState.RenderTarget[0];
+	rb->RenderTargetWriteMask = 15;
+	rb->LogicOp = D3D12_LOGIC_OP_NOOP;
+	rb->SrcBlend = rb->SrcBlendAlpha = D3D12_BLEND_ONE;
+	rb->DestBlend = rb->DestBlendAlpha = D3D12_BLEND_ZERO;
+	rb->BlendOp = rb->BlendOpAlpha = D3D12_BLEND_OP_ADD;
 	pd.SampleMask = 0xffffffffu;
 	pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
 	pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
@@ -1364,39 +1369,50 @@ static int ssao_pass12(nd *d, int pass, int ms, nat_image *target, const nd_rect
 	ID3D12PipelineState *pso = ssao_pso(d, pass, ms, nat12_image_rtv_format(target, 0), ts);
 	if (!pso)
 		return ssao_fail(0);
-	D3D12_GPU_VIRTUAL_ADDRESS va; // (the constants first: a full segment flushes the list)
-	void *p = alloc_const(d, 16 * sizeof(float), &va);
-	if (!p)
-		return ssao_fail(1);
-	memcpy(p, c, 16 * sizeof(float));
+	// the constants and the image table; any of the allocations below can flush the list (a full constants segment, the frame's image tables used up, the sampler
+	// tables full), and a flush starts the ring and the tables again: what was allocated before it belongs to the old list. So all of it is allocated again when the
+	// list changed on the way (review 2026-12-01: the constants' address from before a flush was bound in the new list).
+	D3D12_GPU_VIRTUAL_ADDRESS va;
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu;
 	D3D12_GPU_DESCRIPTOR_HANDLE gpu;
-	if (!nat12_srv_alloc(d->dev, 16, &cpu, &gpu)) { // the frame's part of the image tables is used up: finish the commands and go on in a new list (as nd_stretch)
-		nat12_flush(d->dev);
-		check_list(d);
-		if (!nat12_srv_alloc(d->dev, 16, &cpu, &gpu))
-			return ssao_fail(2);
-	}
-	if (!d->blit_smp_ok[0]) {
-		D3D12_SAMPLER_DESC sd = {0};
-		sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
-		sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-		sd.MaxAnisotropy = 1;
-		sd.MaxLOD = D3D12_FLOAT32_MAX;
-		d->blit_smp_ok[0] = nat12_sampler_create(d->dev, &sd, &d->blit_smp[0]);
-		if (!d->blit_smp_ok[0])
-			return ssao_fail(3);
-	}
-	D3D12_CPU_DESCRIPTOR_HANDLE smp_h[16];
-	for (int i = 0; i < 16; i++)
-		smp_h[i] = d->blit_smp[0];
 	D3D12_GPU_DESCRIPTOR_HANDLE sg;
-	if (!nat12_sampler_table(d->dev, smp_h, &sg)) { // the sampler tables are full: finish the commands, start the heap again (as nd_stretch)
-		nat12_flush(d->dev);
-		nat12_sampler_reset(d->dev);
+	D3D12_CPU_DESCRIPTOR_HANDLE smp_h[16];
+	for (int attempt = 0;; attempt++) {
 		check_list(d);
-		if (!nat12_sampler_table(d->dev, smp_h, &sg) || !nat12_srv_alloc(d->dev, 16, &cpu, &gpu))
-			return ssao_fail(4);
+		const unsigned gen = nat12_list_generation(d->dev);
+		void *p = alloc_const(d, 16 * sizeof(float), &va);
+		if (!p)
+			return ssao_fail(1);
+		memcpy(p, c, 16 * sizeof(float));
+		if (!nat12_srv_alloc(d->dev, 16, &cpu, &gpu)) { // the frame's part of the image tables is used up: finish the commands and go on in a new list
+			if (attempt >= 2)
+				return ssao_fail(2);
+			nat12_flush(d->dev);
+			continue;
+		}
+		if (!d->blit_smp_ok[0]) {
+			D3D12_SAMPLER_DESC sd = {0};
+			sd.Filter = D3D12_FILTER_MIN_MAG_MIP_POINT;
+			sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+			sd.MaxAnisotropy = 1;
+			sd.MaxLOD = D3D12_FLOAT32_MAX;
+			d->blit_smp_ok[0] = nat12_sampler_create(d->dev, &sd, &d->blit_smp[0]);
+			if (!d->blit_smp_ok[0])
+				return ssao_fail(3);
+		}
+		for (int i = 0; i < 16; i++)
+			smp_h[i] = d->blit_smp[0];
+		if (!nat12_sampler_table(d->dev, smp_h, &sg)) { // the sampler tables are full: finish the commands, start the heap again
+			nat12_flush(d->dev);
+			nat12_sampler_reset(d->dev);
+			if (attempt >= 2)
+				return ssao_fail(4);
+			continue;
+		}
+		if (nat12_list_generation(d->dev) == gen)
+			break;
+		if (attempt >= 2)
+			return ssao_fail(2);
 	}
 	nat_image *src[3] = {s0, s1, s2};
 	for (int i = 0; i < 3; i++)
