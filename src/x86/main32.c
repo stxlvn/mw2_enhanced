@@ -47,6 +47,8 @@
 #include "rumble.h"
 #include "shot.h"
 #include "party.h"
+#include "shadowq.h"
+#include "cinema.h"
 #include "settings.h"
 #include "upnp.h"
 #include "ping.h"
@@ -299,6 +301,7 @@ static void install_all(void)
 	shot_install();
 	addr_scratch_check("after shot_install");
 	fov_install();
+	cinema_install(); // (the cinematic look: the hook on the game's film constants, src/cinema.c)
 	addr_scratch_check("after fov_install");
 	window_install();
 	addr_scratch_check("after window_install");
@@ -411,6 +414,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 		   GetCurrentProcessId());
 	detect_iw4x_process();
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
+	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	d3dcap_install(); // the exe's imports are loaded and its code has not run: the game has not created its device yet
 	if (!proxy_init()) {
 		log_printf("main32: could not load the real winmm.dll");

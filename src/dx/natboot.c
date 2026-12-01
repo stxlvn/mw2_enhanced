@@ -267,6 +267,46 @@ static void hud_end_impl(void)
 	nd_set_targets(N.d, hud_prev_rt, hud_prev_ds);
 	hud_active = 0;
 }
+// The cinematic look ([display] cinematic, src/cinema.c) over `rect` (the game's screen pixels: the view being drawn) of the picture the frame's 2D is about to draw into
+// (native.c native_final2d_entry, after natboot_hud_begin when the picture was upscaled: the rectangle is then scaled to the output size). 1 when it was drawn.
+static int grade_impl(const long rect[4], const float k[12])
+{
+	if (!N.created || !N.d)
+		return 0;
+	const float sx = nd_hud_scale[0] > 0 ? nd_hud_scale[0] : 1.0f, sy = nd_hud_scale[1] > 0 ? nd_hud_scale[1] : 1.0f;
+	const nd_rect r = {(int)((float)rect[0] * sx + 0.5f), (int)((float)rect[1] * sy + 0.5f), (int)((float)rect[2] * sx + 0.5f), (int)((float)rect[3] * sy + 0.5f)};
+	return nd_grade(N.d, &r, k);
+}
+// SSAO ([display] ssao, native.c native_post_effects) over `rect` of the scene (the game's screen pixels), before the frame's 2D; not when the picture was upscaled. 1 when drawn.
+static int ssao_impl(const long rect[4], const float k[8])
+{
+	if (!N.created || !N.d || nd_hud_scale[0] > 0)
+		return 0;
+	nd_ssao_debug = settings_ssao_debug();
+	const nd_rect r = {(int)rect[0], (int)rect[1], (int)rect[2], (int)rect[3]};
+	return nd_ssao(N.d, &r, k);
+}
+int natboot_ssao(const long rect[4], const float k[8])
+{
+#ifndef NAT_BACKEND_12
+	if (settings_directx12()) {
+		extern int b12_natboot_ssao(const long rect[4], const float k[8]);
+		return b12_natboot_ssao(rect, k);
+	}
+#endif
+	return ssao_impl(rect, k);
+}
+int natboot_grade(const long rect[4], const float k[12])
+{
+#ifndef NAT_BACKEND_12
+	if (settings_directx12()) {
+		extern int b12_natboot_grade(const long rect[4], const float k[12]);
+		return b12_natboot_grade(rect, k);
+	}
+#endif
+	return grade_impl(rect, k);
+}
+
 int natboot_hud_begin(void)
 {
 #ifndef NAT_BACKEND_12
@@ -956,6 +996,12 @@ static void install_all(void)
 	memset(&N, 0, sizeof(N));
 	nbr_bind(&N, exe);
 	nat_log_hook = log_printf;
+#ifndef NAT_BACKEND_12
+	{
+		extern int native_skin_stores_plain(void);
+		nat_skin_plain_hook = native_skin_stores_plain; // the skinned-vertex rings can be cached memory (nat11.c nat_buffer_create_staged)
+	}
+#endif
 	{
 		extern float native_weapon_k(void);
 		ng_weapon_k = native_weapon_k; // [native] weaponfov on the native renderer

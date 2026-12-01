@@ -33,6 +33,7 @@ struct nat_device {
 	ID3D11RenderTargetView *scene_rtv, *scene_rtv_srgb;
 	ID3D11ShaderResourceView *scene_srv;
 	ID3D11DepthStencilView *depth_dsv;
+	ID3D11ShaderResourceView *depth_srv; // the scene depth as a texture (SSAO); NULL when the device could not make it
 	ID3D11Texture2D *backbuffer;
 	int fullscreen_set;
 	int tearing; // the swap chain allows tearing
@@ -70,6 +71,7 @@ static void release_targets(nat_device *d)
 	REL(d->scene_rtv_srgb);
 	REL(d->scene_srv);
 	REL(d->depth_dsv);
+	REL(d->depth_srv);
 	REL(d->scene);
 	REL(d->resolved);
 	REL(d->depth);
@@ -258,16 +260,31 @@ static int build_targets(nat_device *d, char *err, size_t err_size)
 	dd.Height = d->p.height;
 	dd.MipLevels = 1;
 	dd.ArraySize = 1;
-	dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	dd.Format = DXGI_FORMAT_R24G8_TYPELESS; // (typeless: the depth is also read as a texture, by the SSAO pass)
 	dd.SampleDesc.Count = d->samples;
 	dd.Usage = D3D11_USAGE_DEFAULT;
-	dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	dd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
 	hr = ID3D11Device_CreateTexture2D(d->dev, &dd, NULL, &d->depth);
+	if (FAILED(hr)) { // (a device that cannot read it: depth only, as before)
+		dd.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+		dd.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+		hr = ID3D11Device_CreateTexture2D(d->dev, &dd, NULL, &d->depth);
+	}
 	if (FAILED(hr)) {
 		set_err(err, err_size, "depth target: %lx", (unsigned long)hr);
 		return 0;
 	}
-	ID3D11Device_CreateDepthStencilView(d->dev, (ID3D11Resource *)d->depth, NULL, &d->depth_dsv);
+	D3D11_DEPTH_STENCIL_VIEW_DESC dv = {0};
+	dv.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	dv.ViewDimension = d->samples > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D;
+	ID3D11Device_CreateDepthStencilView(d->dev, (ID3D11Resource *)d->depth, &dv, &d->depth_dsv);
+	if (dd.BindFlags & D3D11_BIND_SHADER_RESOURCE) {
+		D3D11_SHADER_RESOURCE_VIEW_DESC ds = {0};
+		ds.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+		ds.ViewDimension = d->samples > 1 ? D3D11_SRV_DIMENSION_TEXTURE2DMS : D3D11_SRV_DIMENSION_TEXTURE2D;
+		ds.Texture2D.MipLevels = 1;
+		ID3D11Device_CreateShaderResourceView(d->dev, (ID3D11Resource *)d->depth, &ds, &d->depth_srv);
+	}
 	return d->scene_rtv && d->scene_srv && d->depth_dsv;
 }
 
@@ -535,6 +552,7 @@ void *nat_d3d_context(nat_device *d) { return d->ctx; }
 void *nat_scene_rtv(nat_device *d) { return d->scene_rtv; }
 void *nat_scene_rtv_srgb(nat_device *d) { return d->scene_rtv_srgb; }
 void *nat_scene_dsv(nat_device *d) { return d->depth_dsv; }
+void *nat_scene_depth_srv(nat_device *d) { return d->depth_srv; }
 void *nat_scene_srv(nat_device *d) { return d->scene_srv; }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ images
@@ -874,7 +892,8 @@ struct nat_buffer {
 	int mapped;            // a dynamic buffer locked through the vtable (Map until Unlock)
 	int discarded;         // a dynamic buffer that has had its first DISCARD (a no-overwrite map is only valid after one)
 	const volatile int *used; // the engine's own count of the bytes it has reserved in the stage (the ring struct's first field)
-	int stage_wc; // the stage is write-combined memory (VirtualAlloc), freed with VirtualFree
+	int stage_wc; // the stage is write-combined memory, copied out with streaming loads
+	int stage_va; // the stage is from VirtualAlloc (freed with VirtualFree)
 	uint8_t *bounce; // (a write-combined stage) the cached block the stage is copied into before UpdateSubresource
 };
 
@@ -936,7 +955,7 @@ void nat_buffer_destroy(nat_buffer *b)
 		return;
 	REL(b->buf);
 	free(b->cpu);
-	if (b->stage_wc)
+	if (b->stage_va)
 		VirtualFree(b->stage, 0, MEM_RELEASE);
 	else
 		free(b->stage);
@@ -993,23 +1012,42 @@ static void stream_copy(uint8_t *dst, const uint8_t *src, size_t n)
 // ran ~295, and a weaker CPU makes it worse). The stage is write-combined memory now (skinning back at ~20 us a surface) and the GPU buffer is a dynamic one that
 // nat_buffer_sync fills with streaming copies (SSE4.1 non-temporal loads read write-combined memory at full speed; a plain memcpy from it took more than half of the
 // render thread). The streaming copy goes to a cached bounce block that UpdateSubresource then reads: a mapped dynamic buffer was uncached memory on the dev machine
-// (~125 MB/s), while UpdateSubresource from cached memory ran ~8 GB/s. QA: MW2COOP_STAGE_CACHED=1 the old way (cached stage, UpdateSubresource from it).
-static int stage_old = -1;
+// (~125 MB/s), while UpdateSubresource from cached memory ran ~8 GB/s.
+// Why the game's skinning wants write-combined memory: it writes each 32-byte vertex as a non-temporal store of the first 16 bytes and plain stores of the rest into the
+// same cache line; in cached memory the non-temporal store pushes the line out and the plain stores read it straight back. When the mod has made those stores plain
+// (nat_skin_plain_hook, src/native.c: movntps -> movups at the 15 places), the stage is ordinary cached memory and UpdateSubresource reads it as it is: no streaming
+// copy on the render thread (it was 0.31 ms of the 0.41 ms the ring cost a ~3.6 ms frame on the dev machine). Otherwise the write-combined stage above.
+// QA: MW2COOP_STAGE_WC=1 the write-combined stage, MW2COOP_STAGE_CACHED=1 the old way (cached stage, the game's own stores: skinning ~4x slower).
+static int stage_mode = -1; // 0 cached stage with the game's own stores (old), 1 write-combined stage + streaming copy, 2 cached stage with the stores made plain
 nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatile int *used)
 {
-	if (stage_old < 0)
-		stage_old = getenv("MW2COOP_STAGE_CACHED") != NULL;
+	if (stage_mode < 0) {
+		if (getenv("MW2COOP_STAGE_CACHED"))
+			stage_mode = 0;
+		else if (getenv("MW2COOP_STAGE_WC") || !nat_skin_plain_hook || !nat_skin_plain_hook())
+			stage_mode = 1;
+		else
+			stage_mode = 2;
+		if (nat_log_hook)
+			nat_log_hook("native11: the skinned-vertex rings are %s", stage_mode == 2 ? "cached memory (the game's skinning stores made plain), sent with UpdateSubresource"
+										  : stage_mode == 1 ? "write-combined memory, copied out with streaming loads"
+										  : "cached memory with the game's own non-temporal stores (MW2COOP_STAGE_CACHED: the old, slow way)");
+	}
 	nat_buffer *b = nat_buffer_create(d, size, 0, 0, NULL);
 	if (!b)
 		return NULL;
 	b->dynamic = 0; // (the ring is driven by Lock and nat_buffer_sync, not as a dynamic buffer)
-	const int wc = !stage_old;
-	b->stage = wc ? VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE | PAGE_WRITECOMBINE) : calloc(1, size);
-	b->stage_wc = wc && b->stage;
-	if (b->stage_wc && !(b->bounce = _aligned_malloc(size, 64))) {
-		VirtualFree(b->stage, 0, MEM_RELEASE);
+	if (stage_mode == 0) {
 		b->stage = calloc(1, size);
-		b->stage_wc = 0;
+	} else {
+		b->stage = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, stage_mode == 1 ? PAGE_READWRITE | PAGE_WRITECOMBINE : PAGE_READWRITE);
+		b->stage_va = b->stage != NULL;
+		b->stage_wc = stage_mode == 1 && b->stage;
+		if (b->stage_wc && !(b->bounce = _aligned_malloc(size, 64))) {
+			VirtualFree(b->stage, 0, MEM_RELEASE);
+			b->stage = calloc(1, size);
+			b->stage_va = b->stage_wc = 0;
+		}
 	}
 	if (!b->stage) {
 		nat_buffer_destroy(b);
@@ -1073,6 +1111,7 @@ static long buffer_release(void *self)
 }
 
 void (*nat_log_hook)(const char *fmt, ...); // diagnostics (set by natboot.c)
+int (*nat_skin_plain_hook)(void);           // (set by natboot.c)
 static long buffer_lock(void *self, unsigned off, unsigned size, void **out, unsigned flags)
 {
 	nat_buffer *b = (nat_buffer *)self;

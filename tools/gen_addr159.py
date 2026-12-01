@@ -13,7 +13,7 @@ sys.path.insert(0, HERE)
 import map159  # noqa: E402
 
 SRC = os.path.join(HERE, '..', 'src')
-FILES = ['native.c', 'rumble.c', 'padopts.c', 'padglyphs.c', 'menus.c', 'saves.c', 'guards.c', 'steamnet.c', 'netwatch.c', 'weaponfov.c', 'markers.c', 'chat.c']
+FILES = ['native.c', 'rumble.c', 'padopts.c', 'padglyphs.c', 'menus.c', 'saves.c', 'guards.c', 'steamnet.c', 'netwatch.c', 'weaponfov.c', 'markers.c', 'chat.c', 'cinema.c']
 HEX = r'0x[0-9a-fA-F]+'
 
 

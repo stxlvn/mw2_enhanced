@@ -71,6 +71,11 @@ const char *settings_dlss_preset(void);
 // fsr3_sharpness (0-100, default 60): the sharpening FSR 3 applies to its output, and the mod's RCAS pass to DLSS's (0 = off).
 int settings_fsr3_sharpness(void);
 void settings_set_fsr3_sharpness(int percent);
+int settings_cinematic(void);		 // [display] cinematic: the cinematic look, 0-100 (0 = off); src/cinema.c
+void settings_set_cinematic(int percent); // the Enhanced page's live change
+int settings_ssao(void);		    // [display] ssao: the native DirectX 11 / 12 renderers' SSAO, 0-100 (0 = off)
+void settings_set_ssao(int percent);
+int settings_ssao_debug(void); // QA: [display] ssao_debug (1 the occlusion term, 2 the depth, 3 red)
 // fsr3_refine (default 1): how FSR 3 gets motion for what moves on its own (soldiers, the weapon): 0 = the camera's motion only, 1 = strict image-based correction (near, clearly
 // matching blocks only), 2 = the classic correction (every block; guesses motion from the jitter's aliasing on distant fine detail).
 int settings_fsr3_refine(void);

@@ -244,6 +244,16 @@ struct nd {
 	int blit_alpha; // nd_overlay: the blit blends by the source's alpha
 	ID3D11RasterizerState *blit_rs;
 	ID3D11DepthStencilState *blit_ds;
+	nat_shader *grade_ps; // the cinematic look (nd_grade)
+	ID3D11Buffer *grade_cb;
+	int blit_grade;
+	float grade_k[12];
+	nat_image *grade_img;
+	unsigned grade_w, grade_h;
+	nat_shader *ssao_ps[2][2]; // SSAO: [the occlusion term, the blur and apply][MSAA]
+	int ssao_failed;
+	nat_image *ao_img;
+	unsigned ao_w, ao_h;
 	// What is bound on the context now (the draws set only what changed): valid while `epoch` equals nat11_state_epoch, which every other user of the context
 	// (nd_stretch, the final passes, a device reset) moves on
 	unsigned epoch;
@@ -348,6 +358,12 @@ void nd_destroy(nd *d)
 		ID3D11Buffer_Release(d->cb_ints);
 	if (d->cb_alpha)
 		ID3D11Buffer_Release(d->cb_alpha);
+	if (d->grade_img)
+		nat_image_destroy(d->grade_img);
+	if (d->ao_img)
+		nat_image_destroy(d->ao_img);
+	if (d->grade_cb)
+		ID3D11Buffer_Release(d->grade_cb);
 	free(d);
 }
 
@@ -924,6 +940,8 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	}
 	float vsj[256][4];
 	int vs_mod = 0;
+	if (ng_cam_wanted) // SSAO: the frame's world camera
+		ng_cam_note(g->vs_c);
 	if (ng_draw_hook) { // FSR 3: the world matrix of this draw is remembered and uploaded with its jitter
 		memcpy(vsj, g->vs_c, sizeof(vsj));
 		vs_mod = ng_draw_hook(g->vs_c, vsj);
@@ -1086,10 +1104,133 @@ static const char *BLIT_VS = "cbuffer R : register(b0) { float4 src; float4 dst;
 							 "return float4(c * float2(2, -2) + float2(-1, 1), 0, 1); }";
 static const char *BLIT_PS = "Texture2D t : register(t0); SamplerState s : register(s0); cbuffer R : register(b0) { float4 src; float4 dst; }; "
 							 "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return t.Sample(s, src.xy + uv * src.zw); }";
+// The cinematic look ([display] cinematic, src/cinema.c cinema_native_k): the view's picture through a grade, drawn back over itself before the 2D. k0: strength, the mix towards
+// a smoothstep S-curve (contrast around mid grey), saturation, vignette; k1.rgb: added to the shadows (by (1 - luma)^2), k2.rgb: to the highlights (by luma^2). The vignette is
+// elliptical over the view's rectangle (each half of a split screen has its own).
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------ SSAO
+// Screen-space ambient occlusion ([display] ssao, src/native.c native_post_effects): the view's world picture is darkened where its own geometry closes it in (corners, under ledges,
+// round the feet), before the 2D. Two passes over the view's rectangle: the occlusion term from the scene depth into an image of its own (12 samples on a spiral round the pixel,
+// within `radius` world units, on the hemisphere of the normal the depth gives; the weapon's own depth range and the sky are left out, and the term fades out with distance), then
+// the term blurred over 5 x 5 pixels of about the same depth and multiplied into a copy of the picture. Constants: k0 = (strength, radius, near plane, tan(vertical fov / 2)),
+// k1 = (the world viewport's depth range min and max, fade start and end in world units), k2 = (the view rectangle: left, top, width, height in pixels).
+int nd_ssao_debug; // QA ([display] ssao_debug, set by natboot.c)
+static const char SSAO_HEAD[] =
+	"cbuffer R : register(CB) { float4 src; float4 k0; float4 k1; float4 k2; };\n"
+	"#if MS\n"
+	"Texture2DMS<float> dz : register(t1);\n"
+	"float D(int2 p) { return dz.Load(p, 0); }\n"
+	"#else\n"
+	"Texture2D<float> dz : register(t1);\n"
+	"float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
+	"#endif\n"
+	"float lin(float d) { float n = saturate((d - k1.x) / max(k1.y - k1.x, 1e-6)); return k0.z / max(1.0 - n, 1e-6); }\n"
+	"float3 vpos(float2 px, float z) { float2 n = (px - k2.xy) / k2.zw * 2.0 - 1.0; return float3(n.x * k0.w * (k2.z / k2.w) * z, -n.y * k0.w * z, z); }\n"
+	"int2 cl(int2 p) { return clamp(p, int2(k2.xy), int2(k2.xy + k2.zw) - 1); }\n"
+	"bool skip(float d) { return d < k1.x + 1e-5 || d > 0.99999; }\n";
+static const char SSAO_AO[] =
+	"float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n" // (the blit vertex shader's outputs, as the grade takes them)
+	"  int2 p = int2(pos.xy); float d = D(p);\n"
+	"  if (skip(d)) return 1.0;\n"
+	"  float z = lin(d); float3 P = vpos(pos.xy, z);\n"
+	"  float3 Pr = vpos(pos.xy + float2(1, 0), lin(D(cl(p + int2(1, 0))))), Pl = vpos(pos.xy - float2(1, 0), lin(D(cl(p - int2(1, 0)))));\n"
+	"  float3 Pd = vpos(pos.xy + float2(0, 1), lin(D(cl(p + int2(0, 1))))), Pu = vpos(pos.xy - float2(0, 1), lin(D(cl(p - int2(0, 1)))));\n"
+	"  float3 dx = abs(Pr.z - z) < abs(z - Pl.z) ? Pr - P : P - Pl;\n"
+	"  float3 dy = abs(Pd.z - z) < abs(z - Pu.z) ? Pd - P : P - Pu;\n"
+	"  float3 N = normalize(cross(dx, dy)); if (dot(N, P) > 0.0) N = -N;\n"
+	"  float rpx = clamp(k0.y * (0.5 * k2.w / k0.w) / z, 2.0, 96.0);\n"
+	"  float nz = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
+	"  float occ = 0.0, r2 = k0.y * k0.y;\n"
+	"  [unroll] for (int i = 0; i < 12; i++) {\n"
+	"    float a = (i + nz) * 2.3999632;\n"
+	"    float2 o = float2(cos(a), sin(a)) * rpx * sqrt((i + 0.5) / 12.0);\n"
+	"    int2 q = cl(int2(pos.xy + o)); float dq = D(q);\n"
+	"    if (skip(dq)) continue;\n"
+	"    float3 v = vpos(float2(q) + 0.5, lin(dq)) - P; float vv = dot(v, v);\n"
+	"    occ += saturate(dot(v, N) * rsqrt(vv + 1e-4) - 0.15) * saturate(1.0 - vv / r2);\n"
+	"  }\n"
+	"  float ao = 1.0 - k0.x * 1.6 * occ / 12.0;\n"
+	"  ao = lerp(ao, 1.0, saturate((z - k1.z) / max(k1.w - k1.z, 1.0)));\n"
+	"  return float4(saturate(ao).xxx, 1.0);\n"
+	"}\n";
+static const char SSAO_APPLY[] =
+	"Texture2D t0 : register(t0);\n"
+	"Texture2D t2 : register(t2);\n"
+	"float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n" // (the blit vertex shader's outputs, as the grade takes them)
+	"  int2 p = int2(pos.xy); float4 c = t0.Load(int3(p, 0)); float d0 = D(p);\n"
+	"  if (src.x > 2.5) return float4(1, 0, 0, 1);\n"
+	"  if (src.x > 1.5) return skip(d0) ? (d0 < k1.x ? float4(1, 0, 1, 1) : float4(0, 1, 1, 1)) : float4(frac(lin(d0) / 256.0).xxx, 1);\n" // (QA, MW2COOP_SSAO_DEBUG=2: the depth: magenta the weapon, cyan the sky or nothing, grey bands of 256 units)
+	"  if (skip(d0)) return c;\n"
+	"  float z0 = lin(d0), s = 0.0, w = 0.0;\n"
+	"  [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
+	"    int2 q = cl(p + int2(x, y)); float dq = D(q);\n"
+	"    float wq = skip(dq) ? 0.0 : exp(-abs(lin(dq) - z0) / (0.03 * z0 + 1.0));\n"
+	"    s += t2.Load(int3(q, 0)).r * wq; w += wq;\n"
+	"  }\n"
+	"  float ao = w > 1e-4 ? s / w : 1.0;\n"
+	"  if (src.x > 0.5) return float4(ao.xxx, 1);\n" // (QA, MW2COOP_SSAO_DEBUG=1: the occlusion term itself)
+	"  return float4(c.rgb * ao, c.a);\n"
+	"}\n";
+
+// an image of the given size for the post passes (made again when the size changes)
+static int post_image(nd *d, nat_image **im, unsigned *w, unsigned *h, unsigned tw, unsigned th)
+{
+	if (*im && (*w != tw || *h != th)) {
+		nat_image_destroy(*im);
+		*im = NULL;
+	}
+	if (!*im) {
+		nat_image_desc gd = {NAT_IMAGE_2D, tw, th, 1, 1, 21, NAT_RENDER_TARGET, 0};
+		*im = nat_image_create(d->dev, &gd);
+		*w = tw;
+		*h = th;
+	}
+	return *im != NULL;
+}
+
+static const char *GRADE_PS = "Texture2D t : register(t0); SamplerState s : register(s0); cbuffer R : register(b0) { float4 src; float4 k0; float4 k1; float4 k2; }; "
+							 "float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { float4 c4 = t.Sample(s, src.xy + uv * src.zw); float3 c = c4.rgb; "
+							 "float3 o = lerp(c, c * c * (3.0 - 2.0 * c), k0.y); float l = dot(o, float3(0.2126, 0.7152, 0.0722)); o = lerp(l.xxx, o, k0.z); "
+							 "o += k1.rgb * (1.0 - l) * (1.0 - l) + k2.rgb * l * l; float r = length(uv - 0.5) * 1.41421; o *= 1.0 - k0.w * smoothstep(0.40, 1.05, r); "
+							 "return float4(saturate(o), c4.a); }";
 
 static DXGI_FORMAT unorm_of(DXGI_FORMAT f)
 {
 	return f == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM : f == DXGI_FORMAT_B8G8R8X8_TYPELESS ? DXGI_FORMAT_B8G8R8X8_UNORM : f;
+}
+
+static int blit_init11(nd *d)
+{
+	if (!d->blit_vs) {
+		d->blit_vs = nat_shader_from_hlsl(d->dev, BLIT_VS, 1, d->err, sizeof(d->err));
+		d->blit_ps = nat_shader_from_hlsl(d->dev, BLIT_PS, 0, d->err, sizeof(d->err));
+		d->blit_cb = make_cb(d, 32);
+		for (int k = 0; k < 2; k++) {
+			D3D11_SAMPLER_DESC sd = {0};
+			sd.Filter = k ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
+			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+			sd.MaxLOD = D3D11_FLOAT32_MAX;
+			ID3D11Device_CreateSamplerState(d->d3d, &sd, &d->blit_smp[k]);
+		}
+		D3D11_BLEND_DESC bd = {0};
+		bd.RenderTarget[0].RenderTargetWriteMask = 15;
+		ID3D11Device_CreateBlendState(d->d3d, &bd, &d->blit_blend);
+		bd.RenderTarget[0].BlendEnable = TRUE;
+		bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+		bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+		bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+		bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+		bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+		bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		ID3D11Device_CreateBlendState(d->d3d, &bd, &d->blit_blend_alpha);
+		D3D11_RASTERIZER_DESC rd = {0};
+		rd.FillMode = D3D11_FILL_SOLID;
+		rd.CullMode = D3D11_CULL_NONE;
+		rd.DepthClipEnable = TRUE;
+		ID3D11Device_CreateRasterizerState(d->d3d, &rd, &d->blit_rs);
+		D3D11_DEPTH_STENCIL_DESC dd = {0};
+		ID3D11Device_CreateDepthStencilState(d->d3d, &dd, &d->blit_ds);
+	}
+	return d->blit_vs && d->blit_ps;
 }
 
 int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const nd_rect *dr, int linear)
@@ -1126,7 +1267,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 		dr = &fd;
 	const int same_rect = sr->right - sr->left == dr->right - dr->left && sr->bottom - sr->top == dr->bottom - dr->top;
 	const int whole = sr->left == 0 && sr->top == 0 && sr->right == (int)sw && sr->bottom == (int)sh && dr->left == 0 && dr->top == 0 && dr->right == (int)dw && dr->bottom == (int)dh;
-	if (same_rect && sfmt == dfmt && !d->blit_alpha) {
+	if (same_rect && sfmt == dfmt && !d->blit_alpha && !d->blit_grade) {
 		if (ss > 1 && ds == 1 && whole) {
 			ID3D11DeviceContext_ResolveSubresource(d->ctx, dres, 0, sres, 0, unorm_of(sfmt));
 			return 1;
@@ -1146,41 +1287,21 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	ID3D11RenderTargetView *rtv = dst ? nat_image_rtv(dst, 0) : nat_scene_rtv(d->dev);
 	if (ss > 1 || !srv || !rtv)
 		return 0;
-	if (!d->blit_vs) {
-		d->blit_vs = nat_shader_from_hlsl(d->dev, BLIT_VS, 1, d->err, sizeof(d->err));
-		d->blit_ps = nat_shader_from_hlsl(d->dev, BLIT_PS, 0, d->err, sizeof(d->err));
-		d->blit_cb = make_cb(d, 32);
-		for (int k = 0; k < 2; k++) {
-			D3D11_SAMPLER_DESC sd = {0};
-			sd.Filter = k ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
-			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-			sd.MaxLOD = D3D11_FLOAT32_MAX;
-			ID3D11Device_CreateSamplerState(d->d3d, &sd, &d->blit_smp[k]);
-		}
-		D3D11_BLEND_DESC bd = {0};
-		bd.RenderTarget[0].RenderTargetWriteMask = 15;
-		ID3D11Device_CreateBlendState(d->d3d, &bd, &d->blit_blend);
-		bd.RenderTarget[0].BlendEnable = TRUE;
-		bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
-		bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
-		bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
-		bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
-		bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
-		bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
-		ID3D11Device_CreateBlendState(d->d3d, &bd, &d->blit_blend_alpha);
-		D3D11_RASTERIZER_DESC rd = {0};
-		rd.FillMode = D3D11_FILL_SOLID;
-		rd.CullMode = D3D11_CULL_NONE;
-		rd.DepthClipEnable = TRUE;
-		ID3D11Device_CreateRasterizerState(d->d3d, &rd, &d->blit_rs);
-		D3D11_DEPTH_STENCIL_DESC dd = {0};
-		ID3D11Device_CreateDepthStencilState(d->d3d, &dd, &d->blit_ds);
-	}
+	blit_init11(d);
 	if (!d->blit_vs || !d->blit_ps)
 		return 0;
-	// the full-screen triangle covers the destination viewport; the source window is mapped by offset and scale in uv space
-	const float c[8] = {(float)sr->left / (float)sw, (float)sr->top / (float)sh, (float)(sr->right - sr->left) / (float)sw, (float)(sr->bottom - sr->top) / (float)sh, 0, 0, 0, 0};
-	put_cb(d, d->blit_cb, c, sizeof(c));
+	if (d->blit_grade && !d->grade_ps) {
+		d->grade_ps = nat_shader_from_hlsl(d->dev, GRADE_PS, 0, d->err, sizeof(d->err));
+		d->grade_cb = make_cb(d, 64);
+	}
+	if (d->blit_grade && (!d->grade_ps || !d->grade_cb))
+		return 0;
+	// the full-screen triangle covers the destination viewport; the source window is mapped by offset and scale in uv space (the grade's constants after it)
+	float c[16] = {(float)sr->left / (float)sw, (float)sr->top / (float)sh, (float)(sr->right - sr->left) / (float)sw, (float)(sr->bottom - sr->top) / (float)sh};
+	if (d->blit_grade)
+		memcpy(c + 4, d->grade_k, sizeof(d->grade_k));
+	ID3D11Buffer *cb = d->blit_grade ? d->grade_cb : d->blit_cb;
+	put_cb(d, cb, c, d->blit_grade ? sizeof(c) : 8 * sizeof(float));
 	ID3D11DeviceContext *x = d->ctx;
 	nat11_state_epoch++; // (the draws' record of what is bound is stale after this)
 	ID3D11DeviceContext_OMSetRenderTargets(x, 1, &rtv, NULL);
@@ -1192,9 +1313,9 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	ID3D11DeviceContext_IASetInputLayout(x, NULL);
 	ID3D11DeviceContext_IASetPrimitiveTopology(x, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D11DeviceContext_VSSetShader(x, nat_shader_object(d->blit_vs), NULL, 0);
-	ID3D11DeviceContext_PSSetShader(x, nat_shader_object(d->blit_ps), NULL, 0);
-	ID3D11DeviceContext_VSSetConstantBuffers(x, 0, 1, &d->blit_cb);
-	ID3D11DeviceContext_PSSetConstantBuffers(x, 0, 1, &d->blit_cb);
+	ID3D11DeviceContext_PSSetShader(x, nat_shader_object(d->blit_grade ? d->grade_ps : d->blit_ps), NULL, 0);
+	ID3D11DeviceContext_VSSetConstantBuffers(x, 0, 1, &cb);
+	ID3D11DeviceContext_PSSetConstantBuffers(x, 0, 1, &cb);
 	ID3D11DeviceContext_PSSetShaderResources(x, 0, 1, &srv);
 	ID3D11DeviceContext_PSSetSamplers(x, 0, 1, &d->blit_smp[linear ? 1 : 0]);
 	ID3D11DeviceContext_Draw(x, 3, 0);
@@ -1208,6 +1329,109 @@ int nd_overlay(nd *d, nat_image *src)
 	d->blit_alpha = 1;
 	const int ok = nd_stretch(d, src, NULL, NULL, NULL, 1);
 	d->blit_alpha = 0;
+	return ok;
+}
+
+static int blit_init11(nd *d);
+// one pass of the SSAO over rectangle r into `rtv` with three images (t0, t1, t2; t1 is the scene depth)
+static int ssao_pass11(nd *d, nat_shader *ps, ID3D11RenderTargetView *rtv, const nd_rect *r, ID3D11ShaderResourceView *s0, ID3D11ShaderResourceView *s1, ID3D11ShaderResourceView *s2, const float c[16])
+{
+	if (!ps || !rtv || !d->grade_cb)
+		return 0;
+	put_cb(d, d->grade_cb, c, 16 * sizeof(float));
+	ID3D11DeviceContext *x = d->ctx;
+	nat11_state_epoch++; // (the draws' record of what is bound is stale after this)
+	ID3D11ShaderResourceView *none[3] = {NULL, NULL, NULL}, *srv[3] = {s0, s1, s2};
+	ID3D11DeviceContext_PSSetShaderResources(x, 0, 3, none); // (the image the last pass read may be this pass's target)
+	ID3D11DeviceContext_OMSetRenderTargets(x, 1, &rtv, NULL);
+	D3D11_VIEWPORT vp = {(float)r->left, (float)r->top, (float)(r->right - r->left), (float)(r->bottom - r->top), 0, 1};
+	ID3D11DeviceContext_RSSetViewports(x, 1, &vp);
+	ID3D11DeviceContext_RSSetState(x, d->blit_rs);
+	ID3D11DeviceContext_OMSetBlendState(x, d->blit_blend, NULL, 0xffffffffu);
+	ID3D11DeviceContext_OMSetDepthStencilState(x, d->blit_ds, 0);
+	ID3D11DeviceContext_IASetInputLayout(x, NULL);
+	ID3D11DeviceContext_IASetPrimitiveTopology(x, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(x, nat_shader_object(d->blit_vs), NULL, 0);
+	ID3D11DeviceContext_PSSetShader(x, nat_shader_object(ps), NULL, 0);
+	ID3D11DeviceContext_VSSetConstantBuffers(x, 0, 1, &d->grade_cb);
+	ID3D11DeviceContext_PSSetConstantBuffers(x, 0, 1, &d->grade_cb);
+	ID3D11DeviceContext_PSSetShaderResources(x, 0, 3, srv);
+	ID3D11DeviceContext_PSSetSamplers(x, 0, 1, &d->blit_smp[0]);
+	ID3D11DeviceContext_Draw(x, 3, 0);
+	ID3D11DeviceContext_PSSetShaderResources(x, 0, 3, none);
+	return 1;
+}
+
+// SSAO over rectangle r of the scene (k: strength, radius, near plane, tan(vfov / 2), depth min, max, fade start, end). 0 when it could not be done (not the scene itself:
+// an upscaled picture; no readable depth; a shader that did not compile)
+int nd_ssao(nd *d, const nd_rect *r, const float k[8])
+{
+	nat_image *rt, *ds;
+	nd_get_targets(d, &rt, &ds);
+	ID3D11ShaderResourceView *dsrv = (ID3D11ShaderResourceView *)nat_scene_depth_srv(d->dev);
+	unsigned tw, th;
+	nat_get_size(d->dev, &tw, &th);
+	if (rt || !dsrv || d->ssao_failed || !tw || !th || r->left < 0 || r->top < 0 || r->right > (int)tw || r->bottom > (int)th || r->right <= r->left || r->bottom <= r->top)
+		return 0;
+	const int ms = nat_scene_samples(d->dev) > 1;
+	if (!blit_init11(d))
+		return 0;
+	if (!d->grade_cb)
+		d->grade_cb = make_cb(d, 64);
+	for (int pass = 0; pass < 2; pass++)
+		if (!d->ssao_ps[pass][ms]) {
+			static char src[8192];
+			snprintf(src, sizeof(src), "#define MS %d\n#define CB b0\n%s%s", ms, SSAO_HEAD, pass ? SSAO_APPLY : SSAO_AO);
+			d->ssao_ps[pass][ms] = nat_shader_from_hlsl(d->dev, src, 0, d->err, sizeof(d->err));
+			if (!d->ssao_ps[pass][ms]) {
+				if (nat_log_hook)
+					nat_log_hook("native11: the SSAO shader %d (MSAA %d) did not compile: %.400s", pass, ms, d->err);
+				d->ssao_failed = 1;
+				return 0;
+			}
+		}
+	if (!post_image(d, &d->grade_img, &d->grade_w, &d->grade_h, tw, th) || !post_image(d, &d->ao_img, &d->ao_w, &d->ao_h, tw, th))
+		return 0;
+	if (!nd_stretch(d, NULL, r, d->grade_img, r, 0)) // the view's picture (resolved when multisampled)
+		return 0;
+	const int dbg = nd_ssao_debug; // QA: [display] ssao_debug=1 shows the occlusion term, 2 the depth, 3 a red picture (the pass draws)
+	const float c[16] = {(float)dbg, 0, 1, 1, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], (float)r->left, (float)r->top, (float)(r->right - r->left), (float)(r->bottom - r->top)};
+	if (!ssao_pass11(d, d->ssao_ps[0][ms], nat_image_rtv(d->ao_img, 0), r, NULL, dsrv, NULL, c))
+		return 0;
+	return ssao_pass11(d, d->ssao_ps[1][ms], nat_scene_rtv(d->dev), r, nat_image_srv(d->grade_img, 0), dsrv, nat_image_srv(d->ao_img, 0), c);
+}
+
+// The cinematic look over the rectangle `r` of the current target (NULL target = the scene): the rectangle is copied into an image of the target's size (resolved when the scene is
+// multisampled) and drawn back through GRADE_PS. 0 when it could not be done (the picture is then as it was).
+int nd_grade(nd *d, const nd_rect *r, const float k[12])
+{
+	nat_image *rt, *ds;
+	nd_get_targets(d, &rt, &ds);
+	unsigned tw, th, ts;
+	if (rt)
+		nat_image_size(rt, &tw, &th, &ts);
+	else
+		nat_get_size(d->dev, &tw, &th);
+	if (!tw || !th || r->right <= r->left || r->bottom <= r->top || r->right > (int)tw || r->bottom > (int)th)
+		return 0;
+	if (d->grade_img && (d->grade_w != tw || d->grade_h != th)) {
+		nat_image_destroy(d->grade_img);
+		d->grade_img = NULL;
+	}
+	if (!d->grade_img) {
+		nat_image_desc gd = {NAT_IMAGE_2D, tw, th, 1, 1, 21, NAT_RENDER_TARGET, 0};
+		d->grade_img = nat_image_create(d->dev, &gd);
+		if (!d->grade_img)
+			return 0;
+		d->grade_w = tw;
+		d->grade_h = th;
+	}
+	if (!nd_stretch(d, rt, r, d->grade_img, r, 0))
+		return 0;
+	memcpy(d->grade_k, k, sizeof(d->grade_k));
+	d->blit_grade = 1;
+	const int ok = nd_stretch(d, d->grade_img, r, rt, r, 0);
+	d->blit_grade = 0;
 	return ok;
 }
 

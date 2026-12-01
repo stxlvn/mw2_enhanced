@@ -753,6 +753,7 @@ static void color_target(nbr *n, int idx, int size_mode, unsigned shift, int fmt
 	RD_PTR(rec, 0x10) = shared_depth(n);
 }
 
+extern unsigned shadowq_sun_size(void); // src/shadowq.c
 // 0x39310: a shadow map: a depth texture (hardware path, with a colour target of the "NULL" format) or a colour texture with a separate depth image
 static void shadow_map(nbr *n, int idx, unsigned w16, unsigned mult, uint8_t *rec)
 {
@@ -822,7 +823,7 @@ void nbr_targets(nbr *n)
 	RD_PTR(t, 8) = RD_PTR(saved, 0);
 	RD_U32(t, 0x18) = w;
 	RD_U32(t, 0x1c) = h;
-	shadow_map(n, 0, 0x400, 2, t + 0x140);
+	shadow_map(n, 0, shadowq_sun_size(), 2, t + 0x140); // the sun: 1024 x 2048 as the game makes it, or [display] shadowmap's 2048 / 4096 (src/shadowq.c)
 	shadow_map(n, 1, 0x200, 4, t + 0x160);
 	color_target(n, 3, 2, 2, fmt, t + 0x100);
 	color_target(n, 4, 2, 2, fmt, t + 0x120);

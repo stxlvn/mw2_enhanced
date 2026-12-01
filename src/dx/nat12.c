@@ -598,7 +598,17 @@ static void image_views(nat_device *d, nat_image *im)
 {
 	const nat_image_desc *desc = &im->desc;
 	const int rt = (desc->flags & NAT_RENDER_TARGET) != 0, ds = (desc->flags & NAT_DEPTH) != 0 && desc->kind == NAT_IMAGE_2D;
-	if (im->samples == 1) {
+	if (im->samples > 1 && ds) { // the multisampled scene depth: a Texture2DMS view (the SSAO pass reads sample 0)
+		D3D12_SHADER_RESOURCE_VIEW_DESC sd = {0};
+		sd.Format = im->f.srv;
+		sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+		EnterCriticalSection(&d->lock);
+		im->srv = dheap_alloc(&d->srv);
+		LeaveCriticalSection(&d->lock);
+		if (im->srv)
+			ID3D12Device_CreateShaderResourceView(d->dev, im->res, &sd, dheap_cpu(&d->srv, im->srv));
+	} else if (im->samples == 1) {
 		D3D12_SHADER_RESOURCE_VIEW_DESC sd = {0};
 		sd.Format = im->f.srv;
 		sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;

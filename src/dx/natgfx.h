@@ -58,6 +58,11 @@ extern int ng_skip_reset_2d;
 extern void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);
 extern int (*ng_draw_hook)(const float (*in)[4], float (*out)[4]); // before a draw uploads its vertex constants: `in` = the engine's file (read), `out` = a copy that is uploaded when the hook returns 1 (the jitter)
 void ng_vp_note(float x, float y, float w, float h, float minz, float maxz);
+// SSAO: the draws report their vertex constants while ng_cam_wanted is set; ng_camera gives the frame's world camera from the last world matrix (vertical field of view in radians, the near
+// plane, the world viewport's depth range), 0 when there is none
+extern int ng_cam_wanted;
+void ng_cam_note(const float (*c)[4]);
+int ng_camera(float *vfov, float *znear, float *minz, float *maxz);
 // 0x54a10: selects pass `pass_index` of the current technique (updates state +0x138 / +0x140), applies the render-state words, the pixel shader and the pass's stable arguments (vertex side
 // and samplers; the pixel constants of the stable list are ng_apply_ps_stable's)
 void ng_select_pass(ng_state *s, const ng_ops *ops, void *input, void *state, unsigned pass_index);

@@ -37,6 +37,8 @@
 #include "chat.h"
 #include "saves.h"
 #include "scrdebug.h"
+#include "shadowq.h"
+#include "cinema.h"
 #include "settings.h"
 #include "shot.h"
 #include "fov.h"
@@ -125,6 +127,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		shot_install();
 		addr_scratch_check("after shot_install");
 		fov_install();
+	cinema_install(); // (the cinematic look: the hook on the game's film constants, src/cinema.c)
 		addr_scratch_check("after fov_install");
 		devices_install();
 		addr_scratch_check("after devices_install");
@@ -184,6 +187,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 		   (void *)base, GetCurrentProcessId());
 
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
+	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	natboot_install(); // MW2COOP_NATIVE11=1: the native renderer in place of the Direct3D 9 back end
 	d3dcap_install(); // [display] d3d9ex: the exe's import of Direct3DCreate9 is pointed at the extended Direct3D 9 before the game creates its device
 	if (!proxy_init()) {

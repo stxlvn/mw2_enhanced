@@ -26,8 +26,67 @@ int (*ng_clear_rect_hook)(unsigned flags, long rect[4]);
 int ng_skip_reset_2d;
 void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);
 int (*ng_draw_hook)(const float (*in)[4], float (*out)[4]);
+// SSAO (natdraw11.c / natdraw12.c nd_ssao): the last world view-projection matrix the draws uploaded (c0..c3 while the viewport had the world's depth range: the weapon's range
+// starts at 0, the world's above it) and that range. In the split screen each player's renderer frame draws its own world, so at the frame's 2D the camera is that player's.
+int ng_cam_wanted;
+static float vp_min, vp_max, cam_vfov, cam_zn, cam_min, cam_max;
+static int cam_ok;
+// vertical field of view and near plane of a world view-projection matrix as the engine writes c0..c3 (the method of natfsr3.c camera_from_matrix); 0 when it is not a perspective
+// camera's (the sky, a 2D pass, an effect with a projection of its own)
+static int cam_eval(const float *m, float *vfov, float *znear)
+{
+	const float *r1 = m + 4, *r2 = m + 8, *r3 = m + 12;
+	const float l1 = sqrtf(r1[0] * r1[0] + r1[1] * r1[1] + r1[2] * r1[2]);
+	const float l2 = sqrtf(r2[0] * r2[0] + r2[1] * r2[1] + r2[2] * r2[2]);
+	const float l3 = sqrtf(r3[0] * r3[0] + r3[1] * r3[1] + r3[2] * r3[2]);
+	if (l1 < 1e-6f || l2 < 1e-6f || l3 < 1e-6f)
+		return 0;
+	float a = l2 / l3;
+	if (r2[0] * r3[0] + r2[1] * r3[1] + r2[2] * r3[2] < 0.0f)
+		a = -a;
+	const float bb = m[11] - a * m[15];
+	if (bb == 0.0f || a < 0.5f || a > 2.0f)
+		return 0;
+	*vfov = 2.0f * atanf(l3 / l1);
+	*znear = -bb / (a * l3);
+	return *znear > 0.01f && *znear < 1000.0f && *vfov > 0.05f && *vfov < 3.0f;
+}
+// every draw's report (the engine uploads the world matrix before it sets the world's viewport, so the draws after the upload are the ones with both): the matrix is kept when
+// it is a world camera's (the last such of the frame wins); an unchanged matrix is not looked at again
+static float last_m[16];
+void ng_cam_note(const float (*c)[4])
+{
+	// (the world's matrix is camera relative: no translation, c3.w = 0, c2.w = -near; a check of c3.w, as natfsr3.c has, turned the world's matrices away and found a camera only
+	// when a draw with a world-space matrix came by, after a minute or more: QA counts, 2026-12-01)
+	const float *m = &c[0][0];
+	if (vp_min <= 0.01f || (!memcmp(m, last_m, sizeof(last_m)) && vp_min == cam_min && vp_max == cam_max))
+		return;
+	memcpy(last_m, m, sizeof(last_m));
+	float vf, zn;
+	if (fabsf(m[12]) + fabsf(m[13]) + fabsf(m[14]) > 1e-3f && cam_eval(m, &vf, &zn)) {
+		cam_vfov = vf;
+		cam_zn = zn;
+		cam_min = vp_min;
+		cam_max = vp_max;
+		cam_ok = 1;
+	}
+}
+// the frame's world camera: vertical field of view, near plane and the world viewport's depth range; 0 when no draw reported one yet
+int ng_camera(float *vfov, float *znear, float *minz, float *maxz)
+{
+	if (!cam_ok)
+		return 0;
+	*vfov = cam_vfov;
+	*znear = cam_zn;
+	*minz = cam_min;
+	*maxz = cam_max;
+	return 1;
+}
+
 void ng_vp_note(float x, float y, float w, float h, float minz, float maxz)
 {
+	vp_min = minz;
+	vp_max = maxz;
 	if (ng_vp_hook)
 		ng_vp_hook(x, y, w, h, minz, maxz);
 }

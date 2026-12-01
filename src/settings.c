@@ -59,6 +59,9 @@ static char dlss_dir_buf[MAX_PATH];
 static char dlss_preset_buf[8];
 static char settings_path_buf[MAX_PATH];
 static int upscale_w, upscale_h, fsr3_sharp = 60;
+static volatile int cinematic; // [display] cinematic: the cinematic look, 0-100 (0 = off), src/cinema.c
+static volatile int ssao_debug;
+static volatile int ssao; // [display] ssao: the native renderers' screen-space ambient occlusion, 0-100 (0 = off), src/native.c native_post_effects
 static int fsr3_refine = 1;
 static int fsr3_bias_set;
 static float fsr3_bias;
@@ -167,6 +170,13 @@ void settings_load(void)
 	d3d9on12_adapter = (int)GetPrivateProfileIntA("display", "d3d9on12_adapter", -1, path);
 	fsr3_on = GetPrivateProfileIntA("display", "fsr3", 0, path) != 0;
 	GetPrivateProfileStringA("display", "fsr3_dir", "", fsr3_dir_buf, sizeof(fsr3_dir_buf), path);
+	ssao = (int)GetPrivateProfileIntA("display", "ssao", 0, path); // the native renderers' SSAO, its strength in percent, 0 = off
+	ssao_debug = (int)GetPrivateProfileIntA("display", "ssao_debug", 0, path); // QA: 1 the occlusion term, 2 the depth, 3 red
+	if (ssao < 0 || ssao > 100)
+		ssao = 0;
+	cinematic = (int)GetPrivateProfileIntA("display", "cinematic", 0, path); // the cinematic look's strength in percent, 0 = off (src/cinema.c)
+	if (cinematic < 0 || cinematic > 100)
+		cinematic = 0;
 	fsr3_sharp = (int)GetPrivateProfileIntA("display", "fsr3_sharpness", 60, path);
 	if (fsr3_sharp < 0 || fsr3_sharp > 100)
 		fsr3_sharp = 60;
@@ -539,6 +549,33 @@ void settings_set_nametagscale(int percent)
 {
 	if (percent >= 20 && percent <= 200)
 		nametagscale = percent;
+}
+
+int settings_cinematic(void)
+{
+	return cinematic;
+}
+
+int settings_ssao(void)
+{
+	return ssao;
+}
+
+int settings_ssao_debug(void)
+{
+	return ssao_debug;
+}
+
+void settings_set_ssao(int percent)
+{
+	if (percent >= 0 && percent <= 100)
+		ssao = percent;
+}
+
+void settings_set_cinematic(int percent)
+{
+	if (percent >= 0 && percent <= 100)
+		cinematic = percent;
 }
 
 void settings_set_fsr3_sharpness(int percent)

@@ -30,6 +30,7 @@
 #include "gfxopts.h"
 #include "d3dcap.h"
 #include "fsr3.h"
+#include "cinema.h"
 #include "settings.h"
 #include "padglyphs.h"
 #include "rawinput.h"
@@ -1832,6 +1833,58 @@ int native_nat_clear_rect(unsigned flags, long rect[4])
 // effects with the depth test on (dust, smoke, sparks; MW2COOP_TRACEFRAME: all its draws have z 1, the 2D list's have z 0): those then went to the output-sized picture
 // with no depth buffer and were drawn over everything nearer (owner: the partner looked see-through in the dust, only with an upscaler), and the view's post passes after
 // that pass (the glow) went into the 1280x720 picture after it had been upscaled.
+// The post effects of the native renderers before the frame's 2D list draws the HUD, the texts and the menus: SSAO ([display] ssao: the occlusion of the view's own geometry,
+// from the scene depth and the frame's world camera, src/dx/natgfx.c ng_camera) and then the cinematic look ([display] cinematic, src/cinema.c), over the 3D picture of the view this
+// renderer frame drew (with its post passes: the game's film, glow). A level only (client state 6: the menus' background is not a world picture, and a frame that drew no world would
+// grade the last one again). In the split screen (mode 11) each player's renderer frame does its own half: the top for player 1, the bottom for player 2 (as the frame's screen clears,
+// native_nat_clear_rect).
+static void native_post_effects(void)
+{
+#ifdef _WIN64
+	extern int ng_cam_wanted;
+	extern int ng_camera(float *vfov, float *znear, float *minz, float *maxz);
+	const int ssao = settings_ssao();
+	ng_cam_wanted = ssao > 0 && natboot_active();
+	float k[12];
+	const int grade = cinema_native_k(k);
+	if (!natboot_active() || (!grade && ssao <= 0) || *(volatile int *)(base + RVA_CLS_STATE) != 6)
+		return;
+	const int w = *(int *)(base + XR64(0x4113728)), h = *(int *)(base + XR64(0x411372c));
+	if (w <= 0 || h <= 0)
+		return;
+	long r[4] = {0, 0, w, h};
+	if (mode == 11 && split_on && p2_fd) {
+		const int p2 = *(void **)(base + XR64(0x4358f58)) == p2_fd;
+		r[1] = p2 ? h / 2 : 0;
+		r[3] = p2 ? h : h / 2;
+	}
+	if (ssao > 0) {
+		float vfov, zn, zmin, zmax;
+		static volatile LONG told_ao[3]; // (the first frame drawn, the first one not drawn, the first one without a camera: each logged once)
+		if (ng_camera(&vfov, &zn, &zmin, &zmax)) {
+			const float a[8] = {(float)ssao / 100.0f, 28.0f, zn, tanf(vfov * 0.5f), zmin, zmax, 1500.0f, 3500.0f};
+			const int ok = natboot_ssao(r, a);
+			static volatile LONG drawn, tried;
+			InterlockedIncrement(&tried);
+			if (ok)
+				InterlockedIncrement(&drawn);
+			if (tried % 60000 == 0)
+				log_printf("native: SSAO: %ld of %ld views drawn (debug %d)", (long)drawn, (long)tried, settings_ssao_debug());
+			if (InterlockedCompareExchange(&told_ao[ok ? 0 : 1], 1, 0) == 0)
+				log_printf("native: SSAO over the view (%ld,%ld)-(%ld,%ld): strength %.2f, near plane %.2f, vertical fov %.1f, world depth %.4f..%.4f%s", r[0], r[1], r[2], r[3], a[0], zn,
+					   vfov * 57.29578f, zmin, zmax, ok ? "" : ": NOT drawn (an upscaled picture, no readable depth or a shader that did not compile)");
+		} else if (InterlockedCompareExchange(&told_ao[2], 1, 0) == 0)
+			log_printf("native: SSAO: no world camera yet (the frame drew no world view)");
+	}
+	if (grade) {
+		static volatile LONG told;
+		const int ok = natboot_grade(r, k);
+		if (InterlockedCompareExchange(&told, 1, 0) == 0)
+			log_printf("cinema: the native renderer grades the view (%ld,%ld)-(%ld,%ld) before the 2D (strength %.2f)%s", r[0], r[1], r[2], r[3], k[0], ok ? "" : ": NOT drawn");
+	}
+#endif
+}
+
 void native_final2d_entry(void *vp);
 void native_final2d_entry(void *vp)
 {
@@ -1840,10 +1893,12 @@ void native_final2d_entry(void *vp)
 	{ extern int ngfr_trace_scene; static LONG f2; if (ngfr_trace_scene && (InterlockedIncrement(&f2) % 50) == 1) log_printf("native: final2d reached #%ld vp %p", (long)f2, vp); }
 #endif
 	if (natboot_hud_begin()) { // upscaled picture: the 2D list (fades, texts) is drawn at the output resolution
+		native_post_effects();
 		((void (*)(void *))(base + XR64(0x5c010)))(vp);
 		natboot_hud_end();
 		return;
 	}
+	native_post_effects();
 	((void (*)(void *))(base + XR64(0x5c010)))(vp);
 }
 
@@ -11739,6 +11794,54 @@ static void skin_cmd_hook(void *cmd)
 			   (double)(now - at) / 1000.0, ms, n ? ms * 1000.0 / n : 0.0, (long)skin_mxcsr_seen, ftz ? " (skinftz: FTZ and DAZ set around each command)" : "");
 	}
 }
+// The game's skinning writes each 32-byte vertex as a non-temporal store of its first 16 bytes (movntps) and plain stores of the other 16 into the same cache line
+// (64-bit rva 0x57d64: movntps [r11],xmm3; mov [r11+0x10],rax; mov [r11+0x18],rcx; and 14 more places in the skinning routines, rva 0x56e82..0x5b75c). In the write-combined
+// memory Direct3D 9's driver hands it that is as fast as it gets; in cached memory the non-temporal store pushes the line out to memory and the plain stores right after
+// it read it back: the same surfaces took about four times as long (QA skincount: 84-93 us a surface against 20). The Direct3D 11 renderer asks for those stores to be
+// plain (movntps -> movups: the same length and operands, 0F 2B -> 0F 11; in write-combined memory both are the same) so that its skinned-vertex rings can be ordinary
+// cached memory that UpdateSubresource reads at full speed, instead of write-combined memory that needs a streaming copy on the render thread (nat11.c). Patched when the
+// renderer makes its first ring, before any skinning runs; all of the places or none, each checked by its bytes. [native] skinplain=0 off (the write-combined rings).
+static const uint32_t skin_nt_stores[] = {0x56e82, 0x575e4, 0x57b5a, 0x57d64, 0x58b3e, 0x591e6, 0x595bc, 0x599f6, 0x59e82, 0x5a518, 0x5a906, 0x5ad3f, 0x5afbf, 0x5b30d, 0x5b75c};
+int native_skin_stores_plain(void)
+{
+	static int done = -1;
+	if (done >= 0)
+		return done;
+	done = 0;
+	if (!cfg("skinplain", 1)) {
+		log_printf("native: skinplain: off ([native] skinplain=0): the game's own skinning stores");
+		return 0;
+	}
+	enum { N = sizeof(skin_nt_stores) / sizeof(skin_nt_stores[0]) };
+	uint8_t *op[N];
+	for (int i = 0; i < N; i++) {
+		if (!addr_resolved(skin_nt_stores[i])) {
+			log_printf("native: skinplain: the skinning store at ref rva 0x%x was not found in this build: the game's own stores", (unsigned)skin_nt_stores[i]);
+			return 0;
+		}
+		uint8_t *p = base + XR(skin_nt_stores[i]);
+		const int rex = (p[0] & 0xf0) == 0x40;
+		if (p[rex] != 0x0f || (p[rex + 1] != 0x2b && p[rex + 1] != 0x11) || (p[rex + 2] & 0xc0) == 0xc0) {
+			log_printf("native: skinplain: the skinning store at ref rva 0x%x is not a movntps (%02x %02x %02x %02x): the game's own stores", (unsigned)skin_nt_stores[i], p[0], p[1], p[2], p[3]);
+			return 0;
+		}
+		op[i] = p + rex + 1;
+	}
+	for (int i = 0; i < N; i++) {
+		DWORD old;
+		if (*op[i] == 0x11)
+			continue;
+		if (!VirtualProtect(op[i], 1, PAGE_EXECUTE_READWRITE, &old)) {
+			log_printf("native: skinplain: could not write the code at ref rva 0x%x (%d of %d made plain)", (unsigned)skin_nt_stores[i], i, N);
+			return 0;
+		}
+		*op[i] = 0x11;
+		VirtualProtect(op[i], 1, old, &old);
+		FlushInstructionCache(GetCurrentProcess(), op[i], 1);
+	}
+	log_printf("native: skinplain: the game's %d skinning stores are plain ones (movntps -> movups): the skinned-vertex rings can be cached memory", N);
+	return done = 1;
+}
 static void skin_count_install(void)
 {
 	if (!cfg("skincount", 0) || !addr_resolved(0x2fa9f))
@@ -11751,6 +11854,7 @@ static void skin_count_install(void)
 }
 #else
 static void skin_count_install(void) {}
+int native_skin_stores_plain(void) { return 0; }
 #endif
 
 static void mouse_early_install(void)

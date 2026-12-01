@@ -60,7 +60,7 @@
 #define ITEM_TYPE_MULTI 12
 
 enum { K_SLIDER, K_YESNO, K_UPSCALER, K_DIRECTX }; // K_UPSCALER and K_DIRECTX: choice rows
-enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL };
+enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL, LIVE_CINEMA, LIVE_SSAO };
 // What a row applies to; the page lists the rows by these groups (in this order), each under its name, not by how a change takes effect.
 enum { GROUP_PICTURE, GROUP_WINDOW, GROUP_UPSCALING, GROUP_HUD, GROUP_CONTROLS, GROUP_COOP, GROUP_MOD, GROUPS };
 static const char *const group_names[GROUPS] = {"@MW2COOP_ENH_G_PICTURE", "@MW2COOP_ENH_G_WINDOW", "@MW2COOP_ENH_G_UPSCALING", "@MW2COOP_ENH_G_HUD", "@MW2COOP_ENH_G_CONTROLS", "@MW2COOP_ENH_G_COOP", "@MW2COOP_ENH_G_MOD"};
@@ -82,6 +82,12 @@ typedef struct {
 static const opt_t opts[] = {
     {"cg_fov", "@MW2COOP_ENH_FOV", K_SLIDER, 65, 120, 65, NULL, NULL, 0, LIVE_NONE, 0, "Enhanced: the game's field of view in degrees (the cg_fov dvar)", GROUP_PICTURE},
     {"com_maxfps", "@MW2COOP_ENH_MAXFPS", K_SLIDER, 0, 300, 0, NULL, NULL, 0, LIVE_NONE, 0, NULL, GROUP_PICTURE},
+#ifdef _WIN64
+    {"mw2coop_opt_ssao", "@MW2COOP_ENH_SSAO", K_SLIDER, 0, 100, 0, "display", "ssao", 1, LIVE_SSAO, 0, "Enhanced: screen-space ambient occlusion of the native DirectX 11 / 12 renderers: corners, the ground under objects and the feet get darker, 0 = off, 1-100 = how strong", GROUP_PICTURE},
+    {"mw2coop_opt_softshadows", "@MW2COOP_ENH_SOFTSHADOWS", K_YESNO, 0, 1, 0, "display", "softshadows", 1, LIVE_NONE, 1, "Enhanced: soft shadow edges on the native DirectX 11 / 12 renderers (four shadow map comparisons instead of one) (next start)", GROUP_PICTURE},
+    {"mw2coop_opt_shadowmap", "@MW2COOP_ENH_SHADOWMAP", K_SLIDER, 0, 2, 0, "display", "shadowmap", 1, LIVE_NONE, 1, "Enhanced: the sun's shadow map, 0 = the game's 1024, 1 = 2048, 2 = 4096 texels a side: sharper sun shadows over the same distance (next start)", GROUP_PICTURE},
+#endif
+    {"mw2coop_opt_cinema", "@MW2COOP_ENH_CINEMA", K_SLIDER, 0, 100, 0, "display", "cinematic", 1, LIVE_CINEMA, 0, "Enhanced: a cinematic colour grade of the world picture, 0 = off, 1-100 = how strong (DirectX 9: the game's own film, nudged; DirectX 11 / 12: the mod's own grade with a vignette)", GROUP_PICTURE},
 #ifdef _WIN64
     {"mw2coop_opt_upscaler", "@MW2COOP_ENH_UPSCALER", K_UPSCALER, 0, UPSCALERS - 1, 0, "display", NULL, 1, LIVE_NONE, 1, "Enhanced: the upscaler, 0 off, 1 FSR 3, 2 DLSS (next start)", GROUP_UPSCALING},
     {"mw2coop_opt_sharp", "@MW2COOP_ENH_SHARP", K_SLIDER, 0, 100, 60, "display", "fsr3_sharpness", 1, LIVE_SHARP, 0, "Enhanced: sharpening of FSR 3 and DLSS, 0-100", GROUP_UPSCALING},
@@ -292,6 +298,12 @@ static void follow_changes(void)
 		switch (t->live) {
 		case LIVE_SHARP:
 			settings_set_fsr3_sharpness((int)v);
+			break;
+		case LIVE_SSAO:
+			settings_set_ssao((int)v);
+			break;
+		case LIVE_CINEMA:
+			settings_set_cinematic((int)v);
 			break;
 		case LIVE_HUDTEXT:
 			settings_set_hudtextscale((int)v);
@@ -721,7 +733,7 @@ static void dim_rows(void)
 		if (!strcmp(d, "mw2coop_opt_sharp")) {
 			known = iu >= 0 && dvars[iu];
 			dim = known && value_of(iu) < 0.5f;
-		} else if (!strcmp(d, "mw2coop_opt_msaa") || !strcmp(d, "mw2coop_opt_aniso") || !strcmp(d, "mw2coop_opt_hdr") || !strcmp(d, "mw2coop_opt_lowlat")) {
+		} else if (!strcmp(d, "mw2coop_opt_msaa") || !strcmp(d, "mw2coop_opt_ssao") || !strcmp(d, "mw2coop_opt_softshadows") || !strcmp(d, "mw2coop_opt_aniso") || !strcmp(d, "mw2coop_opt_hdr") || !strcmp(d, "mw2coop_opt_lowlat")) {
 			known = id >= 0 && dvars[id];
 			dim = known && value_of(id) < 1.5f;
 		}

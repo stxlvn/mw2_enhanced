@@ -71,6 +71,11 @@ extern int nd_atoc;
 // the current targets
 void nd_get_targets(nd *d, nat_image **color, nat_image **depth);
 int nd_stretch(nd *d, nat_image *src, const nd_rect *src_rect, nat_image *dst, const nd_rect *dst_rect, int linear);
+// the cinematic look over rectangle r of the current target (src/cinema.c cinema_native_k gives k); 0 when it could not be done
+int nd_grade(nd *d, const nd_rect *r, const float k[12]);
+// screen-space ambient occlusion over rectangle r of the scene (k: strength, radius, near plane, tan(vfov / 2), the world depth range min and max, fade start and end); 0 when not drawn
+int nd_ssao(nd *d, const nd_rect *r, const float k[8]);
+extern int nd_ssao_debug; // QA: 1 the occlusion term, 2 the depth, 3 red (the pass draws)
 const char *nd_last_error(const nd *d);
 // statistics: state objects and layouts created, shader variants compiled, constant uploads, draws, draws refused
 void nd_stats(const nd *d, unsigned *states, unsigned *layouts, unsigned *shaders, unsigned *uploads, unsigned *draws, unsigned *refused);

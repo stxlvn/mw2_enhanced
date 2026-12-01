@@ -172,6 +172,10 @@ static char present_pending[64];
 
 void shot_request_present(const char *name)
 {
+	if (natboot_active()) { // the native renderers take every frame at their own present (the composed picture): shot_request hands it to them (a split screen scenario's
+		shot_request(name); // frames were never saved on Direct3D 11 / 12, 2026-12-01)
+		return;
+	}
 	char clean[sizeof(present_pending)];
 	int n = 0;
 	for (const char *c = name; *c && n < (int)sizeof(clean) - 1; c++)

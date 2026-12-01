@@ -61,6 +61,9 @@
 //              player 2 through his pad, then 12 s for a real mouse click from outside ("dualfire: click window"): each player's attack button and clip every 0.4 s;
 //              the one who does not press must keep his clip (a player's clip, 2026-11-30: "when one fires, the other fires too")
 //   dualfire2 - the same face to face, 200 units apart, each aiming 25 degrees past the other, a frame at every step (df-<phase>-<step>, mw2coop_qa_shot)
+//   museumlook - (ending, the lobby's Museum: "set mw2coop_museum 1", native split) Vlad's clip of 2026-11-30: parts of a half showed another place (seams, the snow
+//              diorama beside a room). Player 2 turns in eight steps of 45 degrees where he starts, then 300 units ahead in four directions (stopped by walls), a
+//              composed frame at each step (ml-<spot>-<step>); player 1 stands
 //   nrbody - (airport, native split, start "stairs") nrwalk's walk behind Makarov through the massacre, player 2 looking at player 1 (who walks between him and Makarov),
 //              a composed frame every 1.5 s (nb-<quarter seconds>): is player 1's body drawn in player 2's half in the crowded scenes?
 //   bodyflick - (native split; airport start "stairs") player 1 stands, walks forward, back and sideways (key bindings, p0pad=-1), then is carried across player 2's
@@ -197,6 +200,9 @@ main()
 			break;
 		case "dualfire":
 			dualfire();
+			break;
+		case "museumlook":
+			museumlook();
 			break;
 		case "dualfire2":
 			dualfire2();
@@ -8490,6 +8496,7 @@ shadowcheck()
 		wait 3;
 		report( "shadowcheck: step " + i + ", player 1 yaw " + level.player GetPlayerAngles()[ 1 ] + ", player 2 yaw " + level.player2 GetPlayerAngles()[ 1 ] );
 		SetDvar( "mw2coop_qa_frame", "sh-" + i );
+		SetDvar( "mw2coop_qa_shot", "sh-" + i ); // (every renderer: the shadow detail runs, 2026-12-01)
 		wait 1.5;
 	}
 	report( "done" );
@@ -9981,4 +9988,35 @@ cpflagfail()
 	check( GetDvar( "mw2coop_cp_fname" ) == "", "the checkpoint's flags are dropped ('" + GetDvar( "mw2coop_cp_fname" ) + "')" );
 	check( !isdefined( level.mw2coop_flags_restored_at ), "none were set again" );
 	report( "done" );
+}
+
+// museumlook: see the list at the top
+museumlook()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait 12;
+	b = level.player2;
+	if ( !isdefined( b ) )
+		b = level.player; // (one view, MW2COOP_PLAIN: the game's own single player)
+	start = b.origin;
+	pitch = GetDvarInt( "mw2coop_qa_pitch" ); // mw2coop_qa_pitch <degrees>: look down at the floor (Vlad's DX12 black floor, 2026-12-01)
+	for ( spot = 0; spot < 5; spot++ )
+	{
+		if ( spot > 0 )
+		{
+			fwd = AnglesToForward( ( 0, ( spot - 1 ) * 90, 0 ) );
+			to = PlayerPhysicsTrace( start + ( 0, 0, 16 ), start + fwd * 300 + ( 0, 0, 16 ) );
+			b SetOrigin( to );
+		}
+		for ( i = 0; i < 8; i++ )
+		{
+			b SetPlayerAngles( ( pitch, i * 45, 0 ) );
+			wait 1.2;
+			SetDvar( "mw2coop_qa_shot", "ml-" + spot + "-" + i );
+			report( "museumlook: spot " + spot + " step " + i + ": player 2 at " + b.origin + " yaw " + ( i * 45 ) + ", player 1 at " + level.player.origin );
+			wait 0.8;
+		}
+	}
+	report( "museumlook: done" );
 }

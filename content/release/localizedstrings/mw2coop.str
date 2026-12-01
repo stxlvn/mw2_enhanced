@@ -260,6 +260,22 @@ REFERENCE           MW2COOP_ENH_MAXFPS
 LANG_ENGLISH        "Frame rate limit"
 LANG_RUSSIAN        "Ограничение частоты кадров"
 
+REFERENCE           MW2COOP_ENH_SSAO
+LANG_ENGLISH        "Ambient occlusion (SSAO, DirectX 11 / 12)"
+LANG_RUSSIAN        "Затенение углов (SSAO, DirectX 11 / 12)"
+
+REFERENCE           MW2COOP_ENH_SOFTSHADOWS
+LANG_ENGLISH        "Soft shadows (DirectX 11 / 12)"
+LANG_RUSSIAN        "Мягкие тени (DirectX 11 / 12)"
+
+REFERENCE           MW2COOP_ENH_SHADOWMAP
+LANG_ENGLISH        "Sun shadow detail"
+LANG_RUSSIAN        "Детализация теней солнца"
+
+REFERENCE           MW2COOP_ENH_CINEMA
+LANG_ENGLISH        "Cinematic look"
+LANG_RUSSIAN        "Кинематографичный вид"
+
 REFERENCE           MW2COOP_ENH_SHARP
 LANG_ENGLISH        "FSR 3 / DLSS sharpening"
 LANG_RUSSIAN        "Резкость FSR 3 / DLSS"

@@ -10,6 +10,10 @@ void natboot_shot(const char *name);
 // FSR 3 / DLSS with a crisp HUD (native Direct3D 12): begin upscales the 3D picture and points the 2D draws at the output-size image (1 when it did), end puts the targets back
 int natboot_hud_begin(void);
 void natboot_hud_end(void);
+// the cinematic look (src/cinema.c) over rect (left, top, right, bottom in the game's screen pixels) of the picture the 2D draws into; 1 when drawn
+int natboot_grade(const long rect[4], const float k[12]);
+// SSAO over rect of the scene (k: strength, radius, near plane, tan(vfov / 2), the world depth range, fade start and end); 1 when drawn
+int natboot_ssao(const long rect[4], const float k[8]);
 // textures of the active native renderer for the mod's own code (src/modtex.c)
 void *natboot_tex_create(unsigned w, unsigned h, unsigned levels, unsigned d3dfmt);
 int natboot_tex_upload(void *img, unsigned level, const void *data, unsigned pitch);
@@ -21,6 +25,8 @@ static inline int natboot_active(void) { return 0; } // the native renderer is 6
 static inline void natboot_shot(const char *name) { (void)name; }
 static inline int natboot_hud_begin(void) { return 0; }
 static inline void natboot_hud_end(void) {}
+static inline int natboot_grade(const long rect[4], const float k[12]) { (void)rect; (void)k; return 0; }
+static inline int natboot_ssao(const long rect[4], const float k[8]) { (void)rect; (void)k; return 0; }
 static inline void *natboot_tex_create(unsigned w, unsigned h, unsigned levels, unsigned d3dfmt) { (void)w; (void)h; (void)levels; (void)d3dfmt; return 0; }
 static inline int natboot_tex_upload(void *img, unsigned level, const void *data, unsigned pitch) { (void)img; (void)level; (void)data; (void)pitch; return 0; }
 static inline int natboot_tex_download(void *img, unsigned level, void **out, unsigned *pitch, unsigned *rows) { (void)img; (void)level; (void)out; (void)pitch; (void)rows; return 0; }

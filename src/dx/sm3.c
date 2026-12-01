@@ -527,7 +527,7 @@ static int emit_instr(const shader_t *sh, const instr_t *in, sb_t *L, flow_t *st
 			// coordinate as it is). The split screen's mode 11 draws the sun's shadow with such shaders (four tex2Dlod taps on sampler 4, z = the pixel's depth in the light,
 			// averaged: PCF); a comparison sampler has no SampleLevel / SampleGrad (HLSL error X3013, every such draw was refused, 2026-11-17). A shadow map has one level.
 			// (The white surfaces after this change were not the comparison's: the scene's depth was left uncleared with MSAA and r_zFeather, natbring.c shared_depth.)
-			snprintf(a, sizeof(a), "(%s.SampleCmpLevelZero(%s, (%s).xy, (%s).z)).xxxx", tex, ss, S[1], S[1]);
+			snprintf(a, sizeof(a), sm3_soft_shadows ? "(sh_soft(%s, %s, (%s).xy, (%s).z)).xxxx" : "(%s.SampleCmpLevelZero(%s, (%s).xy, (%s).z)).xxxx", tex, ss, S[1], S[1]);
 		} else if (name == OP_TEXLDL) {
 			snprintf(a, sizeof(a), "%s.SampleLevel(%s, (%s)%s, (%s).w)", tex, ss, S[1], dim, S[1]);
 		} else if (name == OP_TEXLDD) {
@@ -538,9 +538,9 @@ static int emit_instr(const shader_t *sh, const instr_t *in, sb_t *L, flow_t *st
 			snprintf(a, sizeof(a), "%s.SampleGrad(%s, (%s)%s, (%s)%s, (%s)%s)", tex, ss, S[1], dim, S[3], dim, s4, dim);
 		} else if ((c->shadow >> s_n & 1) && kind == 2 && !sh->vs) { // tex2Dproj on a depth texture: the hardware comparison of z / w with the stored depth (bilinear: PCF), in all four channels
 			if (in->ctl & 1)
-				snprintf(a, sizeof(a), "(%s.SampleCmpLevelZero(%s, (%s).xy / (%s).w, (%s).z / (%s).w)).xxxx", tex, ss, S[1], S[1], S[1], S[1]);
+				snprintf(a, sizeof(a), sm3_soft_shadows ? "(sh_soft(%s, %s, (%s).xy / (%s).w, (%s).z / (%s).w)).xxxx" : "(%s.SampleCmpLevelZero(%s, (%s).xy / (%s).w, (%s).z / (%s).w)).xxxx", tex, ss, S[1], S[1], S[1], S[1]);
 			else
-				snprintf(a, sizeof(a), "(%s.SampleCmpLevelZero(%s, (%s).xy, (%s).z)).xxxx", tex, ss, S[1], S[1]);
+				snprintf(a, sizeof(a), sm3_soft_shadows ? "(sh_soft(%s, %s, (%s).xy, (%s).z)).xxxx" : "(%s.SampleCmpLevelZero(%s, (%s).xy, (%s).z)).xxxx", tex, ss, S[1], S[1]);
 		} else if (in->ctl & 1) {
 			snprintf(a, sizeof(a), "%s.Sample(%s, (%s)%s / (%s).w)", tex, ss, S[1], dim, S[1]);
 		} else if (in->ctl & 2) {
@@ -643,6 +643,8 @@ static const char *usage_name(int u)
 	return u >= 0 && u < 14 ? USAGES[u] : "TEXCOORD";
 }
 
+// [display] softshadows (src/shadowq.c sets it before the renderer starts): the comparisons with shadow maps go through sh_soft
+int sm3_soft_shadows;
 static _Thread_local int last_nconst = 256;
 int sm3_last_const_count(void) { return last_nconst; }
 
@@ -665,16 +667,22 @@ int sm3_translate_vs(const uint32_t *code, size_t count, int flags, const sm3_in
 	const int alpha_test = (flags & SM3_ALPHA_TEST) && !sh->vs && sh->maxcolor >= 0;
 	if (alpha_test)
 		sb_add(&L, "cbuffer AlphaTestCB : register(b%d) { float4 at; };\n", rb + 2);
+	int any_shadow = 0;
 	for (int n = 0; n < 16; n++) {
 		if (!sh->sampler_used[n])
 			continue;
 		const int k = sh->sampler_kind[n];
 		if ((((unsigned)flags >> 8) >> n & 1) && !sh->vs && k == 2) { // a hardware shadow map (see SM3_SHADOW_MASK)
 			sb_add(&L, "Texture2D<float> tex_s%d : register(t%d); SamplerComparisonState smp_s%d : register(s%d);\n", n, n, n, n);
+			any_shadow = 1;
 			continue;
 		}
 		sb_add(&L, "%s tex_s%d : register(t%d); SamplerState smp_s%d : register(s%d);\n", k == 3 ? "TextureCube" : k == 4 ? "Texture3D" : "Texture2D", n, n, n, n);
 	}
+	if (any_shadow && sm3_soft_shadows) // soft shadows ([display] softshadows): four bilinear comparisons 0.75 texel apart instead of one (a 3 x 3 texel filter instead of 2 x 2)
+		sb_add(&L, "float sh_soft(Texture2D<float> t, SamplerComparisonState s, float2 uv, float z) { float w, h; t.GetDimensions(w, h); float2 o = 0.75 / float2(w, h); "
+			   "return 0.25 * (t.SampleCmpLevelZero(s, uv - o, z) + t.SampleCmpLevelZero(s, uv + float2(o.x, -o.y), z) + t.SampleCmpLevelZero(s, uv + float2(-o.x, o.y), z) + "
+			   "t.SampleCmpLevelZero(s, uv + o, z)); }\n");
 	sb_t ins = {0};
 	int in_kind[16] = {0}; // integer vertex inputs (vertex shader only), see sm3_int_input
 	for (int n = 0; n < 16; n++)

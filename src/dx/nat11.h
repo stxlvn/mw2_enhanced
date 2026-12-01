@@ -74,6 +74,7 @@ void *nat_d3d_context(nat_device *d);
 void *nat_scene_rtv(nat_device *d);
 void *nat_scene_rtv_srgb(nat_device *d); // the same target seen as sRGB (the game's SRGBWRITEENABLE)
 void *nat_scene_dsv(nat_device *d);
+void *nat_scene_depth_srv(nat_device *d); // Direct3D 11: the scene depth as a texture (multisampled when the scene is), NULL when not readable
 void *nat_scene_srv(nat_device *d); // the scene color as a texture (single sample: resolved first when multisampled)
 // FSR 3 / DLSS with a crisp HUD ([display] fsr3 / dlss, the Direct3D 12 renderer): the 3D picture is upscaled when the engine starts the frame's 2D list (native.c native_final2d_entry; nat_upscale_now: scene -> FSR 3,
 // or DLSS and its RCAS sharpening, into an image of the output size, returned), the 2D passes then draw into that image at the output resolution, and the present shows it (it is not upscaled
@@ -139,6 +140,8 @@ nat_buffer *nat_buffer_create_static(nat_device *d, unsigned size, int is_index,
 // A vertex buffer locked by the engine for a whole frame (Direct3D 9 Lock through the vtable) and written by its worker threads: *used is the engine's counter of the reserved bytes;
 // nat_buffer_sync copies the reserved part to the GPU before a draw reads it (nat_buffer_is_staged tells which buffers need it)
 extern void (*nat_log_hook)(const char *fmt, ...); // diagnostics: set by the mod, NULL in the tests
+// set by the mod (NULL in the tests): makes the game's skinning stores plain ones, so a staged ring can be cached memory; 1 when it did (src/native.c native_skin_stores_plain)
+extern int (*nat_skin_plain_hook)(void);
 nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatile int *used);
 int nat_buffer_is_staged(const nat_buffer *b);
 void nat_buffer_sync(nat_buffer *b);
