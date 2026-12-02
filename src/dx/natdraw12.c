@@ -784,6 +784,7 @@ static void *alloc_const(nd *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *va)
 static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned start_index, unsigned prim_count)
 {
 	d->err[0] = 0;
+	nat12_kick_if_wanted(d->dev); // (the main thread waits for an event in the commands so far)
 	nd_shader *vsg = g->vs ? d->ops.shader(g->vs) : NULL, *psg = g->ps ? d->ops.shader(g->ps) : NULL;
 	nd_decl *decl = g->decl ? d->ops.decl(g->decl) : NULL;
 	if (!vsg || !decl || !g->words_valid) {
@@ -881,9 +882,8 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	}
 	{
 		D3D12_GPU_DESCRIPTOR_HANDLE smp_gpu;
-		if (!nat12_sampler_table(d->dev, smp_h, &smp_gpu)) { // the table cache is full: finish the commands, start the heap again, draw again
-			nat12_flush(d->dev);
-			nat12_sampler_reset(d->dev);
+		if (!nat12_sampler_table(d->dev, smp_h, &smp_gpu)) { // the table cache is full: the next sampler heap, draw again
+			nat12_sampler_full(d->dev);
 			return nd_draw_indexed(d, g, base_vertex, start_index, prim_count);
 		}
 		if (smp_gpu.ptr != d->smp_last_key) {
@@ -1275,8 +1275,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 		smp_h[i] = d->blit_smp[lk];
 	D3D12_GPU_DESCRIPTOR_HANDLE sg;
 	if (!nat12_sampler_table(d->dev, smp_h, &sg)) {
-		nat12_flush(d->dev);
-		nat12_sampler_reset(d->dev);
+		nat12_sampler_full(d->dev);
 		return nd_stretch(d, src, sr, dst, dr, linear);
 	}
 	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SMP, sg);
@@ -1402,9 +1401,8 @@ static int ssao_pass12(nd *d, int pass, int ms, nat_image *target, const nd_rect
 		}
 		for (int i = 0; i < 16; i++)
 			smp_h[i] = d->blit_smp[0];
-		if (!nat12_sampler_table(d->dev, smp_h, &sg)) { // the sampler tables are full: finish the commands, start the heap again
-			nat12_flush(d->dev);
-			nat12_sampler_reset(d->dev);
+		if (!nat12_sampler_table(d->dev, smp_h, &sg)) { // the sampler tables are full: the next sampler heap
+			nat12_sampler_full(d->dev);
 			if (attempt >= 2)
 				return ssao_fail(4);
 			continue;

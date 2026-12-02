@@ -59,7 +59,7 @@
 #define ITEM_TYPE_YESNO 11
 #define ITEM_TYPE_MULTI 12
 
-enum { K_SLIDER, K_YESNO, K_UPSCALER, K_DIRECTX }; // K_UPSCALER and K_DIRECTX: choice rows
+enum { K_SLIDER, K_YESNO, K_UPSCALER, K_DIRECTX, K_UPQUALITY }; // K_UPSCALER, K_DIRECTX and K_UPQUALITY: choice rows
 enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL, LIVE_CINEMA, LIVE_SSAO };
 // What a row applies to; the page lists the rows by these groups (in this order), each under its name, not by how a change takes effect.
 enum { GROUP_PICTURE, GROUP_WINDOW, GROUP_UPSCALING, GROUP_HUD, GROUP_CONTROLS, GROUP_COOP, GROUP_MOD, GROUPS };
@@ -90,6 +90,7 @@ static const opt_t opts[] = {
     {"mw2coop_opt_cinema", "@MW2COOP_ENH_CINEMA", K_SLIDER, 0, 100, 0, "display", "cinematic", 1, LIVE_CINEMA, 0, "Enhanced: a cinematic colour grade of the world picture, 0 = off, 1-100 = how strong (DirectX 9: the game's own film, nudged; DirectX 11 / 12: the mod's own grade with a vignette)", GROUP_PICTURE},
 #ifdef _WIN64
     {"mw2coop_opt_upscaler", "@MW2COOP_ENH_UPSCALER", K_UPSCALER, 0, UPSCALERS - 1, 0, "display", NULL, 1, LIVE_NONE, 1, "Enhanced: the upscaler, 0 off, 1 FSR 3, 2 DLSS (next start)", GROUP_UPSCALING},
+    {"mw2coop_opt_upquality", "@MW2COOP_ENH_UPQUALITY", K_UPQUALITY, 0, 5, 0, "display", NULL, 1, LIVE_NONE, 1, "Enhanced: the size FSR 3 / DLSS render at: 0 = the game's own resolution, 1 = Native AA / DLAA, 2 = Quality (output / 1.5), 3 = Balanced (/ 1.7), 4 = Performance (/ 2), 5 = Ultra Performance (/ 3) (next start)", GROUP_UPSCALING},
     {"mw2coop_opt_sharp", "@MW2COOP_ENH_SHARP", K_SLIDER, 0, 100, 60, "display", "fsr3_sharpness", 1, LIVE_SHARP, 0, "Enhanced: sharpening of FSR 3 and DLSS, 0-100", GROUP_UPSCALING},
 #endif
     {"mw2coop_opt_hudtext", "@MW2COOP_ENH_HUDTEXT", K_SLIDER, 20, 200, 50, "display", "hudtextscale", 1, LIVE_HUDTEXT, 0, "Enhanced: size of the objective labels, percent", GROUP_HUD},
@@ -206,6 +207,8 @@ static void register_dvars(void)
 		float v = t->def;
 		if (t->kind == K_UPSCALER)
 			v = (float)upscaler_read(path);
+		else if (t->kind == K_UPQUALITY)
+			v = (float)settings_upscale_quality();
 		else if (t->kind == K_DIRECTX)
 			v = settings_directx12() ? 3.0f : settings_directx11() ? 2.0f : settings_d3d9ex() && !settings_d3d9on12() ? 1.0f : 0.0f; // (the Direct3D 9 on 12 layer, [display] d3d9on12, has no row: it shows as 9; FSR 3 and DLSS pick 12)
 		else if (t->section) { // the file's value, else the default
@@ -283,6 +286,10 @@ static void follow_changes(void)
 		changed_directx |= t->kind == K_DIRECTX;
 		if (t->kind == K_UPSCALER)
 			upscaler_write(path, (int)v);
+		else if (t->kind == K_UPQUALITY) {
+			const char *name = settings_upscale_quality_name((int)v);
+			log_printf("enhopts: settings.ini [display] upscale_quality=%s%s", name, WritePrivateProfileStringA("display", "upscale_quality", name, path) ? "" : ", NOT written");
+		}
 		else if (t->kind == K_DIRECTX) { // 9Ex is d3d9ex, 11 is directx11, 12 is directx12; the Direct3D 9 on 12 layer (d3d9on12) is switched off by a choice made here
 			const int ok = WritePrivateProfileStringA("display", "d3d9ex", (int)v == 1 ? "1" : "0", path) & WritePrivateProfileStringA("display", "d3d9on12", "0", path) & WritePrivateProfileStringA("display", "directx11", (int)v == 2 ? "1" : "0", path) & WritePrivateProfileStringA("display", "directx12", (int)v == 3 ? "1" : "0", path);
 			log_printf("enhopts: settings.ini [display] d3d9ex=%d directx11=%d directx12=%d (DirectX %s)%s", (int)v == 1, (int)v == 2, (int)v == 3, (int)v == 3 ? "12" : (int)v == 2 ? "11" : (int)v == 1 ? "9Ex" : "9", ok ? "" : ", NOT written");
@@ -545,12 +552,14 @@ static void add_page(void)
 				field[0] = t->lo, field[1] = t->hi, field[2] = t->def, field[3] = t->hi - t->lo;
 				*(void **)(control + ITEM_TYPE_DATA) = field;
 			} else {
-				if (t->kind == K_UPSCALER || t->kind == K_DIRECTX) {
+				if (t->kind == K_UPSCALER || t->kind == K_DIRECTX || t->kind == K_UPQUALITY) {
 					static const char *const upscaler_names[UPSCALERS] = {"@MW2COOP_ENH_OFF", "FSR 3", "DLSS"};
 					static const char *const directx_names[4] = {"DirectX 9", "DirectX 9Ex", "DirectX 11", "DirectX 12"};
-					control = t->kind == K_UPSCALER ? choice_item(menu, upscaler_names, UPSCALERS) : choice_item(menu, directx_names, 4);
+					static const char *const quality_names[6] = {"@MW2COOP_ENH_Q_GAME", "Native AA / DLAA", "@MW2COOP_ENH_Q_QUALITY", "@MW2COOP_ENH_Q_BALANCED",
+													"@MW2COOP_ENH_Q_PERF", "@MW2COOP_ENH_Q_ULTRA"};
+					control = t->kind == K_UPSCALER ? choice_item(menu, upscaler_names, UPSCALERS) : t->kind == K_UPQUALITY ? choice_item(menu, quality_names, 6) : choice_item(menu, directx_names, 4);
 					if (!control) {
-						log_printf("enhopts: no choice row to copy from the advanced video page: no %s row", t->kind == K_UPSCALER ? "Upscaler" : "DirectX");
+						log_printf("enhopts: no choice row to copy from the advanced video page: no %s row", t->kind == K_UPSCALER ? "Upscaler" : t->kind == K_UPQUALITY ? "Upscaling quality" : "DirectX");
 						continue;
 					}
 				} else {
@@ -730,7 +739,7 @@ static void dim_rows(void)
 	for (int o = 0; o < OPTS; o++) {
 		int dim = 0, known = 0;
 		const char *d = opts[o].dvar;
-		if (!strcmp(d, "mw2coop_opt_sharp")) {
+		if (!strcmp(d, "mw2coop_opt_sharp") || !strcmp(d, "mw2coop_opt_upquality")) {
 			known = iu >= 0 && dvars[iu];
 			dim = known && value_of(iu) < 0.5f;
 		} else if (!strcmp(d, "mw2coop_opt_msaa") || !strcmp(d, "mw2coop_opt_ssao") || !strcmp(d, "mw2coop_opt_softshadows") || !strcmp(d, "mw2coop_opt_aniso") || !strcmp(d, "mw2coop_opt_hdr") || !strcmp(d, "mw2coop_opt_lowlat")) {

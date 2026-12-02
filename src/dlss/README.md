@@ -49,4 +49,9 @@ starting with `dlss:`) says why DLSS did not start.
 `dlss_bridge_init` starts NGX on the game's Direct3D 12 device (the Direct3D 9 on 12 layer) and checks that DLSS is available; `dlss_bridge_create` makes the feature for the render and output
 sizes (low-resolution motion vectors, DLSS's own exposure, LDR color); `dlss_bridge_evaluate` records one evaluation on the mod's command list with the color, the depth, the motion
 vectors in render pixels (without jitter), the output and the jitter offsets. Everything else (the camera, jitter in the projection, depth and vector passes, history resets) is the code
-shared with FSR 3 in `src/fsr3.c`.
+shared with FSR 3 in `src/fsr3.c` (and, on the native Direct3D 12 renderer, `src/dx/natfsr3.c`).
+
+`dlss_bridge_create_view` / `dlss_bridge_evaluate_view` (2026-12-01) do the same for one of up to four views, each with a feature of its own: the native renderer upscales the split
+screen's two players separately, each with its own history (one feature shared by two cameras would blend them). `dlss_bridge_create` / `_evaluate` are view 0. The mod still works
+with an older bridge that lacks the view functions: one view as before, and in the split screen the second player's view is stretched (the log says so); the release's DLSS archive
+must be built again from this source for the split screen.

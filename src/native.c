@@ -1839,6 +1839,28 @@ int native_nat_clear_rect(unsigned flags, long rect[4])
 // grade the last one again). In the split screen (mode 11) each player's renderer frame does its own half: the top for player 1, the bottom for player 2 (as the frame's screen clears,
 // native_nat_clear_rect).
 static void exp11_pixels(int idx, int sw, int sh, int *cvr);
+// the view the renderer frame draws (0, or 1 for the split screen's second player) and its rectangle of the game's picture (left, top, right, bottom): a half, or with [native]
+// viewlayout=1 the console's staggered box; the whole picture outside the split screen ({0, 0, 0, 0} before the size is known)
+static int native_view_rect(long r[4])
+{
+	const int w = *(int *)(base + XR64(0x4113728)), h = *(int *)(base + XR64(0x411372c));
+	r[0] = r[1] = 0;
+	r[2] = w > 0 ? w : 0;
+	r[3] = h > 0 ? h : 0;
+	if (w <= 0 || h <= 0 || mode != 11 || !split_on || !p2_fd)
+		return 0;
+	const int p2 = *(void **)(base + XR64(0x4358f58)) == p2_fd;
+	int cvr[4];
+	exp11_pixels(p2, w, h, cvr);
+	r[0] = cvr[0], r[1] = cvr[1], r[2] = cvr[0] + cvr[2], r[3] = cvr[1] + cvr[3];
+	return p2;
+}
+// the same for natboot.c's hook around the scene's late 3D effects (FSR 3's reactive mask)
+int native_fx_view(long r[4]);
+int native_fx_view(long r[4])
+{
+	return native_view_rect(r);
+}
 static void native_post_effects(void)
 {
 #ifdef _WIN64
@@ -1850,16 +1872,10 @@ static void native_post_effects(void)
 	const int grade = cinema_native_k(k);
 	if (!natboot_active() || (!grade && ssao <= 0) || *(volatile int *)(base + RVA_CLS_STATE) != 6)
 		return;
-	const int w = *(int *)(base + XR64(0x4113728)), h = *(int *)(base + XR64(0x411372c));
-	if (w <= 0 || h <= 0)
+	long r[4]; // the view's own rectangle: a half, or with [native] viewlayout=1 the console's staggered box (review 2026-12-01: the half was used for both)
+	native_view_rect(r);
+	if (r[2] <= 0 || r[3] <= 0)
 		return;
-	long r[4] = {0, 0, w, h};
-	if (mode == 11 && split_on && p2_fd) { // the view's own rectangle: a half, or with [native] viewlayout=1 the console's staggered box (review 2026-12-01: the half was used for both)
-		const int p2 = *(void **)(base + XR64(0x4358f58)) == p2_fd;
-		int cvr[4];
-		exp11_pixels(p2, w, h, cvr);
-		r[0] = cvr[0], r[1] = cvr[1], r[2] = cvr[0] + cvr[2], r[3] = cvr[1] + cvr[3];
-	}
 	if (ssao > 0) {
 		float vfov, zn, zmin, zmax;
 		static volatile LONG told_ao[3]; // (the first frame drawn, the first one not drawn, the first one without a camera: each logged once)
@@ -1894,7 +1910,9 @@ void native_final2d_entry(void *vp)
 	{ extern int nd_trace; if (nd_trace) log_printf("trace: ==== final2d begin"); }
 	{ extern int ngfr_trace_scene; static LONG f2; if (ngfr_trace_scene && (InterlockedIncrement(&f2) % 50) == 1) log_printf("native: final2d reached #%ld vp %p", (long)f2, vp); }
 #endif
-	if (natboot_hud_begin()) { // upscaled picture: the 2D list (fades, texts) is drawn at the output resolution
+	long vr[4];
+	const int vi = native_view_rect(vr);
+	if (natboot_hud_begin(vi, vr)) { // upscaled picture (this view's): the 2D list (fades, texts) is drawn at the output resolution
 		native_post_effects();
 		((void (*)(void *))(base + XR64(0x5c010)))(vp);
 		natboot_hud_end();
@@ -2955,6 +2973,12 @@ static void exp11_pixels(int idx, int sw, int sh, int *cvr)
 	exp11_view(idx, r);
 	if (CFG_ONCE("viewlayout", 0) != 0) {
 		cvr[0] = (int)(r[0] * (float)sw + 0.5f), cvr[1] = (int)(r[1] * (float)sh + 0.5f), cvr[2] = (int)(r[2] * (float)sw + 0.5f), cvr[3] = (int)(r[3] * (float)sh + 0.5f);
+		// (each rounded on its own, the bottom box reached one row past some pictures: 0.51 and 0.49 of 1050 rows are 536 + 515 = 1051, review 2026-12-01; the native upscaler then
+		// took the whole picture for player 2's view and wrote over player 1's)
+		if (cvr[0] + cvr[2] > sw)
+			cvr[2] = sw - cvr[0];
+		if (cvr[1] + cvr[3] > sh)
+			cvr[3] = sh - cvr[1];
 	} else {
 		cvr[0] = 0, cvr[1] = idx ? sh / 2 : 0, cvr[2] = sw, cvr[3] = idx ? sh - sh / 2 : sh / 2;
 	}

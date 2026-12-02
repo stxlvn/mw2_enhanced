@@ -1,13 +1,20 @@
-// FSR 3 (AMD FidelityFX upscaler) on the native Direct3D 12 renderer ([display] fsr3=1 with directx12=1, fsr3_dir = the folder with AMD's amd_fidelityfx_loader_dx12.dll and its upscaler DLL).
+// FSR 3 (AMD FidelityFX upscaler) and DLSS on the native Direct3D 12 renderer ([display] fsr3=1 or dlss=1 with directx12=1; fsr3_dir / dlss_dir = the folder with the upscaler's DLLs).
 //
-// The picture the engine draws is at the game's size; when the frame's 2D list starts (native.c native_final2d_entry -> natboot.c hud_begin) nat_upscale_now calls natfsr3_upscale, which records on the renderer's own command list:
-//   1. the game's depth (multisampled, not readable) is copied and converted to an R32_FLOAT texture, mapped to 0..1 over the world viewport's depth range (a compute pass);
-//   2. the camera's motion vectors, from that depth and the matrix that takes this frame's clip space to the previous frame's (a compute pass);
-//   3. FSR 3's dispatch with the color (the resolved scene), the depth, the vectors, the camera's sub-pixel jitter and the frame time;
-//   4. the output is copied into the image the 2D passes draw into.
-// The jitter is put into the world view-projection matrix when the engine uploads it (ng_vs_hook in natgfx.c, called with every write of the vertex constants c0..); the matrix without the jitter is
-// what the vectors come from. This is the algorithm of src/fsr3.c (Direct3D 9 on 12) without its extras (motion refinement, the compose pass, DLSS, the QA rig): the HUD needs no compose pass here
-// (it is drawn after the upscale, at the output size).
+// Each view the engine draws (one, or the split screen's two players) is upscaled on its own, the way AMD and NVIDIA mean their upscalers to be used: one FSR 3 context or DLSS feature
+// per view, each with its own history, camera and jitter sequence (research 2026-12-01: FSR's dispatch has no input offsets and a context keeps one history; NVIDIA's Streamline runs one
+// DLSS instance per viewport; OptiScaler copies a sub-rectangle to (0, 0) before FSR reads it). When a view's 2D list starts (native.c native_final2d_entry -> natboot.c hud_begin ->
+// nat12.c nat_upscale_now) natfsr3_upscale records on the renderer's own command list, for that view:
+//   1. its rectangle of the picture is copied into a texture of its own (one view: the picture itself is read);
+//   2. the game's depth (multisampled, not readable) is copied and the view's rectangle converted to an R32_FLOAT texture, mapped to 0..1 over the world viewport's depth range;
+//   3. the camera's motion vectors, from that depth and the matrix that takes this frame's clip space to the previous frame's (a compute pass), refined where things move by themselves;
+//   4. FSR 3's or DLSS's evaluation with the colour, the depth, the vectors, the view's sub-pixel jitter and the frame time;
+//   5. the output is copied into the view's rectangle of the image the 2D passes draw into (the HUD is drawn after, at the output size).
+// The jitter is put into every 3D matrix the view's draws upload (ng_draw_hook in natdraw12.c: clip.xy += jitter * clip.w), in the view's own pixels. The game renders the world camera
+// relative: its view-projection (c0..c3) has no translation and each object's matrix (c4..c7) is relative to the eye (QA dump 2026-12-01, the museum and the airport). The eye is taken
+// from the world surfaces' matrices (no rotation, translation = -eye, as IW3's R_Set3D sets it: xoxor4d's iw3xo), and the eye's movement is folded into the previous frame's matrix
+// (clip_prev = M_prev . T(eye - eye_prev) . M^-1 . clip, as Unity HDRP and the Luma framework do for camera-relative engines). A world-space view-projection (some effects upload one) is
+// turned into the same form. Until then the matrix was only taken with a translation (c3.w != 0), so a camera-relative frame had no vectors and a history reset every frame, and the
+// split screen's half-height viewports were never matched (no jitter, no camera).
 #define COBJMACROS
 #include "nat12x.h"
 
@@ -23,6 +30,45 @@
 #include "ffx_upscale.h"
 #include "dx12/ffx_api_dx12.h"
 
+#define NV 2 // the views: one, or the split screen's two players
+
+typedef struct {
+	UINT rx, ry, rw, rh;     // the view's rectangle of the game's picture (render pixels)
+	UINT ox, oy, ow, oh;     // and of the output
+	unsigned last_used;      // S.frame of its last upscale (draws are matched to the view while it is in use)
+	int made;                // the context (FSR 3) and the textures exist for rw x rh -> ow x oh
+	ffxContext ctx;
+	int phase_count;
+	ID3D12Resource *color, *out, *depth, *motion, *prev, *block, *motion2, *mv_final;
+	D3D12_RESOURCE_STATES color_state;
+	int out_state, depth_state, motion_state, prev_state, prev_valid, block_ok, m2_ok;
+	// what this frame's draws showed: a camera-relative view-projection and the votes for the eye, or a world-space view-projection
+	float m_rel[16], m_abs[16];
+	int rel_ok, abs_ok;
+	float rel_minz, rel_maxz, abs_minz, abs_maxz;
+	float eye_t[6][3];
+	unsigned eye_n[6];
+	// the camera of this frame and of the one before, camera relative (clip = m . (x - eye, 1)), without the jitter
+	float m_new[16], m_prev[16];
+	double eye_new[3], eye_prev[3];
+	int new_ok, prev_ok, upscaled, rel_space;
+	float minz, maxz;
+	// the jitter in the view's render pixels: this frame's (jit_used: the view's draws got it) and the previous frame's
+	float jx, jy, pjx, pjy;
+	int jit_used;
+	unsigned frame; // the view's own upscale count (its jitter sequence, its first frame)
+	LARGE_INTEGER last_tick;
+	unsigned n_frames, n_mv, n_reset, n_rel;
+	int eye_told, dl_ok;
+	int fails; // the view could not be made for its sizes: after 3 tries it is stretched without trying again (each try waits for the GPU)
+	// FSR 3's reactive mask (natfsr3_fx): the view's picture before the game's late 3D effects (a copy), the mask made from it and the picture after them
+	ID3D12Resource *opaque, *reactive;
+	D3D12_RESOURCE_STATES opaque_state, reactive_state;
+	unsigned opaque_frame, mask_frame; // S.frame + 1 of the copy and of the mask (0: none)
+	unsigned n_mask, masks_made; // (masks_made: the QA dumps count these)
+} view_t;
+static view_t V[NV];
+
 static struct {
 	int tried, ok;
 	HMODULE dll;
@@ -30,42 +76,33 @@ static struct {
 	PfnFfxDestroyContext destroy;
 	PfnFfxDispatch dispatch;
 	PfnFfxQuery query;
-	ffxContext ctx;
-	int phase_count;
 	ID3D12Device *dev;
-	UINT iw, ih, w, h; // render size, output size
-	ID3D12Resource *out, *depth, *motion, *dcopy;
+	UINT iw, ih, w, h;     // the game's picture (render size), the output size
+	ID3D12Resource *dcopy; // a readable copy of the game's depth (made again for each view: the second view's world is drawn after the first view's upscale)
 	UINT dcopy_w, dcopy_h, dcopy_samples;
 	DXGI_FORMAT dcopy_fmt;
-	int out_state, depth_state, motion_state, dcopy_state; // 0 = common (new), 1 = the working state
+	int dcopy_state;
 	ID3D12RootSignature *rs, *rs_mv, *rs_rf;
 	ID3D12PipelineState *pso_ms, *pso_1, *pso_mv, *pso_rfa, *pso_rfb;
-	// motion refinement (moving characters, the weapon): the previous frame's picture, the block vectors, the refined vectors; mv_final is what FSR / DLSS read this frame
-	ID3D12Resource *prev, *block, *motion2, *mv_final;
-	int prev_state, prev_valid, block_ok, m2_ok, refine;
-	unsigned frame;
-	LARGE_INTEGER last_tick, freq;
+	int refine;
+	unsigned frame; // presents since the upscaler was made
+	LARGE_INTEGER freq;
 } S;
 
-// the camera: this frame's and the previous frame's world view-projection (c0..c3 of the engine, clip_i = c_i . (x, y, z, 1)) without the jitter
-static float g_new[16], g_prev[16];
-static int g_new_ok, g_prev_ok;
-static float g_minz, g_maxz;       // the depth range of the viewport the matrix came with
-static float g_jit_x, g_jit_y;     // this frame's jitter in render pixels (what FSR asked for)
-static float g_pjit_x, g_pjit_y;   // the previous frame's
 static float g_cam_a, g_cam_bw;
 extern float nd_lod_bias; // natdraw11.c: the world pass's texture LOD bias
 
+// the depth of the view's rectangle (P.zw: its corner in the game's picture), mapped to 0..1 over the world viewport's range (P.x, P.y)
 static const char depth_cs_ms[] =
 	"cbuffer C : register(b0) { float4 P; };\n"
 	"Texture2DMS<float> src : register(t0);\n"
 	"RWTexture2D<float> dst : register(u0);\n"
 	"[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)\n"
 	"{\n"
-	"  uint w, h, s;\n"
-	"  src.GetDimensions(w, h, s);\n"
+	"  uint w, h;\n"
+	"  dst.GetDimensions(w, h);\n"
 	"  if (id.x >= w || id.y >= h) return;\n"
-	"  dst[id.xy] = saturate((src.Load(int2(id.xy), 0) - P.x) * P.y);\n"
+	"  dst[id.xy] = saturate((src.Load(int2(id.xy) + int2(P.zw), 0) - P.x) * P.y);\n"
 	"}\n";
 static const char depth_cs_1[] =
 	"cbuffer C : register(b0) { float4 P; };\n"
@@ -74,10 +111,11 @@ static const char depth_cs_1[] =
 	"[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)\n"
 	"{\n"
 	"  uint w, h;\n"
-	"  src.GetDimensions(w, h);\n"
+	"  dst.GetDimensions(w, h);\n"
 	"  if (id.x >= w || id.y >= h) return;\n"
-	"  dst[id.xy] = saturate((src.Load(int3(id.xy, 0)) - P.x) * P.y);\n"
+	"  dst[id.xy] = saturate((src.Load(int3(int2(id.xy) + int2(P.zw), 0)) - P.x) * P.y);\n"
 	"}\n";
+
 // motion vectors of the camera (see src/fsr3.c): in render pixels, from the current pixel to where the same surface point was in the previous frame, without any jitter
 static const char mv_cs[] =
 	"cbuffer C : register(b0) { float4 T0; float4 T1; float4 T2; float4 T3; float4 P; float4 Q; };\n"
@@ -276,7 +314,8 @@ static struct {
 	int (*eval)(void *, void *, void *, void *, void *, float, float, int, float);
 	unsigned (*last)(void);
 	void (*set_preset)(unsigned);
-	int feature;
+	int (*create_view)(int, void *, unsigned, unsigned, unsigned, unsigned, unsigned); // (a bridge from 2026-12-01 on: one feature per view)
+	int (*eval_view)(int, void *, void *, void *, void *, void *, float, float, int, float);
 } DL;
 
 static void dl_log(const char *m)
@@ -301,6 +340,8 @@ static int dlss_setup(void)
 	DL.eval = (int (*)(void *, void *, void *, void *, void *, float, float, int, float))(void *)GetProcAddress(DL.dll, "dlss_bridge_evaluate");
 	DL.last = (unsigned (*)(void))(void *)GetProcAddress(DL.dll, "dlss_bridge_last_result");
 	DL.set_preset = (void (*)(unsigned))(void *)GetProcAddress(DL.dll, "dlss_bridge_set_preset");
+	DL.create_view = (int (*)(int, void *, unsigned, unsigned, unsigned, unsigned, unsigned))(void *)GetProcAddress(DL.dll, "dlss_bridge_create_view");
+	DL.eval_view = (int (*)(int, void *, void *, void *, void *, void *, float, float, int, float))(void *)GetProcAddress(DL.dll, "dlss_bridge_evaluate_view");
 	if (!DL.init || !DL.create || !DL.eval) {
 		log_printf("dlss: %s lacks the bridge functions", path);
 		return 0;
@@ -312,29 +353,38 @@ static int dlss_setup(void)
 		log_printf("dlss: NVIDIA's NGX could not be started or DLSS is not available on this GPU or driver (a GeForce RTX card and a current driver are needed); see the lines above");
 		return 0;
 	}
-	log_printf("dlss: NGX is up (%s)", path);
+	log_printf("dlss: NGX is up (%s; %s)", path, DL.create_view ? "one DLSS feature per view" : "one DLSS feature: an older bridge, the split screen's second view is stretched");
 	return 1;
 }
 
-static int dlss_dispatch(ID3D12GraphicsCommandList *l, ID3D12Resource *color, float jx, float jy, int reset, float dt_ms)
+// the view's DLSS evaluation (its own feature through dlss_bridge_create_view / _evaluate_view; an older bridge has one feature, view 0's)
+static int dlss_dispatch(ID3D12GraphicsCommandList *l, int v, view_t *w, ID3D12Resource *color, float jx, float jy, int reset, float dt_ms)
 {
-	static int bad;
-	if (!DL.feature) {
+	static int bad, told_old;
+	if (!DL.create_view && v != 0) {
+		if (!told_old++)
+			log_printf("dlss: this mw2coop_dlss.dll has one DLSS feature (a bridge from before 2026-12-01): the split screen's second view is stretched instead; the bridge of this version has one per view");
+		return 0;
+	}
+	if (!w->dl_ok) {
 		const char *want = settings_dlss_preset();
 		const char c = want && want[0] ? (char)(want[0] & ~0x20) : 0;
 		const unsigned preset = c >= 'J' && c <= 'M' ? (unsigned)(c - 'A' + 1) : 0;
 		if (DL.set_preset)
 			DL.set_preset(preset);
-		if (!DL.create(l, S.iw, S.ih, S.w, S.h, 0)) {
+		const int made = DL.create_view ? DL.create_view(v, l, w->rw, w->rh, w->ow, w->oh, 0) : DL.create(l, w->rw, w->rh, w->ow, w->oh, 0);
+		if (!made) {
 			if (bad++ < 5)
-				log_printf("dlss: the feature could not be created (NGX result 0x%08x)", DL.last ? DL.last() : 0u);
+				log_printf("dlss: the feature of view %d could not be created (NGX result 0x%08x)", v, DL.last ? DL.last() : 0u);
 			return 0;
 		}
-		DL.feature = 1;
+		w->dl_ok = 1;
 	}
-	if (!DL.eval(l, color, S.depth, S.mv_final ? S.mv_final : S.motion, S.out, jx, jy, reset, dt_ms)) {
+	ID3D12Resource *mv = w->mv_final ? w->mv_final : w->motion;
+	const int ok = DL.eval_view ? DL.eval_view(v, l, color, w->depth, mv, w->out, jx, jy, reset, dt_ms) : DL.eval(l, color, w->depth, mv, w->out, jx, jy, reset, dt_ms);
+	if (!ok) {
 		if (bad++ < 5)
-			log_printf("dlss: evaluation failed (NGX result 0x%08x)", DL.last ? DL.last() : 0u);
+			log_printf("dlss: evaluation of view %d failed (NGX result 0x%08x)", v, DL.last ? DL.last() : 0u);
 		return 0;
 	}
 	return 1;
@@ -369,8 +419,11 @@ static ID3D12Resource *make_texture(const D3D12_RESOURCE_DESC *rd)
 	hp.Type = D3D12_HEAP_TYPE_DEFAULT;
 	ID3D12Resource *res = NULL;
 	HRESULT hr = ID3D12Device_CreateCommittedResource(S.dev, &hp, D3D12_HEAP_FLAG_NONE, rd, D3D12_RESOURCE_STATE_COMMON, NULL, &IID_ID3D12Resource, (void **)&res);
-	if (FAILED(hr))
-		log_printf("natfsr3: texture %llux%u format %d: CreateCommittedResource hr %lx", (unsigned long long)rd->Width, rd->Height, (int)rd->Format, (unsigned long)hr);
+	if (FAILED(hr)) {
+		static int told;
+		if (told++ < 12)
+			log_printf("natfsr3: texture %llux%u format %d: CreateCommittedResource hr %lx", (unsigned long long)rd->Width, rd->Height, (int)rd->Format, (unsigned long)hr);
+	}
 	return SUCCEEDED(hr) ? res : NULL;
 }
 
@@ -484,13 +537,6 @@ static int invert4(const double *m, double *out)
 	return 1;
 }
 
-static void vp_to_matrix(const float *c, double *m)
-{
-	for (int r = 0; r < 4; r++)
-		for (int i = 0; i < 4; i++)
-			m[r * 4 + i] = c[i * 4 + r];
-}
-
 // vertical field of view, near and far of a world view-projection matrix (see src/fsr3.c camera_from_matrix); 0 when it is not a perspective one
 static int camera_from_matrix(const float *m, float *vfov, float *znear, float *zfar)
 {
@@ -537,19 +583,20 @@ static int camera_pose(const float *m, double pos[3], double fwd[3])
 	return 1;
 }
 
-// a camera cut between two frames: FSR's history must not blend across it
-static int camera_cut(const float *prev, const float *now, char *why, size_t why_size)
+// a camera cut between the view's two frames: its history must not blend across it
+static int camera_cut(const view_t *w, char *why, size_t why_size)
 {
-	double p0[3], f0[3], p1[3], f1[3];
-	if (!camera_pose(prev, p0, f0) || !camera_pose(now, p1, f1))
-		return 0;
-	const double dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+	const double dx = w->eye_new[0] - w->eye_prev[0], dy = w->eye_new[1] - w->eye_prev[1], dz = w->eye_new[2] - w->eye_prev[2];
 	const double moved = sqrt(dx * dx + dy * dy + dz * dz);
-	double cosang = f0[0] * f1[0] + f0[1] * f1[1] + f0[2] * f1[2];
+	const float *f0 = w->m_prev + 12, *f1 = w->m_new + 12; // (the w row: the view direction)
+	const double l0 = sqrt((double)f0[0] * f0[0] + (double)f0[1] * f0[1] + (double)f0[2] * f0[2]), l1 = sqrt((double)f1[0] * f1[0] + (double)f1[1] * f1[1] + (double)f1[2] * f1[2]);
+	if (l0 < 1e-9 || l1 < 1e-9)
+		return 0;
+	double cosang = ((double)f0[0] * f1[0] + (double)f0[1] * f1[1] + (double)f0[2] * f1[2]) / (l0 * l1);
 	cosang = cosang > 1.0 ? 1.0 : cosang < -1.0 ? -1.0 : cosang;
 	const double turned = acos(cosang) * 57.29578;
 	float v0 = 0, v1 = 0, n0, n1, z0, z1;
-	const int fov_ok = camera_from_matrix(prev, &v0, &n0, &z0) && camera_from_matrix(now, &v1, &n1, &z1) && v0 > 0.0f && v1 > 0.0f;
+	const int fov_ok = camera_from_matrix(w->m_prev, &v0, &n0, &z0) && camera_from_matrix(w->m_new, &v1, &n1, &z1) && v0 > 0.0f && v1 > 0.0f;
 	const double zoom = fov_ok ? (v1 > v0 ? v1 / v0 : v0 / v1) : 1.0;
 	if (moved > 200.0 || turned > 45.0 || zoom > 1.25) {
 		snprintf(why, why_size, "camera cut: moved %.0f units, turned %.0f degrees, field of view %.1f -> %.1f degrees", moved, turned, v0 * 57.29578f, v1 * 57.29578f);
@@ -569,92 +616,185 @@ static float halton(unsigned index, unsigned base)
 	return r;
 }
 
-// the jitter of the next frame: the next point of FSR's sequence for this render / output size
-static void next_jitter(void)
+// the view's jitter for its next frame: the next point of the upscaler's sequence for the view's render / output size
+static void next_jitter(view_t *w)
 {
-	g_jit_x = g_jit_y = 0.0f;
-	if (!S.ok || S.phase_count <= 0)
+	w->jx = w->jy = 0.0f;
+	if (!S.ok || !w->made || w->phase_count <= 0)
 		return;
 	if (settings_dlss()) { // the Halton (2, 3) sequence, offsets in -0.5..0.5 render pixels, as FSR's
-		const unsigned idx = S.frame % (unsigned)S.phase_count + 1;
-		g_jit_x = halton(idx, 2) - 0.5f;
-		g_jit_y = halton(idx, 3) - 0.5f;
+		const unsigned idx = w->frame % (unsigned)w->phase_count + 1;
+		w->jx = halton(idx, 2) - 0.5f;
+		w->jy = halton(idx, 3) - 0.5f;
 		return;
 	}
-	if (!S.query)
+	if (!S.query || !w->ctx)
 		return;
 	float x = 0.0f, y = 0.0f;
 	struct ffxQueryDescUpscaleGetJitterOffset q;
 	memset(&q, 0, sizeof(q));
 	q.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
-	q.index = (int32_t)(S.frame % (unsigned)S.phase_count);
-	q.phaseCount = S.phase_count;
+	q.index = (int32_t)(w->frame % (unsigned)w->phase_count);
+	q.phaseCount = w->phase_count;
 	q.pOutX = &x;
 	q.pOutY = &y;
-	if (S.query(&S.ctx, &q.header) == FFX_API_RETURN_OK) {
-		g_jit_x = x;
-		g_jit_y = y;
+	if (S.query(&w->ctx, &q.header) == FFX_API_RETURN_OK) {
+		w->jx = x;
+		w->jy = y;
 	}
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ the engine's matrix upload
-static float g_vp_w, g_vp_h; // the current viewport of the engine (render pixels), noted by ng_vp_note
+static float g_vp_x, g_vp_y, g_vp_w, g_vp_h; // the current viewport of the engine (render pixels), noted by ng_vp_note
 static float g_vp_min, g_vp_max;
 
 static void vp_hook(float x, float y, float w, float h, float minz, float maxz)
 {
-	(void)x;
-	(void)y;
+	g_vp_x = x;
+	g_vp_y = y;
 	g_vp_w = w;
 	g_vp_h = h;
 	g_vp_min = minz;
 	g_vp_max = maxz;
 }
 
-// before every draw uploads its vertex constants: the world view-projection (c0..c3: a perspective matrix, uploaded while the viewport has the world's depth range) is remembered without the jitter
-// for the motion vectors, and every 3D matrix (the weapon's camera-relative one too) gets the jitter in the copy that is uploaded (clip.xy += jitter * clip.w)
+// the view whose rectangle the current viewport is (the world's and the weapon's passes use it), -1 for any other (shadow maps, the 2D, post passes of another size)
+static int view_of_viewport(void)
+{
+	const int x = (int)(g_vp_x + 0.5f), y = (int)(g_vp_y + 0.5f), w = (int)(g_vp_w + 0.5f), h = (int)(g_vp_h + 0.5f);
+	for (int v = 0; v < NV; v++)
+		if (V[v].rw && S.frame - V[v].last_used <= 2 && x == (int)V[v].rx && y == (int)V[v].ry && w == (int)V[v].rw && h == (int)V[v].rh)
+			return v;
+	return -1;
+}
+
+// a vote for the eye: the translation of a world surface's matrix (c4..c7 with no rotation: the vertex is moved by it into camera-relative space, so it is minus the eye)
+static void eye_vote(view_t *w, float tx, float ty, float tz)
+{
+	int lo = 0;
+	for (int i = 0; i < 6; i++) {
+		if (w->eye_n[i] && w->eye_t[i][0] == tx && w->eye_t[i][1] == ty && w->eye_t[i][2] == tz) {
+			w->eye_n[i]++;
+			return;
+		}
+		if (w->eye_n[i] < w->eye_n[lo])
+			lo = i;
+	}
+	if (w->eye_n[lo] > 1) // (the table is full of repeated ones: a model's own matrix that votes once is not worth one of them)
+		return;
+	w->eye_t[lo][0] = tx;
+	w->eye_t[lo][1] = ty;
+	w->eye_t[lo][2] = tz;
+	w->eye_n[lo] = 1;
+}
+
+static int is_unrotated(const float *o)
+{
+	return fabsf(o[0] - 1.0f) < 1e-5f && fabsf(o[1]) < 1e-5f && fabsf(o[2]) < 1e-5f && fabsf(o[4]) < 1e-5f && fabsf(o[5] - 1.0f) < 1e-5f && fabsf(o[6]) < 1e-5f &&
+		   fabsf(o[8]) < 1e-5f && fabsf(o[9]) < 1e-5f && fabsf(o[10] - 1.0f) < 1e-5f && fabsf(o[12]) < 1e-5f && fabsf(o[13]) < 1e-5f && fabsf(o[14]) < 1e-5f && fabsf(o[15] - 1.0f) < 1e-5f &&
+		   fabsf(o[3]) + fabsf(o[7]) + fabsf(o[11]) > 1e-3f;
+}
+
+// before every draw uploads its vertex constants: in a view's viewport, the world's view-projection (c0..c3, a perspective matrix uploaded while the viewport has the world's depth range)
+// and the world surfaces' matrices (c4..c7) are remembered without the jitter, for the camera; every 3D matrix (the weapon's too) gets the view's jitter in the copy that is uploaded
 static int draw_hook(const float (*in)[4], float (*out)[4])
 {
 	if (!S.ok)
 		return 0;
+	const int v = view_of_viewport();
+	const float *data = &in[0][0];
 	{
 		static unsigned calls, vp_ok, tr_ok;
 		static int fsr3log = -1; // (read once: getenv on every draw was half of the render thread's time)
 		if (fsr3log < 0)
 			fsr3log = getenv("MW2COOP_FSR3LOG") != NULL;
-		const float *dd = &in[0][0];
 		calls++;
-		vp_ok += (UINT)(g_vp_w + 0.5f) == S.iw && (UINT)(g_vp_h + 0.5f) == S.ih;
-		tr_ok += fabsf(dd[12]) + fabsf(dd[13]) + fabsf(dd[14]) > 1e-3f;
-		if (fsr3log && S.frame > 3000 && S.frame < 3003 && calls % 40 == 0) {
-			log_printf("natfsr3: draw %u frame %u c0: %.4f %.4f %.4f %.4f | c1 %.4f %.4f %.4f %.4f | c2 %.4f %.4f %.4f %.4f | c3 %.4f %.4f %.4f %.4f | c4 %.4f %.4f %.4f %.4f | c5 %.4f %.4f %.4f %.4f | c7 %.4f %.4f %.4f %.4f", calls, S.frame, dd[0], dd[1], dd[2], dd[3], dd[4], dd[5], dd[6], dd[7], dd[8], dd[9], dd[10], dd[11], dd[12], dd[13], dd[14], dd[15], dd[16], dd[17], dd[18], dd[19], dd[20], dd[21], dd[22], dd[23], dd[28], dd[29], dd[30], dd[31]);
-		}
+		vp_ok += v >= 0;
+		tr_ok += fabsf(data[12]) + fabsf(data[13]) + fabsf(data[14]) > 1e-3f;
 		if (fsr3log && calls % 50000 == 0)
-			log_printf("natfsr3: %u draws: viewport size ok %u, matrix with a view direction %u (last viewport %.0fx%.0f depth %.4f..%.4f)", calls, vp_ok, tr_ok, g_vp_w, g_vp_h, g_vp_min, g_vp_max);
+			log_printf("natfsr3: %u draws: in a view's viewport %u, matrix with a view direction %u (last viewport %.0f,%.0f %.0fx%.0f depth %.4f..%.4f)", calls, vp_ok, tr_ok, g_vp_x, g_vp_y, g_vp_w, g_vp_h, g_vp_min, g_vp_max);
 	}
-	if ((UINT)(g_vp_w + 0.5f) != S.iw || (UINT)(g_vp_h + 0.5f) != S.ih)
+	if (v < 0)
 		return 0;
-	const float *data = &in[0][0];
 	if (!(fabsf(data[12]) + fabsf(data[13]) + fabsf(data[14]) > 1e-3f))
 		return 0; // (a 2D matrix)
-	if (fabsf(data[15]) > 1e-3f && g_vp_min > 0.01f) {
-		memcpy(g_new, data, 64);
-		g_new_ok = 1;
-		g_minz = g_vp_min;
-		g_maxz = g_vp_max;
+	view_t *w = &V[v];
+	if (g_vp_min > 0.01f) { // the world's depth range (the weapon's starts at 0: a projection of its own)
+		float vf, zn, zf;
+		if (camera_from_matrix(data, &vf, &zn, &zf)) {
+			if (fabsf(data[15]) > 1e-3f) {
+				memcpy(w->m_abs, data, 64);
+				w->abs_ok = 1;
+				w->abs_minz = g_vp_min;
+				w->abs_maxz = g_vp_max;
+			} else {
+				memcpy(w->m_rel, data, 64);
+				w->rel_ok = 1;
+				w->rel_minz = g_vp_min;
+				w->rel_maxz = g_vp_max;
+				if (is_unrotated(data + 16))
+					eye_vote(w, data[19], data[23], data[27]);
+			}
+		}
 	}
 	float *o = &out[0][0];
-	const float kx = 2.0f * g_jit_x / (float)S.iw;
-	const float ky = -2.0f * g_jit_y / (float)S.ih;
+	const float kx = 2.0f * w->jx / (float)w->rw;
+	const float ky = -2.0f * w->jy / (float)w->rh;
 	for (int i = 0; i < 4; i++) {
 		o[i] += kx * o[12 + i];
 		o[4 + i] += ky * o[12 + i];
 	}
+	w->jit_used = 1;
 	return 1;
 }
 
+// the view's camera of this frame from what its draws showed: the camera-relative matrix with the eye most of the world surfaces voted for, else a world-space matrix turned camera
+// relative (its eye solved from it: m_rel = m_abs . T(eye)). 1 when there is one.
+static int view_camera(int v, view_t *w)
+{
+	w->new_ok = 0;
+	int best = -1;
+	unsigned votes = 0;
+	for (int i = 0; i < 6; i++) {
+		votes += w->eye_n[i];
+		if (w->eye_n[i] && (best < 0 || w->eye_n[i] > w->eye_n[best]))
+			best = i;
+	}
+	if (w->rel_ok && best >= 0 && w->eye_n[best] >= 3) { // (3 or more: the world surfaces, not one model's matrix that happens to be unrotated)
+		memcpy(w->m_new, w->m_rel, 64);
+		for (int k = 0; k < 3; k++)
+			w->eye_new[k] = -(double)w->eye_t[best][k];
+		w->minz = w->rel_minz;
+		w->maxz = w->rel_maxz;
+		w->new_ok = 1;
+		w->rel_space = 1;
+		if (!w->eye_told) {
+			w->eye_told = 1;
+			log_printf("natfsr3: view %d: the world is drawn camera relative; the eye (%.1f, %.1f, %.1f) comes from the world surfaces' matrices (%u of %u unrotated draws)", v, w->eye_new[0],
+					   w->eye_new[1], w->eye_new[2], w->eye_n[best], votes);
+		}
+	} else if (w->abs_ok) {
+		double pos[3], fwd[3];
+		if (camera_pose(w->m_abs, pos, fwd)) {
+			for (int r = 0; r < 4; r++) {
+				const float *c = w->m_abs + 4 * r;
+				w->m_new[4 * r + 0] = c[0];
+				w->m_new[4 * r + 1] = c[1];
+				w->m_new[4 * r + 2] = c[2];
+				w->m_new[4 * r + 3] = (float)((double)c[3] + (double)c[0] * pos[0] + (double)c[1] * pos[1] + (double)c[2] * pos[2]);
+			}
+			memcpy(w->eye_new, pos, sizeof(pos));
+			w->minz = w->abs_minz;
+			w->maxz = w->abs_maxz;
+			w->new_ok = 1;
+			w->rel_space = 0;
+		}
+	}
+	return w->new_ok;
+}
+
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ set-up
-// the root signature and the two compute passes of the refinement; the textures it needs are made with the first frame (the colour's own format is known then)
+// the root signature and the two compute passes of the refinement (its textures are each view's)
 static int build_refine(compile_t compile)
 {
 	D3D12_DESCRIPTOR_RANGE ranges[2];
@@ -690,12 +830,11 @@ static int build_refine(compile_t compile)
 	S.pso_rfa = make_compute_pso(compile, src, S.rs_rf);
 	snprintf(src, sizeof(src), "%s\n%s", rf_common, rf_b_main);
 	S.pso_rfb = make_compute_pso(compile, src, S.rs_rf);
-	S.block = make_simple((S.iw + 7) / 8, (S.ih + 7) / 8, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	S.motion2 = make_simple(S.iw, S.ih, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	log_printf("natfsr3: the motion refinement (%s) is %s", S.refine == 1 ? "strict" : "classic", S.pso_rfa && S.pso_rfb && S.block && S.motion2 ? "ready" : "FAILED");
-	return S.pso_rfa && S.pso_rfb && S.block && S.motion2;
+	log_printf("natfsr3: the motion refinement (%s) is %s", S.refine == 1 ? "strict" : "classic", S.pso_rfa && S.pso_rfb ? "ready" : "FAILED");
+	return S.pso_rfa && S.pso_rfb;
 }
 
+// what all views share: the upscaler's DLL (or NGX), the compute passes, the texture LOD bias; view 0 starts as the whole picture
 static int setup(nat_device *d, UINT iw, UINT ih, UINT w, UINT h)
 {
 	if (S.ok)
@@ -708,56 +847,34 @@ static int setup(nat_device *d, UINT iw, UINT ih, UINT w, UINT h)
 	S.ih = ih;
 	S.w = w;
 	S.h = h;
-	if (settings_dlss()) { // NVIDIA's DLSS instead of AMD's FSR 3: no AMD DLL, no FSR context; the passes are shared
+	if (settings_dlss()) { // NVIDIA's DLSS instead of AMD's FSR 3: no AMD DLL, no FSR contexts; the passes are shared
 		if (!dlss_setup())
 			return 0;
-		goto objects;
+	} else {
+		char path[MAX_PATH];
+		const char *dir = settings_fsr3_dir();
+		snprintf(path, sizeof(path), "%s\\amd_fidelityfx_loader_dx12.dll", dir);
+		SetDllDirectoryA(dir);
+		S.dll = LoadLibraryA(path);
+		SetDllDirectoryA(NULL);
+		if (!S.dll) {
+			log_printf("natfsr3: %s could not be loaded (error %lu): set [display] fsr3_dir to the folder with AMD's FidelityFX DLLs", path, GetLastError());
+			return 0;
+		}
+		S.create = (PfnFfxCreateContext)(void *)GetProcAddress(S.dll, "ffxCreateContext");
+		S.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(S.dll, "ffxDestroyContext");
+		S.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(S.dll, "ffxDispatch");
+		S.query = (PfnFfxQuery)(void *)GetProcAddress(S.dll, "ffxQuery");
+		if (!S.create || !S.destroy || !S.dispatch) {
+			log_printf("natfsr3: the loader DLL lacks the C API functions");
+			return 0;
+		}
 	}
-	char path[MAX_PATH];
-	const char *dir = settings_fsr3_dir();
-	snprintf(path, sizeof(path), "%s\\amd_fidelityfx_loader_dx12.dll", dir);
-	SetDllDirectoryA(dir);
-	S.dll = LoadLibraryA(path);
-	SetDllDirectoryA(NULL);
-	if (!S.dll) {
-		log_printf("natfsr3: %s could not be loaded (error %lu): set [display] fsr3_dir to the folder with AMD's FidelityFX DLLs", path, GetLastError());
-		return 0;
-	}
-	S.create = (PfnFfxCreateContext)(void *)GetProcAddress(S.dll, "ffxCreateContext");
-	S.destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(S.dll, "ffxDestroyContext");
-	S.dispatch = (PfnFfxDispatch)(void *)GetProcAddress(S.dll, "ffxDispatch");
-	S.query = (PfnFfxQuery)(void *)GetProcAddress(S.dll, "ffxQuery");
-	if (!S.create || !S.destroy || !S.dispatch) {
-		log_printf("natfsr3: the loader DLL lacks the C API functions");
-		return 0;
-	}
-	struct ffxCreateBackendDX12Desc backend;
-	memset(&backend, 0, sizeof(backend));
-	backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
-	backend.device = S.dev;
-	struct ffxCreateContextDescUpscale up;
-	memset(&up, 0, sizeof(up));
-	up.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
-	up.header.pNext = &backend.header;
-	up.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE; // (MW2 projects to an infinite far plane)
-	up.maxRenderSize.width = iw;
-	up.maxRenderSize.height = ih;
-	up.maxUpscaleSize.width = w;
-	up.maxUpscaleSize.height = h;
-	up.fpMessage = message;
-	const ffxReturnCode_t rc = S.create(&S.ctx, &up.header, NULL);
-	log_printf("natfsr3: ffxCreateContext (%ux%u to %ux%u) -> %u (0 = OK)", iw, ih, w, h, (unsigned)rc);
-	if (rc != FFX_API_RETURN_OK)
-		return 0;
-objects:
-	S.out = make_simple(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	S.depth = make_simple(iw, ih, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-	S.motion = make_simple(iw, ih, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
 	HMODULE comp = LoadLibraryA("d3dcompiler_47.dll");
 	compile_t compile = comp ? (compile_t)(void *)GetProcAddress(comp, "D3DCompile") : NULL;
 	S.rs = make_rs(4);
 	S.rs_mv = make_rs(24);
-	if (!S.out || !S.depth || !S.motion || !compile || !S.rs || !S.rs_mv)
+	if (!compile || !S.rs || !S.rs_mv)
 		return 0;
 	S.pso_ms = make_compute_pso(compile, depth_cs_ms, S.rs);
 	S.pso_1 = make_compute_pso(compile, depth_cs_1, S.rs);
@@ -771,30 +888,20 @@ objects:
 		S.refine = 0;
 	QueryPerformanceFrequency(&S.freq);
 	S.ok = 1;
-	if (settings_dlss()) { // DLSS asks for 8 * (output / render)^2 jitter phases (AMD's formula for FSR too)
-		const float sc = (float)w / (float)iw;
-		S.phase_count = (int)ceilf(8.0f * sc * sc);
-	} else if (S.query) {
-		int32_t count = 0;
-		struct ffxQueryDescUpscaleGetJitterPhaseCount qp;
-		memset(&qp, 0, sizeof(qp));
-		qp.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
-		qp.renderWidth = iw;
-		qp.displayWidth = w;
-		qp.pOutPhaseCount = &count;
-		if (S.query(&S.ctx, &qp.header) == FFX_API_RETURN_OK && count > 0)
-			S.phase_count = count;
-	}
 	{ // the textures of the world pass are sampled for the output size (AMD: log2(render / output) - 1; settings fsr3_lodbias overrides)
 		float set_bias = 0.0f;
 		nd_lod_bias = settings_fsr3_lodbias(&set_bias) ? set_bias : log2f((float)iw / (float)w) - 1.0f;
 		if (iw == w)
 			nd_lod_bias = 0.0f;
 	}
-	next_jitter();
+	memset(V, 0, sizeof(V));
+	V[0].rw = iw; // (the whole picture until the views say otherwise: its draws get no jitter before the view is made, the first upscale resets anyway)
+	V[0].rh = ih;
+	V[0].last_used = S.frame;
 	ng_vp_hook = vp_hook;
 	ng_draw_hook = draw_hook;
-	log_printf("natfsr3: ready: render %ux%u -> output %ux%u (the game's depth, camera motion vectors, jitter phases %d, texture LOD bias %.2f)", iw, ih, w, h, S.phase_count, nd_lod_bias);
+	log_printf("natfsr3: ready: render %ux%u -> output %ux%u (%s; the game's depth, camera motion vectors, one context and history per view, texture LOD bias %.2f)", iw, ih, w, h,
+			   settings_dlss() ? "DLSS" : "FSR 3", nd_lod_bias);
 	return 1;
 }
 
@@ -809,8 +916,138 @@ static void barrier(D3D12_RESOURCE_BARRIER *b, int *n, ID3D12Resource *r, D3D12_
 	(*n)++;
 }
 
-// the game's depth into the R32_FLOAT texture: a copy (the engine's is not readable), then a compute pass that maps it to 0..1 over the viewport's depth range
-static int depth_pass(nat_device *d, nat_image *depth_img)
+// the view's colour input into a state: its own copy (a part of the picture), or the picture itself (the whole of it)
+static void color_to(nat_device *d, view_t *w, nat_image *img, D3D12_RESOURCE_STATES st)
+{
+	if (!w->color) {
+		nat12_image_transition(d, img, st);
+		return;
+	}
+	if (w->color_state == st)
+		return;
+	D3D12_RESOURCE_BARRIER b[1];
+	int n = 0;
+	barrier(b, &n, w->color, w->color_state, st);
+	ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+	w->color_state = st;
+}
+
+// the view's textures and context are let go (the caller made sure the GPU is past them)
+static void view_release(view_t *w)
+{
+	ID3D12Resource **r[] = {&w->color, &w->out, &w->depth, &w->motion, &w->prev, &w->block, &w->motion2, &w->opaque, &w->reactive};
+	for (size_t i = 0; i < sizeof(r) / sizeof(r[0]); i++)
+		if (*r[i]) {
+			ID3D12Resource_Release(*r[i]);
+			*r[i] = NULL;
+		}
+	if (w->ctx && S.destroy && !settings_dlss())
+		S.destroy(&w->ctx, NULL);
+	w->ctx = NULL;
+	w->mv_final = NULL;
+	w->color_state = w->opaque_state = w->reactive_state = D3D12_RESOURCE_STATE_COMMON;
+	w->opaque_frame = w->mask_frame = 0;
+	w->out_state = w->depth_state = w->motion_state = w->prev_state = 0;
+	w->prev_valid = w->block_ok = w->m2_ok = 0;
+	w->made = w->dl_ok = 0;
+	w->frame = 0;
+	w->prev_ok = 0;
+	w->jx = w->jy = w->pjx = w->pjy = 0.0f; // (its draws keep matching its viewport: a view that could not be made again kept its last offset, review 2026-12-01)
+	w->jit_used = 0;
+}
+
+// the view's textures (its sizes) and its FSR 3 context; cdesc: the picture's description (the copy of a part of it has its format)
+static int view_make(int v, view_t *w, const D3D12_RESOURCE_DESC *cdesc)
+{
+	const int whole = w->rw == S.iw && w->rh == S.ih;
+	if (!whole) {
+		D3D12_RESOURCE_DESC cd = *cdesc;
+		cd.Width = w->rw;
+		cd.Height = w->rh;
+		cd.DepthOrArraySize = 1;
+		cd.MipLevels = 1;
+		cd.SampleDesc.Count = 1;
+		cd.SampleDesc.Quality = 0;
+		cd.Flags = D3D12_RESOURCE_FLAG_NONE;
+		w->color = make_texture(&cd);
+		w->color_state = D3D12_RESOURCE_STATE_COMMON;
+	}
+	w->out = make_simple(w->ow, w->oh, DXGI_FORMAT_B8G8R8A8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+	w->depth = make_simple(w->rw, w->rh, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+	w->motion = make_simple(w->rw, w->rh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+	if (S.refine) {
+		w->block = make_simple((w->rw + 7) / 8, (w->rh + 7) / 8, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		w->motion2 = make_simple(w->rw, w->rh, DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+	}
+	if (!w->out || !w->depth || !w->motion || (!whole && !w->color) || (S.refine && (!w->block || !w->motion2)))
+		return 0;
+	if (!settings_dlss() && settings_fsr3_reactive()) { // (the reactive mask: without its textures the view is upscaled without one)
+		D3D12_RESOURCE_DESC od = *cdesc;
+		od.Width = w->rw;
+		od.Height = w->rh;
+		od.DepthOrArraySize = 1;
+		od.MipLevels = 1;
+		od.SampleDesc.Count = 1;
+		od.SampleDesc.Quality = 0;
+		od.Flags = D3D12_RESOURCE_FLAG_NONE;
+		w->opaque = make_texture(&od);
+		w->reactive = make_simple(w->rw, w->rh, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+		if (!w->opaque || !w->reactive) {
+			if (w->opaque)
+				ID3D12Resource_Release(w->opaque);
+			if (w->reactive)
+				ID3D12Resource_Release(w->reactive);
+			w->opaque = w->reactive = NULL;
+			log_printf("natfsr3: view %d: no reactive mask (its textures could not be made)", v);
+		}
+		w->opaque_state = w->reactive_state = D3D12_RESOURCE_STATE_COMMON;
+	}
+	if (!settings_dlss()) {
+		struct ffxCreateBackendDX12Desc backend;
+		memset(&backend, 0, sizeof(backend));
+		backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+		backend.device = S.dev;
+		struct ffxCreateContextDescUpscale up;
+		memset(&up, 0, sizeof(up));
+		up.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+		up.header.pNext = &backend.header;
+		up.flags = FFX_UPSCALE_ENABLE_AUTO_EXPOSURE | FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE | FFX_UPSCALE_ENABLE_DEPTH_INFINITE; // (MW2 projects to an infinite far plane)
+		up.maxRenderSize.width = w->rw;
+		up.maxRenderSize.height = w->rh;
+		up.maxUpscaleSize.width = w->ow;
+		up.maxUpscaleSize.height = w->oh;
+		up.fpMessage = message;
+		const ffxReturnCode_t rc = S.create(&w->ctx, &up.header, NULL);
+		if (rc != FFX_API_RETURN_OK) {
+			log_printf("natfsr3: view %d: ffxCreateContext (%ux%u to %ux%u) -> %u", v, w->rw, w->rh, w->ow, w->oh, (unsigned)rc);
+			w->ctx = NULL;
+			return 0;
+		}
+	}
+	w->phase_count = 0;
+	if (settings_dlss()) { // DLSS asks for 8 * (output / render)^2 jitter phases (AMD's formula for FSR too)
+		const float sc = (float)w->ow / (float)w->rw;
+		w->phase_count = (int)ceilf(8.0f * sc * sc);
+	} else if (S.query) {
+		int32_t count = 0;
+		struct ffxQueryDescUpscaleGetJitterPhaseCount qp;
+		memset(&qp, 0, sizeof(qp));
+		qp.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
+		qp.renderWidth = w->rw;
+		qp.displayWidth = w->ow;
+		qp.pOutPhaseCount = &count;
+		if (S.query(&w->ctx, &qp.header) == FFX_API_RETURN_OK && count > 0)
+			w->phase_count = count;
+	}
+	w->made = 1;
+	w->frame = 0;
+	w->prev_ok = 0;
+	log_printf("natfsr3: view %d made: render %ux%u at %u,%u -> output %ux%u at %u,%u, jitter phases %d", v, w->rw, w->rh, w->rx, w->ry, w->ow, w->oh, w->ox, w->oy, w->phase_count);
+	return 1;
+}
+
+// the game's depth of the view's rectangle into its R32_FLOAT texture: a copy (the engine's is not readable), then a compute pass that maps it to 0..1 over the viewport's depth range
+static int depth_pass(nat_device *d, view_t *w, nat_image *depth_img)
 {
 	ID3D12GraphicsCommandList *l = nat12_list(d);
 	ID3D12Resource *dsrc = nat12_image_res(depth_img);
@@ -830,7 +1067,7 @@ static int depth_pass(nat_device *d, nat_image *depth_img)
 		S.dcopy_state = 0;
 		log_printf("natfsr3: the game's depth: %llux%u, %u samples: a readable copy %s", (unsigned long long)drd.Width, drd.Height, drd.SampleDesc.Count, S.dcopy ? "made" : "FAILED");
 	}
-	if (!S.dcopy)
+	if (!S.dcopy || w->rx + w->rw > S.dcopy_w || w->ry + w->rh > S.dcopy_h)
 		return 0;
 	// the descriptors first: a full ring returned after the barriers below and left the images in states the next frame did not expect (audit 2026-11-18, upscalers F7)
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu;
@@ -841,7 +1078,7 @@ static int depth_pass(nat_device *d, nat_image *depth_img)
 	int n = 0;
 	nat12_image_transition(d, depth_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
 	barrier(b, &n, S.dcopy, S.dcopy_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
-	barrier(b, &n, S.depth, S.depth_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	barrier(b, &n, w->depth, w->depth_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	ID3D12GraphicsCommandList_CopyResource(l, S.dcopy, dsrc);
 	n = 0;
@@ -866,48 +1103,56 @@ static int depth_pass(nat_device *d, nat_image *depth_img)
 	uav.Format = DXGI_FORMAT_R32_FLOAT;
 	uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	D3D12_CPU_DESCRIPTOR_HANDLE c1 = {cpu.ptr + inc};
-	ID3D12Device_CreateUnorderedAccessView(S.dev, S.depth, NULL, &uav, c1);
+	ID3D12Device_CreateUnorderedAccessView(S.dev, w->depth, NULL, &uav, c1);
 	ID3D12GraphicsCommandList_SetComputeRootSignature(l, S.rs);
 	ID3D12GraphicsCommandList_SetPipelineState(l, drd.SampleDesc.Count > 1 ? S.pso_ms : S.pso_1);
-	float dvals[4] = {0.0f, 1.0f, 0.0f, 0.0f};
-	if (g_maxz > g_minz) {
-		dvals[0] = g_minz;
-		dvals[1] = 1.0f / (g_maxz - g_minz);
+	float dvals[4] = {0.0f, 1.0f, (float)w->rx, (float)w->ry};
+	if (w->new_ok && w->maxz > w->minz) {
+		dvals[0] = w->minz;
+		dvals[1] = 1.0f / (w->maxz - w->minz);
 	}
 	ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l, 0, 4, dvals, 0);
 	ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(l, 1, gpu);
-	ID3D12GraphicsCommandList_Dispatch(l, (S.iw + 7) / 8, (S.ih + 7) / 8, 1);
+	ID3D12GraphicsCommandList_Dispatch(l, (w->rw + 7) / 8, (w->rh + 7) / 8, 1);
 	n = 0;
-	barrier(b, &n, S.depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	barrier(b, &n, w->depth, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
-	S.depth_state = 1;
+	w->depth_state = 1;
 	return 1;
 }
 
-// the camera's motion vectors: from the depth and the matrix that takes this frame's clip space to the previous frame's (row-vector convention)
-static int motion_pass(nat_device *d)
+// the camera's motion vectors of the view: from its depth and the matrix that takes this frame's clip space to the previous frame's, both camera relative with the eye's movement in between
+// (clip_prev = M_prev . T(eye - eye_prev) . M^-1 . clip, in doubles: the eye is tens of thousands of units from the origin)
+static int motion_pass(nat_device *d, view_t *w)
 {
-	if (!g_new_ok || !g_prev_ok || !(g_maxz > g_minz))
+	if (!w->new_ok || !w->prev_ok || !(w->maxz > w->minz))
 		return 0;
-	double mc[16], mp[16], ic[16], t[16];
-	vp_to_matrix(g_new, mc);
-	vp_to_matrix(g_prev, mp);
+	double mc[16], mp[16], ic[16], bm[16], a[16];
+	for (int i = 0; i < 16; i++) {
+		mc[i] = w->m_new[i];
+		mp[i] = w->m_prev[i];
+	}
 	if (!invert4(mc, ic))
 		return 0;
-	for (int r = 0; r < 4; r++)
+	const double dl[3] = {w->eye_new[0] - w->eye_prev[0], w->eye_new[1] - w->eye_prev[1], w->eye_new[2] - w->eye_prev[2]};
+	for (int r = 0; r < 4; r++) // bm = T(dl) . ic
+		for (int c = 0; c < 4; c++)
+			bm[r * 4 + c] = ic[r * 4 + c] + (r < 3 ? dl[r] * ic[12 + c] : 0.0);
+	for (int r = 0; r < 4; r++) // a = mp . bm
 		for (int c = 0; c < 4; c++) {
 			double s = 0.0;
 			for (int k = 0; k < 4; k++)
-				s += ic[r * 4 + k] * mp[k * 4 + c];
-			t[r * 4 + c] = s;
+				s += mp[r * 4 + k] * bm[k * 4 + c];
+			a[r * 4 + c] = s;
 		}
 	float vals[24] = {0};
-	for (int i = 0; i < 16; i++)
-		vals[i] = (float)t[i];
+	for (int k = 0; k < 4; k++) // (the shader sums v.k * T_k: T_k is column k of a)
+		for (int j = 0; j < 4; j++)
+			vals[k * 4 + j] = (float)a[j * 4 + k];
 	vals[16] = 0.0f; // the depth texture is already mapped to 0..1
 	vals[17] = 1.0f;
-	vals[18] = g_jit_x;
-	vals[19] = g_jit_y;
+	vals[18] = w->jit_used ? w->jx : 0.0f;
+	vals[19] = w->jit_used ? w->jy : 0.0f;
 	vals[20] = 1.0f;
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu;
 	D3D12_GPU_DESCRIPTOR_HANDLE gpu;
@@ -916,7 +1161,7 @@ static int motion_pass(nat_device *d)
 	ID3D12GraphicsCommandList *l = nat12_list(d);
 	D3D12_RESOURCE_BARRIER b[2];
 	int n = 0;
-	barrier(b, &n, S.motion, S.motion_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	barrier(b, &n, w->motion, w->motion_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	const UINT inc = ID3D12Device_GetDescriptorHandleIncrementSize(S.dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	D3D12_SHADER_RESOURCE_VIEW_DESC srv;
@@ -925,61 +1170,58 @@ static int motion_pass(nat_device *d)
 	srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 	srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 	srv.Texture2D.MipLevels = 1;
-	ID3D12Device_CreateShaderResourceView(S.dev, S.depth, &srv, cpu);
+	ID3D12Device_CreateShaderResourceView(S.dev, w->depth, &srv, cpu);
 	D3D12_UNORDERED_ACCESS_VIEW_DESC uav;
 	memset(&uav, 0, sizeof(uav));
 	uav.Format = DXGI_FORMAT_R16G16_FLOAT;
 	uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	D3D12_CPU_DESCRIPTOR_HANDLE c1 = {cpu.ptr + inc};
-	ID3D12Device_CreateUnorderedAccessView(S.dev, S.motion, NULL, &uav, c1);
+	ID3D12Device_CreateUnorderedAccessView(S.dev, w->motion, NULL, &uav, c1);
 	ID3D12GraphicsCommandList_SetComputeRootSignature(l, S.rs_mv);
 	ID3D12GraphicsCommandList_SetPipelineState(l, S.pso_mv);
 	ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l, 0, 24, vals, 0);
 	ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(l, 1, gpu);
-	ID3D12GraphicsCommandList_Dispatch(l, (S.iw + 7) / 8, (S.ih + 7) / 8, 1);
+	ID3D12GraphicsCommandList_Dispatch(l, (w->rw + 7) / 8, (w->rh + 7) / 8, 1);
 	n = 0;
-	barrier(b, &n, S.motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	barrier(b, &n, w->motion, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
-	S.motion_state = 1;
+	w->motion_state = 1;
 	return 1;
 }
 
-// the refinement of the frame (see the comment above the shaders): the camera's vectors corrected where the previous picture does not match; S.mv_final is what the upscaler reads. The colour must
-// be readable (NON_PIXEL_SHADER_RESOURCE). Afterwards this frame's picture is copied to S.prev for the next frame. Returns 1 when S.motion2 holds the vectors.
-static int refine_pass(nat_device *d, nat_image *color_img, int mv_done)
+// the refinement of the view's frame (see the comment above the shaders): the camera's vectors corrected where the previous picture does not match; w->mv_final is what the upscaler
+// reads. The colour must be readable (NON_PIXEL_SHADER_RESOURCE). Afterwards this frame's picture is copied to w->prev for the next frame. Returns 1 when w->motion2 holds the vectors.
+static int refine_pass(nat_device *d, view_t *w, nat_image *color_img, ID3D12Resource *cres, int mv_done)
 {
 	ID3D12GraphicsCommandList *l = nat12_list(d);
-	ID3D12Resource *cres = nat12_image_res(color_img);
 	int done = 0;
 	D3D12_RESOURCE_BARRIER b[4];
 	int n = 0;
-	if (!S.prev) { // the picture of the frame before, in the colour's own format
+	if (!w->prev) { // the picture of the frame before, in the colour's own format
 		D3D12_RESOURCE_DESC cd = ID3D12Resource_GetDesc(cres);
 		cd.Flags = D3D12_RESOURCE_FLAG_NONE;
-		S.prev = make_texture(&cd);
-		S.prev_state = 0;
-		S.prev_valid = 0;
-		if (!S.prev) {
-			S.refine = 0;
+		w->prev = make_texture(&cd);
+		w->prev_state = 0;
+		w->prev_valid = 0;
+		if (!w->prev)
 			return 0;
-		}
 	}
-	static int rf_switch = -1; // QA: FSR3_RFSWITCH=<frame>: no refinement before that upscaled frame (one run shows both)
+	static int rf_switch = -1; // QA: FSR3_RFSWITCH=<frame>: no refinement before that frame (one run shows both)
 	if (rf_switch < 0)
 		rf_switch = getenv("FSR3_RFSWITCH") ? atoi(getenv("FSR3_RFSWITCH")) : 0;
-	if (mv_done && S.prev_valid && (unsigned)rf_switch <= S.frame) {
+	if (mv_done && w->prev_valid && (unsigned)rf_switch <= S.frame) {
 		D3D12_CPU_DESCRIPTOR_HANDLE cpu;
 		D3D12_GPU_DESCRIPTOR_HANDLE gpu;
 		const int got = nat12_srv_alloc(d, 6, &cpu, &gpu);
 		{ static int nfail; if (!got && nfail++ < 5) log_printf("natfsr3: refine: no descriptors left in the frame's ring"); }
 		if (got) {
-			const UINT bw = (S.iw + 7) / 8, bh = (S.ih + 7) / 8;
-			barrier(b, &n, S.motion2, S.m2_ok ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-			if (!S.block_ok)
-				barrier(b, &n, S.block, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			const UINT bw = (w->rw + 7) / 8, bh = (w->rh + 7) / 8;
+			barrier(b, &n, w->motion2, w->m2_ok ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+			if (!w->block_ok)
+				barrier(b, &n, w->block, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 			ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 			n = 0;
-			S.block_ok = 1;
+			w->block_ok = 1;
 			nat12_set_heaps(d);
 			const UINT inc = ID3D12Device_GetDescriptorHandleIncrementSize(S.dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 			D3D12_SHADER_RESOURCE_VIEW_DESC srv;
@@ -990,22 +1232,22 @@ static int refine_pass(nat_device *d, nat_image *color_img, int mv_done)
 			srv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
 			ID3D12Device_CreateShaderResourceView(S.dev, cres, &srv, cpu);
 			cpu.ptr += inc;
-			ID3D12Device_CreateShaderResourceView(S.dev, S.prev, &srv, cpu);
+			ID3D12Device_CreateShaderResourceView(S.dev, w->prev, &srv, cpu);
 			cpu.ptr += inc;
 			srv.Format = DXGI_FORMAT_R16G16_FLOAT;
-			ID3D12Device_CreateShaderResourceView(S.dev, S.motion, &srv, cpu);
+			ID3D12Device_CreateShaderResourceView(S.dev, w->motion, &srv, cpu);
 			cpu.ptr += inc;
 			srv.Format = DXGI_FORMAT_R32_FLOAT;
-			ID3D12Device_CreateShaderResourceView(S.dev, S.depth, &srv, cpu);
+			ID3D12Device_CreateShaderResourceView(S.dev, w->depth, &srv, cpu);
 			D3D12_UNORDERED_ACCESS_VIEW_DESC uav;
 			memset(&uav, 0, sizeof(uav));
 			uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 			uav.Format = DXGI_FORMAT_R32_UINT;
 			cpu.ptr += inc;
-			ID3D12Device_CreateUnorderedAccessView(S.dev, S.block, NULL, &uav, cpu);
+			ID3D12Device_CreateUnorderedAccessView(S.dev, w->block, NULL, &uav, cpu);
 			uav.Format = DXGI_FORMAT_R16G16_FLOAT;
 			cpu.ptr += inc;
-			ID3D12Device_CreateUnorderedAccessView(S.dev, S.motion2, NULL, &uav, cpu);
+			ID3D12Device_CreateUnorderedAccessView(S.dev, w->motion2, NULL, &uav, cpu);
 			// mode 2 (classic): every block may take a vector; mode 1 (strict): near, clearly better, good in itself, at least minmag pixels off the camera's (see rf_common)
 			float dgate = 2.0f, ratio = 0.6f, absmax = 1e9f, minmag = 0.0f;
 			if (S.refine == 1) {
@@ -1013,14 +1255,14 @@ static int refine_pass(nat_device *d, nat_image *color_img, int mv_done)
 				absmax = 0.045f;
 				minmag = 1.5f;
 				float vf, zn, zf;
-				if (g_new_ok && g_maxz > g_minz && camera_from_matrix(g_new, &vf, &zn, &zf))
-					dgate = (g_cam_a + g_cam_bw / 3000.0f - g_minz) / (g_maxz - g_minz); // 3000 game units (inches), ~75 m: the same mapping as the depth pass
+				if (w->new_ok && w->maxz > w->minz && camera_from_matrix(w->m_new, &vf, &zn, &zf))
+					dgate = (g_cam_a + g_cam_bw / 3000.0f - w->minz) / (w->maxz - w->minz); // 3000 game units (inches), ~75 m: the same mapping as the depth pass
 			}
-			const float cvals[12] = {0, 0, g_jit_x, g_jit_y, g_pjit_x, g_pjit_y, 0.03f, S.refine == 2 ? 1.0f : 0.0f, dgate, ratio, absmax, minmag};
+			const float cvals[12] = {0, 0, w->jx, w->jy, w->pjx, w->pjy, 0.03f, S.refine == 2 ? 1.0f : 0.0f, dgate, ratio, absmax, minmag};
 			unsigned ci[12];
 			memcpy(ci, cvals, sizeof(ci));
-			ci[0] = S.iw;
-			ci[1] = S.ih;
+			ci[0] = w->rw;
+			ci[1] = w->rh;
 			ID3D12GraphicsCommandList_SetComputeRootSignature(l, S.rs_rf);
 			ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l, 0, 12, ci, 0);
 			ID3D12GraphicsCommandList_SetComputeRootDescriptorTable(l, 1, gpu);
@@ -1029,31 +1271,31 @@ static int refine_pass(nat_device *d, nat_image *color_img, int mv_done)
 			D3D12_RESOURCE_BARRIER ub;
 			memset(&ub, 0, sizeof(ub));
 			ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-			ub.UAV.pResource = S.block;
+			ub.UAV.pResource = w->block;
 			ID3D12GraphicsCommandList_ResourceBarrier(l, 1, &ub);
 			ID3D12GraphicsCommandList_SetPipelineState(l, S.pso_rfb);
-			ID3D12GraphicsCommandList_Dispatch(l, (S.iw + 7) / 8, (S.ih + 7) / 8, 1);
-			barrier(b, &n, S.motion2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+			ID3D12GraphicsCommandList_Dispatch(l, (w->rw + 7) / 8, (w->rh + 7) / 8, 1);
+			barrier(b, &n, w->motion2, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 			n = 0;
-			S.m2_ok = 1;
+			w->m2_ok = 1;
 			done = 1;
 			static int told;
 			if (!told++)
-				log_printf("natfsr3: motion refinement on, %s (blocks %ux%u, jitter now %.3f,%.3f previous %.3f,%.3f, distance gate depth %.5f, ratio %.2f, absolute limit %.3f, minimum %.1f px)", S.refine == 1 ? "strict" : "classic", bw, bh, g_jit_x, g_jit_y, g_pjit_x, g_pjit_y, dgate, ratio, absmax, minmag);
+				log_printf("natfsr3: motion refinement on, %s (blocks %ux%u, jitter now %.3f,%.3f previous %.3f,%.3f, distance gate depth %.5f, ratio %.2f, absolute limit %.3f, minimum %.1f px)", S.refine == 1 ? "strict" : "classic", bw, bh, w->jx, w->jy, w->pjx, w->pjy, dgate, ratio, absmax, minmag);
 		}
 	}
 	// this frame's picture for the next frame
-	nat12_image_transition(d, color_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
-	barrier(b, &n, S.prev, S.prev_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
+	color_to(d, w, color_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	barrier(b, &n, w->prev, w->prev_state ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	n = 0;
-	ID3D12GraphicsCommandList_CopyResource(l, S.prev, cres);
-	barrier(b, &n, S.prev, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	ID3D12GraphicsCommandList_CopyResource(l, w->prev, cres);
+	barrier(b, &n, w->prev, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
-	S.prev_state = 1;
-	S.prev_valid = 1;
-	nat12_image_transition(d, color_img, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	w->prev_state = 1;
+	w->prev_valid = 1;
+	color_to(d, w, color_img, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 	return done;
 }
 
@@ -1080,23 +1322,20 @@ float natfsr3_dlss_sharpness(void)
 	return con;
 }
 
-// the upscale of the frame into `out_img` (the image of the output size the 2D passes draw into); 1 when it holds the upscaled picture
 // The upscaler is made for one device and one pair of sizes. A resolution change in the menu (vid_restart) left FSR 3 / DLSS off for the rest of the
 // session (each frame stretched instead), and a later change back to the first sizes would have used images of a device that is gone (audit
-// 2026-11-18, U1). On the same device the old context and images are released once the GPU is past them; on a new device they are left as they are
+// 2026-11-18, U1). On the same device the old contexts and images are released once the GPU is past them; on a new device they are left as they are
 // (the old device is not destroyed either) and only forgotten. Then setup() makes everything again for the new sizes.
 static void forget_upscaler(nat_device *d, int same_device)
 {
-	ID3D12Resource **imgs[] = {&S.out, &S.depth, &S.motion, &S.dcopy, &S.prev, &S.block, &S.motion2};
 	ID3D12PipelineState **psos[] = {&S.pso_ms, &S.pso_1, &S.pso_mv, &S.pso_rfa, &S.pso_rfb};
 	ID3D12RootSignature **rss[] = {&S.rs, &S.rs_mv, &S.rs_rf};
 	if (same_device) {
 		nat12_flush(d); // (it waits for the GPU)
-		if (S.ctx && S.destroy && !settings_dlss())
-			S.destroy(&S.ctx, NULL);
-		for (size_t i = 0; i < sizeof(imgs) / sizeof(imgs[0]); i++)
-			if (*imgs[i])
-				ID3D12Resource_Release(*imgs[i]);
+		for (int v = 0; v < NV; v++)
+			view_release(&V[v]);
+		if (S.dcopy)
+			ID3D12Resource_Release(S.dcopy);
 		for (size_t i = 0; i < sizeof(psos) / sizeof(psos[0]); i++)
 			if (*psos[i])
 				ID3D12PipelineState_Release(*psos[i]);
@@ -1104,159 +1343,448 @@ static void forget_upscaler(nat_device *d, int same_device)
 			if (*rss[i])
 				ID3D12RootSignature_Release(*rss[i]);
 	}
-	for (size_t i = 0; i < sizeof(imgs) / sizeof(imgs[0]); i++)
-		*imgs[i] = NULL;
+	memset(V, 0, sizeof(V));
+	S.dcopy = NULL;
 	for (size_t i = 0; i < sizeof(psos) / sizeof(psos[0]); i++)
 		*psos[i] = NULL;
 	for (size_t i = 0; i < sizeof(rss) / sizeof(rss[0]); i++)
 		*rss[i] = NULL;
-	S.mv_final = NULL;
-	S.ctx = NULL;
-	S.out_state = S.depth_state = S.motion_state = S.dcopy_state = S.prev_state = 0;
-	S.prev_valid = S.block_ok = S.m2_ok = 0;
+	S.dcopy_state = 0;
 	S.dcopy_w = S.dcopy_h = S.dcopy_samples = 0;
 	S.frame = 0;
 	S.ok = S.tried = 0;
-	DL.feature = 0; // (dlss_bridge_create makes the feature again for the new sizes)
 	nd_lod_bias = 0.0f;
 }
 
-int natfsr3_upscale(nat_device *d, nat_image *color_img, nat_image *depth_img, nat_image *out_img)
+// the upscale of one view: `rect` is its rectangle of the game's picture (render pixels: left, top, right, bottom), `orect` of the output image `out_img`, which the 2D passes then draw
+// into; 1 when the view's rectangle of `out_img` holds its upscaled picture
+int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orect[4], nat_image *color_img, nat_image *depth_img, nat_image *out_img)
 {
 	unsigned iw, ih, s, ow, oh;
 	nat_image_size(color_img, &iw, &ih, &s);
 	nat_image_size(out_img, &ow, &oh, &s);
 	if (S.ok && (S.dev != nat12_device(d) || iw != S.iw || ih != S.ih || ow != S.w || oh != S.h)) {
 		log_printf("natfsr3: the sizes or the device changed (%ux%u -> %ux%u, was %ux%u -> %ux%u%s): the upscaler is made again", iw, ih, ow, oh, S.iw, S.ih,
-			   S.w, S.h, S.dev != nat12_device(d) ? ", a new device" : "");
+				   S.w, S.h, S.dev != nat12_device(d) ? ", a new device" : "");
 		forget_upscaler(d, S.dev == nat12_device(d));
 	}
 	if (!setup(d, iw, ih, ow, oh) || iw != S.iw || ih != S.ih || ow != S.w || oh != S.h)
 		return 0;
-	if (!depth_img || !depth_pass(d, depth_img))
+	if (view < 0 || view >= NV || !depth_img || rect[0] < 0 || rect[1] < 0 || rect[2] > (long)iw || rect[3] > (long)ih || rect[2] <= rect[0] || rect[3] <= rect[1] ||
+		orect[0] < 0 || orect[1] < 0 || orect[2] > (long)ow || orect[3] > (long)oh || orect[2] <= orect[0] || orect[3] <= orect[1])
 		return 0;
-	const int mv_done = motion_pass(d);
+	if (view != 0 && settings_dlss() && !DL.create_view) // (an older bridge has one DLSS feature: the second view is stretched, unjittered, with none of the passes; review 2026-12-01)
+		return 0;
+	view_t *w = &V[view];
+	const UINT rx = (UINT)rect[0], ry = (UINT)rect[1], rw = (UINT)(rect[2] - rect[0]), rh = (UINT)(rect[3] - rect[1]);
+	const UINT ox = (UINT)orect[0], oy = (UINT)orect[1], vow = (UINT)(orect[2] - orect[0]), voh = (UINT)(orect[3] - orect[1]);
+	if (w->rw != rw || w->rh != rh || w->ow != vow || w->oh != voh) { // new sizes (the split screen started or ended): the view's history starts again
+		if (w->made) {
+			nat12_flush(d);
+			view_release(w);
+		}
+		w->fails = 0;
+	}
+	w->rx = rx;
+	w->ry = ry;
+	w->rw = rw;
+	w->rh = rh;
+	w->ox = ox;
+	w->oy = oy;
+	w->ow = vow;
+	w->oh = voh;
+	w->last_used = S.frame;
+	if (!w->made) {
+		if (w->fails >= 3)
+			return 0;
+		const D3D12_RESOURCE_DESC cd = ID3D12Resource_GetDesc(nat12_image_res(color_img));
+		if (!view_make(view, w, &cd)) {
+			nat12_flush(d);
+			view_release(w);
+			if (++w->fails >= 3)
+				log_printf("natfsr3: view %d could not be made for %ux%u -> %ux%u three times: it is stretched instead", view, rw, rh, vow, voh);
+			return 0;
+		}
+	}
 	ID3D12GraphicsCommandList *l = nat12_list(d);
 	D3D12_RESOURCE_BARRIER b[4];
 	int n = 0;
-	const int first = S.frame == 0;
-	if (!mv_done && !S.motion_state) { // no vectors yet: the texture of zeros is read as it is
-		barrier(b, &n, S.motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-		S.motion_state = 1;
+	ID3D12Resource *cres = w->color ? w->color : nat12_image_res(color_img);
+	if (w->color) { // the view's rectangle of the picture to (0, 0) of its own texture: the upscalers read their inputs from the corner
+		color_to(d, w, color_img, D3D12_RESOURCE_STATE_COPY_DEST);
+		nat12_image_transition(d, color_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		D3D12_TEXTURE_COPY_LOCATION dst, src;
+		memset(&dst, 0, sizeof(dst));
+		memset(&src, 0, sizeof(src));
+		dst.pResource = w->color;
+		dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		src.pResource = nat12_image_res(color_img);
+		src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		const D3D12_BOX box = {rx, ry, 0, rx + rw, ry + rh, 1};
+		ID3D12GraphicsCommandList_CopyTextureRegion(l, &dst, 0, 0, 0, &src, &box);
 	}
-	if (!S.out_state) {
-		barrier(b, &n, S.out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-		S.out_state = 1;
+	view_camera(view, w);
+	if (!depth_pass(d, w, depth_img))
+		return 0;
+	const int mv_done = motion_pass(d, w);
+	l = nat12_list(d);
+	if (!mv_done && !w->motion_state) { // no vectors yet: the texture of zeros is read as it is
+		barrier(b, &n, w->motion, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		w->motion_state = 1;
+	}
+	if (!w->out_state) {
+		barrier(b, &n, w->out, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		w->out_state = 1;
 	}
 	if (n)
 		ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	n = 0;
-	nat12_image_transition(d, color_img, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-	S.mv_final = S.motion;
-	if (S.refine && refine_pass(d, color_img, mv_done))
-		S.mv_final = S.motion2;
+	color_to(d, w, color_img, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	w->mv_final = w->motion;
+	if (S.refine && refine_pass(d, w, color_img, cres, mv_done))
+		w->mv_final = w->motion2;
 	LARGE_INTEGER now;
 	QueryPerformanceCounter(&now);
-	const float dt_ms = S.last_tick.QuadPart ? (float)((now.QuadPart - S.last_tick.QuadPart) * 1000.0 / (double)S.freq.QuadPart) : 16.6f;
-	S.last_tick = now;
-	struct ffxDispatchDescUpscale dd;
-	memset(&dd, 0, sizeof(dd));
-	dd.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
-	dd.commandList = l;
-	dd.color = ffx_res(nat12_image_res(color_img), S.iw, S.ih, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	dd.depth = ffx_res(S.depth, S.iw, S.ih, FFX_API_SURFACE_FORMAT_R32_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	dd.motionVectors = ffx_res(S.mv_final, S.iw, S.ih, FFX_API_SURFACE_FORMAT_R16G16_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-	dd.output = ffx_res(S.out, S.w, S.h, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
-	dd.jitterOffset.x = g_jit_x;
-	dd.jitterOffset.y = g_jit_y;
-	dd.motionVectorScale.x = 1.0f;
-	dd.motionVectorScale.y = 1.0f;
-	dd.renderSize.width = S.iw;
-	dd.renderSize.height = S.ih;
-	dd.upscaleSize.width = S.w;
-	dd.upscaleSize.height = S.h;
+	const float dt_ms = w->last_tick.QuadPart ? (float)((now.QuadPart - w->last_tick.QuadPart) * 1000.0 / (double)S.freq.QuadPart) : 16.6f;
+	w->last_tick = now;
+	const float jx = w->jit_used ? w->jx : 0.0f, jy = w->jit_used ? w->jy : 0.0f; // (what the view's draws got)
+	int reset = 0;
 	{
+		char why[160] = "the view's first frame";
+		static int force = -1; // QA (FSR3_FORCERESET=1): a history reset in every frame, as camera-relative frames had until 2026-12-01 (an A/B in one build)
+		if (force < 0)
+			force = getenv("FSR3_FORCERESET") != NULL;
+		if (w->frame == 0)
+			reset = 1;
+		else if (force) {
+			reset = 1;
+			snprintf(why, sizeof(why), "FSR3_FORCERESET");
+		}
+		else if (!w->prev_ok) {
+			reset = 1;
+			snprintf(why, sizeof(why), "no 3D view of this player in the frame before (menu, loading screen, film)");
+		} else if (!w->new_ok || !mv_done) {
+			reset = 1;
+			snprintf(why, sizeof(why), "no camera in this frame%s", w->rel_ok && !w->abs_ok ? " (a camera-relative matrix without the world surfaces' eye)" : "");
+		} else if (!w->jit_used) {
+			reset = 1;
+			snprintf(why, sizeof(why), "the view's draws were not jittered");
+		} else if (camera_cut(w, why, sizeof(why)))
+			reset = 1;
+		static unsigned resets;
+		if (reset && w->frame && (++resets <= 20 || resets % 100 == 0))
+			log_printf("natfsr3: view %d: history reset %u at its frame %u: %s", view, resets, w->frame, why);
+	}
+	float vfov = 1.0f, zn = 4.0f, zf = 40000.0f;
+	if (w->new_ok) {
+		float a, b2, c;
+		if (camera_from_matrix(w->m_new, &a, &b2, &c)) {
+			vfov = a;
+			zn = b2;
+			zf = c;
+		}
+	}
+	ffxReturnCode_t rc;
+	if (settings_dlss())
+		rc = dlss_dispatch(l, view, w, cres, jx, jy, reset, dt_ms) ? FFX_API_RETURN_OK : FFX_API_RETURN_ERROR;
+	else {
+		struct ffxDispatchDescUpscale dd;
+		memset(&dd, 0, sizeof(dd));
+		dd.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+		dd.commandList = l;
+		dd.color = ffx_res(cres, w->rw, w->rh, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dd.depth = ffx_res(w->depth, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R32_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		if (w->reactive && w->mask_frame == S.frame + 1) { // (this frame's: natfsr3_fx made it around the late 3D effects)
+			dd.reactive = ffx_res(w->reactive, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+			w->n_mask++;
+		}
+		dd.motionVectors = ffx_res(w->mv_final, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R16G16_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		dd.output = ffx_res(w->out, w->ow, w->oh, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+		dd.jitterOffset.x = jx;
+		dd.jitterOffset.y = jy;
+		dd.motionVectorScale.x = 1.0f;
+		dd.motionVectorScale.y = 1.0f;
+		dd.renderSize.width = w->rw;
+		dd.renderSize.height = w->rh;
+		dd.upscaleSize.width = w->ow;
+		dd.upscaleSize.height = w->oh;
 		const int sh = settings_fsr3_sharpness();
 		dd.enableSharpening = sh > 0;
 		dd.sharpness = (float)sh / 100.0f;
-	}
-	dd.frameTimeDelta = dt_ms;
-	dd.preExposure = 1.0f;
-	{
-		char why[160] = "first frame";
-		int reset = first;
-		if (!first) {
-			if (!g_prev_ok) {
-				reset = 1;
-				snprintf(why, sizeof(why), "no 3D view in the frame before (menu, loading screen, film)");
-			} else if (g_new_ok && camera_cut(g_prev, g_new, why, sizeof(why))) {
-				reset = 1;
-			}
-		}
+		dd.frameTimeDelta = dt_ms;
+		dd.preExposure = 1.0f;
 		dd.reset = reset;
-		static unsigned resets;
-		if (reset && !first && (++resets <= 20 || resets % 100 == 0))
-			log_printf("natfsr3: history reset %u at frame %u: %s", resets, S.frame, why);
+		dd.cameraNear = zn;
+		dd.cameraFar = zf;
+		dd.cameraFovAngleVertical = vfov;
+		dd.viewSpaceToMetersFactor = 0.0254f; // the game's units are inches
+		dd.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
+		rc = S.dispatch(&w->ctx, &dd.header);
 	}
-	dd.cameraNear = 4.0f;
-	dd.cameraFar = 40000.0f;
-	dd.cameraFovAngleVertical = 1.0f;
-	{
-		float vfov = 0, zn = 0, zf = 0;
-		if (g_new_ok && camera_from_matrix(g_new, &vfov, &zn, &zf)) {
-			dd.cameraNear = zn;
-			dd.cameraFar = zf;
-			dd.cameraFovAngleVertical = vfov;
-		}
-	}
-	dd.viewSpaceToMetersFactor = 0.0254f; // the game's units are inches
-	dd.flags = FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB;
-	ffxReturnCode_t rc;
-	if (settings_dlss())
-		rc = dlss_dispatch(l, nat12_image_res(color_img), g_jit_x, g_jit_y, dd.reset ? 1 : 0, dt_ms) ? FFX_API_RETURN_OK : FFX_API_RETURN_ERROR;
-	else
-		rc = S.dispatch(&S.ctx, &dd.header);
 	static int dlog, dfail;
 	// (a failure that lasts was written every frame, a synchronous write on the render thread: the first 20, then one in 600, audit 2026-11-18, upscalers F3)
 	if (dlog++ < 3 || (rc != FFX_API_RETURN_OK && (dfail++ < 20 || dfail % 600 == 0)))
-		log_printf("natfsr3: %s -> %u (0 = OK), frame time %.1f ms, vectors %d, jitter %.3f,%.3f", settings_dlss() ? "DLSS evaluate" : "ffxDispatch", (unsigned)rc, dt_ms, mv_done, g_jit_x, g_jit_y);
-	{ // a status line now and then: how many frames had vectors, resets
-		static unsigned n_frames, n_mv, n_reset;
-		n_frames++;
-		n_mv += mv_done;
-		n_reset += dd.reset;
-		if (n_frames % 600 == 0)
-			log_printf("natfsr3: %u upscaled frames, %u with camera vectors, %u history resets; jitter %.3f,%.3f", n_frames, n_mv, n_reset, g_jit_x, g_jit_y);
-	}
-	nat12_invalidate_state(d); // (FFX set its own descriptor heaps and root signatures on the list)
+		log_printf("natfsr3: view %d: %s -> %u (0 = OK), frame time %.1f ms, vectors %d, jitter %.3f,%.3f", view, settings_dlss() ? "DLSS evaluate" : "ffxDispatch", (unsigned)rc, dt_ms, mv_done, jx, jy);
+	w->n_frames++;
+	w->n_mv += mv_done;
+	w->n_reset += reset;
+	w->n_rel += w->new_ok && w->rel_space;
+	if (w->n_frames % 600 == 0) // a status line now and then: how many of the view's frames had vectors, how many of those cameras were camera relative, resets
+		log_printf("natfsr3: view %d: %u upscaled frames, %u with camera vectors, %u with a camera-relative camera, %u history resets, %u with a reactive mask; jitter %.3f,%.3f", view,
+				   w->n_frames, w->n_mv, w->n_rel, w->n_reset, w->n_mask, jx, jy);
+	nat12_invalidate_state(d); // (FFX / NGX set their own descriptor heaps and root signatures on the list)
+	// the view's next jitter (its draws of the next frame get it)
+	w->pjx = jx;
+	w->pjy = jy;
+	w->jit_used = 0;
+	w->frame++;
+	next_jitter(w);
 	if (rc != FFX_API_RETURN_OK)
 		return 0;
-	// the output into the image the 2D passes draw into
-	barrier(b, &n, S.out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+	w->upscaled = 1; // (only now: a frame whose depth pass or dispatch failed does not continue the history chain, review 2026-12-01)
+	// the output into the view's rectangle of the image the 2D passes draw into
+	l = nat12_list(d);
+	barrier(b, &n, w->out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	n = 0;
 	nat12_image_transition(d, out_img, D3D12_RESOURCE_STATE_COPY_DEST);
-	ID3D12GraphicsCommandList_CopyResource(l, nat12_image_res(out_img), S.out);
-	barrier(b, &n, S.out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+	if (ox == 0 && oy == 0 && w->ow == ow && w->oh == oh)
+		ID3D12GraphicsCommandList_CopyResource(l, nat12_image_res(out_img), w->out);
+	else {
+		D3D12_TEXTURE_COPY_LOCATION dst, src;
+		memset(&dst, 0, sizeof(dst));
+		memset(&src, 0, sizeof(src));
+		dst.pResource = nat12_image_res(out_img);
+		dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		src.pResource = w->out;
+		src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+		const D3D12_BOX box = {0, 0, 0, w->ow, w->oh, 1};
+		ID3D12GraphicsCommandList_CopyTextureRegion(l, &dst, ox, oy, 0, &src, &box);
+	}
+	barrier(b, &n, w->out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	return 1;
 }
 
-// the end of the frame (the present): this frame's matrix is the next frame's previous one; a frame without a 3D view breaks the chain
+// FSR 3's reactive mask. The game draws its late 3D effects (dust, smoke, sparks, muzzle flashes: rva 0x63680, the scene's last pass, depth test on, no motion of their own) over the
+// lit world, then its post passes (the glow) and the frame's 2D. FSR 3 takes them for surfaces of the world and keeps them from its history, so they smear when the view moves.
+// AMD's answer is a reactive mask made from the picture with and without them (FSR's own generator, ffxDispatchDescUpscaleGenerateReactiveMask), with its sample's binary
+// values (0.9 where the largest channel's difference is 0.2 or more, else 0) but without its tonemap, which is for an HDR picture: on MW2's LDR one nothing reached the cut
+// off through it (QA 2026-12-01, the airport: the largest tonemapped difference 0.17, the mask empty in all seven dumps). A graded mask (the plain difference) was tried too: a
+// muzzle flash then marked 11% of the view at 0.3 or more, but the airport's faint haze gave 0.02-0.15 over 30-77% of it, which would only let the jitter shimmer through there.
+// The copy without them must be taken where they start, not at the upscale: the post passes in
+// between change the whole picture (the 2026-12-01 note in CHANGELOG.md). after = 0: the view's rectangle of the scene `img` (render pixels) is copied before the pass; after = 1: the
+// mask is made from that copy and the scene now; the view's upscale of this frame passes it to FSR 3. 1 when done.
+// QA (FSR3_MASKDUMP=<n>[,<n>..]): at those masks of view 0 (counted from its first one) the reactive mask and the picture with the effects it was made from are written to
+// mw2coop/native11/mask-<n>.pgm and pre-<n>.bmp (each waits for the GPU). `tex` is in COPY_SOURCE; bpp 1 (R8) or 4 (BGRA).
+static int mask_dump_wanted(unsigned n)
+{
+	const char *e = getenv("FSR3_MASKDUMP");
+	if (!e)
+		return 0;
+	while (*e) {
+		if ((unsigned)strtoul(e, (char **)&e, 10) == n)
+			return 1;
+		while (*e && (*e < '0' || *e > '9'))
+			e++;
+	}
+	return 0;
+}
+static void dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int bpp, const char *path)
+{
+	D3D12_RESOURCE_DESC td = ID3D12Resource_GetDesc(tex);
+	D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
+	UINT rows = 0;
+	UINT64 rowsz = 0, total = 0;
+	ID3D12Device_GetCopyableFootprints(S.dev, &td, 0, 1, 0, &fp, &rows, &rowsz, &total);
+	D3D12_HEAP_PROPERTIES hp;
+	memset(&hp, 0, sizeof(hp));
+	hp.Type = D3D12_HEAP_TYPE_READBACK;
+	D3D12_RESOURCE_DESC bd;
+	memset(&bd, 0, sizeof(bd));
+	bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+	bd.Width = total;
+	bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+	bd.SampleDesc.Count = 1;
+	bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+	ID3D12Resource *rb = NULL;
+	if (FAILED(ID3D12Device_CreateCommittedResource(S.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void **)&rb)))
+		return;
+	D3D12_TEXTURE_COPY_LOCATION dst, src;
+	memset(&dst, 0, sizeof(dst));
+	memset(&src, 0, sizeof(src));
+	dst.pResource = rb;
+	dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+	dst.PlacedFootprint = fp;
+	src.pResource = tex;
+	src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	ID3D12GraphicsCommandList_CopyTextureRegion(nat12_list(d), &dst, 0, 0, 0, &src, NULL);
+	nat12_flush(d);
+	uint8_t *p = NULL;
+	D3D12_RANGE rr = {0, (SIZE_T)total};
+	if (SUCCEEDED(ID3D12Resource_Map(rb, 0, &rr, (void **)&p)) && p) {
+		FILE *f = fopen(path, "wb");
+		if (f) {
+			if (bpp == 1) {
+				fprintf(f, "P5\n%u %u\n255\n", w, h);
+				for (UINT y = 0; y < h; y++)
+					fwrite(p + (size_t)y * fp.Footprint.RowPitch, 1, w, f);
+			} else {
+				uint8_t hd[54];
+				memset(hd, 0, sizeof(hd));
+				const uint32_t img = w * h * 4, fsz = 54 + img;
+				hd[0] = 'B', hd[1] = 'M';
+				memcpy(hd + 2, &fsz, 4);
+				hd[10] = 54;
+				hd[14] = 40;
+				const int32_t bw = (int32_t)w, bh = -(int32_t)h;
+				memcpy(hd + 18, &bw, 4);
+				memcpy(hd + 22, &bh, 4);
+				hd[26] = 1;
+				hd[28] = 32;
+				memcpy(hd + 34, &img, 4);
+				fwrite(hd, 1, 54, f);
+				for (UINT y = 0; y < h; y++)
+					fwrite(p + (size_t)y * fp.Footprint.RowPitch, 1, (size_t)w * 4, f);
+			}
+			fclose(f);
+			log_printf("natfsr3: QA: wrote %s", path);
+		}
+		D3D12_RANGE none = {0, 0};
+		ID3D12Resource_Unmap(rb, 0, &none);
+	}
+	ID3D12Resource_Release(rb);
+}
+
+int natfsr3_fx(nat_device *d, int view, const long rect[4], nat_image *img, int after)
+{
+	if (!S.ok || settings_dlss() || !settings_fsr3_reactive() || view < 0 || view >= NV || !img)
+		return 0;
+	view_t *w = &V[view];
+	unsigned iw, ih, s;
+	nat_image_size(img, &iw, &ih, &s);
+	if (!w->made || !w->opaque || !w->reactive || !w->ctx || iw != S.iw || ih != S.ih || s > 1 || rect[0] != (long)w->rx || rect[1] != (long)w->ry ||
+		rect[2] - rect[0] != (long)w->rw || rect[3] - rect[1] != (long)w->rh)
+		return 0; // (not made yet, or its rectangle changed: the next upscale makes it again)
+	ID3D12GraphicsCommandList *l = nat12_list(d);
+	D3D12_RESOURCE_BARRIER b[3];
+	int n = 0;
+	D3D12_TEXTURE_COPY_LOCATION dst, src;
+	memset(&dst, 0, sizeof(dst));
+	memset(&src, 0, sizeof(src));
+	dst.Type = src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+	src.pResource = nat12_image_res(img);
+	const D3D12_BOX box = {w->rx, w->ry, 0, w->rx + w->rw, w->ry + w->rh, 1};
+	if (!after) {
+		nat12_image_transition(d, img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		if (w->opaque_state != D3D12_RESOURCE_STATE_COPY_DEST) {
+			barrier(b, &n, w->opaque, w->opaque_state, D3D12_RESOURCE_STATE_COPY_DEST);
+			ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
+			w->opaque_state = D3D12_RESOURCE_STATE_COPY_DEST;
+		}
+		dst.pResource = w->opaque;
+		ID3D12GraphicsCommandList_CopyTextureRegion(l, &dst, 0, 0, 0, &src, &box);
+		w->opaque_frame = S.frame + 1;
+		return 1;
+	}
+	if (w->opaque_frame != S.frame + 1 || !S.dispatch)
+		return 0;
+	// the picture with the effects at (0, 0) of a view-sized texture: the view's own color copy (the split screen; its upscale copies it again), or the scene itself
+	ID3D12Resource *pre = nat12_image_res(img);
+	if (w->color) {
+		color_to(d, w, img, D3D12_RESOURCE_STATE_COPY_DEST);
+		nat12_image_transition(d, img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		dst.pResource = w->color;
+		ID3D12GraphicsCommandList_CopyTextureRegion(l, &dst, 0, 0, 0, &src, &box);
+		pre = w->color;
+	}
+	color_to(d, w, img, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	n = 0;
+	if (w->opaque_state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+		barrier(b, &n, w->opaque, w->opaque_state, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		w->opaque_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	}
+	if (w->reactive_state != D3D12_RESOURCE_STATE_UNORDERED_ACCESS) {
+		barrier(b, &n, w->reactive, w->reactive_state, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+		w->reactive_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+	}
+	if (n)
+		ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
+	struct ffxDispatchDescUpscaleGenerateReactiveMask g;
+	memset(&g, 0, sizeof(g));
+	g.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE_GENERATEREACTIVEMASK;
+	g.commandList = l;
+	g.colorOpaqueOnly = ffx_res(w->opaque, w->rw, w->rh, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	g.colorPreUpscale = ffx_res(pre, w->rw, w->rh, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
+	g.outReactive = ffx_res(w->reactive, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R8_UNORM, FFX_API_RESOURCE_USAGE_UAV, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+	g.renderSize.width = w->rw;
+	g.renderSize.height = w->rh;
+	g.scale = 1.0f; // (see above: AMD's binary values, no tonemap)
+	g.cutoffThreshold = 0.2f;
+	g.binaryValue = 0.9f;
+	g.flags = FFX_UPSCALE_AUTOREACTIVEFLAGS_APPLY_THRESHOLD | FFX_UPSCALE_AUTOREACTIVEFLAGS_USE_COMPONENTS_MAX;
+	const ffxReturnCode_t rc = S.dispatch(&w->ctx, &g.header);
+	nat12_invalidate_state(d); // (FFX sets its own descriptor heaps and root signature on the list)
+	if (rc != FFX_API_RETURN_OK) {
+		static int told;
+		if (told++ < 5)
+			log_printf("natfsr3: view %d: the reactive mask -> %u (0 = OK)", view, (unsigned)rc);
+		return 0;
+	}
+	l = nat12_list(d);
+	n = 0;
+	barrier(b, &n, w->reactive, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
+	w->reactive_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+	w->mask_frame = S.frame + 1;
+	if (view == 0 && mask_dump_wanted(++w->masks_made)) { // (QA)
+		char path[64];
+		n = 0;
+		barrier(b, &n, w->reactive, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+		snprintf(path, sizeof(path), "mw2coop/native11/mask-%u.pgm", w->masks_made);
+		dump_texture(d, w->reactive, w->rw, w->rh, 1, path);
+		n = 0;
+		barrier(b, &n, w->reactive, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+		if (!w->color) {
+			nat12_image_transition(d, img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+			snprintf(path, sizeof(path), "mw2coop/native11/pre-%u.bmp", w->masks_made);
+			dump_texture(d, nat12_image_res(img), w->rw, w->rh, 4, path);
+		}
+		n = 0;
+		barrier(b, &n, w->opaque, w->opaque_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+		snprintf(path, sizeof(path), "mw2coop/native11/opaque-%u.bmp", w->masks_made);
+		dump_texture(d, w->opaque, w->rw, w->rh, 4, path);
+		n = 0;
+		barrier(b, &n, w->opaque, D3D12_RESOURCE_STATE_COPY_SOURCE, w->opaque_state);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+	}
+	static int told_ok;
+	if (!told_ok++)
+		log_printf("natfsr3: view %d: the first reactive mask (%ux%u) was made around the late 3D effects", view, w->rw, w->rh);
+	return 1;
+}
+
+// the end of the frame (the present): each view's camera of this frame is its next frame's previous one; a view without a 3D picture breaks its chain
 void natfsr3_frame_end(void)
 {
 	if (!S.ok)
 		return;
-	if (g_new_ok) {
-		memcpy(g_prev, g_new, sizeof(g_prev));
-		g_prev_ok = 1;
-	} else {
-		g_prev_ok = 0;
-		S.prev_valid = 0; // (no 3D picture this frame: the next one has nothing to compare with)
+	for (int v = 0; v < NV; v++) {
+		view_t *w = &V[v];
+		if (w->upscaled && w->new_ok) {
+			memcpy(w->m_prev, w->m_new, sizeof(w->m_prev));
+			memcpy(w->eye_prev, w->eye_new, sizeof(w->eye_prev));
+			w->prev_ok = 1;
+		} else {
+			w->prev_ok = 0;
+			w->prev_valid = 0; // (no 3D picture of this view: its next frame has nothing to compare with)
+		}
+		w->upscaled = 0;
+		w->rel_ok = w->abs_ok = w->new_ok = 0;
+		memset(w->eye_n, 0, sizeof(w->eye_n));
 	}
-	g_new_ok = 0;
-	g_pjit_x = g_jit_x;
-	g_pjit_y = g_jit_y;
 	S.frame++;
-	next_jitter();
 }

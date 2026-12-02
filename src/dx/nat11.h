@@ -18,6 +18,7 @@ typedef struct {
 	int hdr; // HDR wanted: an scRGB swap chain when the window's monitor has HDR on in Windows (nat_hdr_active tells)
 	int hdr_white; // paper white in nits (the picture's 100 per cent)
 	int hdr_peak; // the nits the brightest highlights are stretched to
+	int up_same; // FSR 3 / DLSS at the output size itself (Native AA / DLAA, [display] upscale_quality=native): upscaled although out_width / out_height are the size above
 	unsigned out_width, out_height; // the swap chain's size when FSR 3 / DLSS upscale the picture (the Direct3D 12 renderer only; 0 = the size above; the Direct3D 11 renderer ignores them)
 	int low_latency; // one frame may be queued for the display (default two)
 	int msaa; // samples: 0 / 1 none, 2, 4, 8 (lowered to what the adapter supports)
@@ -78,8 +79,11 @@ void *nat_scene_depth_srv(nat_device *d); // Direct3D 11: the scene depth as a t
 void *nat_scene_srv(nat_device *d); // the scene color as a texture (single sample: resolved first when multisampled)
 // FSR 3 / DLSS with a crisp HUD ([display] fsr3 / dlss, the Direct3D 12 renderer): the 3D picture is upscaled when the engine starts the frame's 2D list (native.c native_final2d_entry; nat_upscale_now: scene -> FSR 3,
 // or DLSS and its RCAS sharpening, into an image of the output size, returned), the 2D passes then draw into that image at the output resolution, and the present shows it (it is not upscaled
-// again). NULL when nothing is upscaled (always on Direct3D 11, which has no upscaler since FSR 1 was removed on 2026-11-18).
-nat_image *nat_upscale_now(nat_device *d);
+// again). NULL when nothing is upscaled (always on Direct3D 11, which has no upscaler since FSR 1 was removed on 2026-11-18). Each view is upscaled on its own, when its own 2D list
+// starts: `view` (0, or 1 for the split screen's second player) and `rect`, its rectangle of the picture (left, top, right, bottom in the game's pixels).
+nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4]);
+// around the scene's late 3D effects (natboot.c, rva 0x63680): after = 0 before them, 1 after; FSR 3 makes its reactive mask from the two pictures (Direct3D 12 only). 1 when done.
+int nat_fx_mark(nat_device *d, int view, const long rect[4], int after);
 int nat_hdr_active(const nat_device *d); // the swap chain is HDR (scRGB)
 void nat_scene_resolve(nat_device *d); // makes nat_scene_srv() current (the game's StretchRect of the scene)
 

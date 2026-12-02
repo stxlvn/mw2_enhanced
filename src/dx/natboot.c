@@ -164,6 +164,23 @@ static int w_45010(void) { InterlockedIncrement(&hits[42]); return !ngfr_pending
 static int w_2f800(void) { InterlockedIncrement(&hits[43]); return ngfr_pending(&N.pace, *(void **)(*(uint8_t **)(exe + 0x410fd00) + 0x419c8)); }
 static void w_10de0(void) { InterlockedIncrement(&hits[44]); nbr_init(&N); }
 static void w_noop(void) {}
+// the call of the scene's late 3D effects pass (rva 0x63680, the scene in rcx: dust, smoke, sparks, muzzle flashes over the lit world, depth test on) at 0x5c5bf in the scene's draw:
+// FSR 3's reactive mask is made from the view's picture before and after it (nat_fx_mark, natfsr3.c natfsr3_fx); a pass-through when FSR 3 is off
+static void (*fx_orig)(void *scene);
+static void w_fx_pass(void *scene)
+{
+	long r[4];
+	int view = -1;
+	if (N.created) {
+		extern int native_fx_view(long r[4]);
+		view = native_fx_view(r);
+		if (!nat_fx_mark(N.dev, view, r, 0))
+			view = -1;
+	}
+	fx_orig(scene);
+	if (view >= 0 && N.created)
+		nat_fx_mark(N.dev, view, r, 1);
+}
 // 0x2b7840 / 0x2b7980: the Bink film planes (lock: the decoder writes into CPU memory; unlock: the changed planes go to the images)
 static void w_2b7840(uint8_t *film) { if (N.created) ngr_film_lock(&N.r, film); }
 static void w_2b7980(void *dev, uint8_t *film, void *bink) { (void)dev; if (N.created) ngr_film_unlock(&N.r, film, bink); }
@@ -242,11 +259,11 @@ extern int natframe_skip_present; // natframe.c: the present of the frame being 
 // (native.c native_final2d_entry), which then draws at the output resolution (nat_upscale_now is always NULL on Direct3D 11: it has no upscaler)
 static nat_image *hud_prev_rt, *hud_prev_ds;
 static int hud_active;
-static int hud_begin_impl(void)
+static int hud_begin_impl(int view, const long rect[4])
 {
 	if (!N.created || hud_active)
 		return 0;
-	nat_image *u = nat_upscale_now(N.dev);
+	nat_image *u = nat_upscale_now(N.dev, view, rect);
 	if (!u)
 		return 0;
 	unsigned iw, ih, ow, oh, s;
@@ -307,15 +324,15 @@ int natboot_grade(const long rect[4], const float k[12])
 	return grade_impl(rect, k);
 }
 
-int natboot_hud_begin(void)
+int natboot_hud_begin(int view, const long rect[4])
 {
 #ifndef NAT_BACKEND_12
 	if (settings_directx12()) {
-		extern int b12_natboot_hud_begin(void);
-		return b12_natboot_hud_begin();
+		extern int b12_natboot_hud_begin(int view, const long rect[4]);
+		return b12_natboot_hud_begin(view, rect);
 	}
 #endif
-	return hud_begin_impl();
+	return hud_begin_impl(view, rect);
 }
 void natboot_hud_end(void)
 {
@@ -1117,6 +1134,13 @@ static void install_all(void)
 	install(0x4f380, w_4f380);
 	install(0x2906b0, w_sys_error);
 	install(0x242a0, w_242a0);
+	{ // the late 3D effects pass, for FSR 3's reactive mask (its call site in the game's scene draw 0x5c240, not the function: 0x63680 stays the game's)
+		uint8_t *site = exe + 0x5c5bf;
+		if (site[0] == 0xe8 && site + 5 + *(const int32_t *)(site + 1) == exe + 0x63680 && hook_call(site, (void *)w_fx_pass, (void **)&fx_orig))
+			log_printf("native11: the late 3D effects pass goes through the mod (FSR 3's reactive mask)");
+		else
+			log_printf("native11: the late 3D effects pass's call was not found (byte %02x): FSR 3 gets no reactive mask", site[0]);
+	}
 	(void)w_2a0a0_dummy;
 	log_printf("native11: the native renderer is installed (%u functions redirected); the game's Direct3D 9 device is a tripwire", 52u);
 	InterlockedExchange(&nb_installed, 1);

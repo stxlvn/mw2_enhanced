@@ -2,6 +2,8 @@
 #define COBJMACROS
 #include <d3d9.h>
 
+// [display] upscale_quality: the size the game renders at (output / the mode's factor); 0 when it is the game's own resolution
+int upscale_render_size(int *w, int *h);
 // The output size of the upscalers FSR 3 and DLSS (upscale.c): settings.ini [display] upscale_width, upscale_height. (FSR 1, [display] upscale=1, was removed on 2026-11-18.)
 int upscale_enabled(void);
 // the native Direct3D 12 renderer: sets the sizes when FSR 3 / DLSS is on and the game's size is not the output size (see upscale.c)

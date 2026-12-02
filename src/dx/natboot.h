@@ -7,8 +7,9 @@ void *natboot_trap_device(void);
 int natboot_active(void);
 // QA / the console command !shot: the next presented frame goes to <game>\mw2coop\shots\<name>.bmp (name already cleaned)
 void natboot_shot(const char *name);
-// FSR 3 / DLSS with a crisp HUD (native Direct3D 12): begin upscales the 3D picture and points the 2D draws at the output-size image (1 when it did), end puts the targets back
-int natboot_hud_begin(void);
+// FSR 3 / DLSS with a crisp HUD (native Direct3D 12): begin upscales the view's 3D picture (view 0, or 1 for the split screen's second player; rect = its rectangle in the game's
+// pixels) and points the 2D draws at the output-size image (1 when it did), end puts the targets back
+int natboot_hud_begin(int view, const long rect[4]);
 void natboot_hud_end(void);
 // the cinematic look (src/cinema.c) over rect (left, top, right, bottom in the game's screen pixels) of the picture the 2D draws into; 1 when drawn
 int natboot_grade(const long rect[4], const float k[12]);
@@ -23,7 +24,7 @@ void natboot_tex_release(void *img);
 #else
 static inline int natboot_active(void) { return 0; } // the native renderer is 64-bit only
 static inline void natboot_shot(const char *name) { (void)name; }
-static inline int natboot_hud_begin(void) { return 0; }
+static inline int natboot_hud_begin(int view, const long rect[4]) { (void)view; (void)rect; return 0; }
 static inline void natboot_hud_end(void) {}
 static inline int natboot_grade(const long rect[4], const float k[12]) { (void)rect; (void)k; return 0; }
 static inline int natboot_ssao(const long rect[4], const float k[8]) { (void)rect; (void)k; return 0; }

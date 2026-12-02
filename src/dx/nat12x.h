@@ -35,11 +35,14 @@ void nat12_set_heaps(nat_device *d);
 // something else (FidelityFX) recorded on the list and set its own heaps / root signatures: the draw layer must bind its own again
 void nat12_invalidate_state(nat_device *d);
 // FSR 3 (natfsr3.c): wanted by the settings; the upscale of a frame into `out_img` (1 = done); the end of the frame
+int natfsr3_fx(nat_device *d, int view, const long rect[4], nat_image *img, int after);
+void nat12_report_removed(nat_device *d, const char *where); // a removed device: its reason (and with MW2COOP_DRED=1 where the GPU was), logged once
 int natfsr3_wanted(void);
 int natfsr3_is_dlss(void);
 // DLSS: the constant of the RCAS pass nat12.c runs on its output ([display] fsr3_sharpness, as src/fsr3.c maps it); 0 = no sharpening
 float natfsr3_dlss_sharpness(void);
-int natfsr3_upscale(nat_device *d, nat_image *color_img, nat_image *depth_img, nat_image *out_img);
+// one view (0 or 1: the split screen's players, each with its own history): rect / orect = its rectangle of the picture and of out_img (left, top, right, bottom)
+int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orect[4], nat_image *color_img, nat_image *depth_img, nat_image *out_img);
 void natfsr3_frame_end(void);
 
 // images: the scene's own, CPU descriptors (copy them into the shader-visible ring), resource state tracking (only render targets and depth images are transitioned: other textures stay in COMMON
@@ -72,9 +75,13 @@ unsigned nat12_shader_nconst(const nat_shader *s); // constant registers (float4
 
 // the CPU descriptor of a sampler made from a description (cached by the caller), and a shader-visible table of 16 of them
 int nat12_sampler_create(nat_device *d, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE *cpu);
-// returns 0 when the table cache is full: the caller finishes the frame's commands (nat12_flush), calls nat12_sampler_reset and starts again (a flush resets the list's bindings)
+// returns 0 when the table cache is full: the caller calls nat12_sampler_full (the next sampler heap, or the commands finished as a last resort) and starts again (its bindings are reset)
 int nat12_sampler_table(nat_device *d, const D3D12_CPU_DESCRIPTOR_HANDLE cpu[16], D3D12_GPU_DESCRIPTOR_HANDLE *gpu);
 void nat12_sampler_reset(nat_device *d);
+void nat12_sampler_full(nat_device *d);
+// the commands recorded so far to the GPU without waiting (the render thread only; the list's bindings are reset); nat12_kick_if_wanted: when another thread waits for them
+void nat12_kick(nat_device *d);
+void nat12_kick_if_wanted(nat_device *d);
 
 // the scene's swap: the present of the frame (called by nat_present only), the render target's width and height
 unsigned nat12_scene_samples(const nat_device *d);

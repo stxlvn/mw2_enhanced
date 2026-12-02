@@ -21,13 +21,29 @@ int upscale_enabled(void)
 	return settings_fsr3() && settings_upscale_width() > 0 && settings_upscale_height() > 0;
 }
 
+// [display] upscale_quality: the size the game renders at, the output size divided by the mode's factor (even numbers); 0 when the game's own resolution is the size
+int upscale_render_size(int *w, int *h)
+{
+	const float r = settings_upscale_ratio();
+	if (!upscale_enabled() || r <= 0.0f)
+		return 0;
+	const int ow = settings_upscale_width(), oh = settings_upscale_height();
+	*w = ((int)((float)ow / r + 0.5f) + 1) & ~1;
+	*h = ((int)((float)oh / r + 0.5f) + 1) & ~1;
+	if (*w > ow)
+		*w = ow;
+	if (*h > oh)
+		*h = oh;
+	return *w >= 320 && *h >= 180;
+}
+
 // the native Direct3D 12 renderer (natbring.c): the game renders in_w x in_h, the swap chain (and the window) is out_w x out_h; 0 when nothing is upscaled
 int upscale_native_sizes(int game_w, int game_h, int *out_width, int *out_height)
 {
 	if (!upscale_enabled())
 		return 0;
 	const int w = settings_upscale_width(), h = settings_upscale_height();
-	if (game_w == w && game_h == h) {
+	if (game_w == w && game_h == h && settings_upscale_quality() != 1) { // (upscale_quality=native: the same size on purpose, FSR 3's Native AA / DLAA)
 		log_printf("upscale: the game asked for the output size %dx%d itself: nothing to upscale (set the game's own resolution lower)", w, h);
 		out_w = out_h = in_w = in_h = 0; // (the cursor is no longer scaled by an earlier, upscaled size: audit 2026-11-18, U4)
 		return 0;
@@ -38,7 +54,8 @@ int upscale_native_sizes(int game_w, int game_h, int *out_width, int *out_height
 	in_h = game_h;
 	*out_width = w;
 	*out_height = h;
-	log_printf("upscale: native renderer: the game renders %dx%d, the swap chain is %dx%d (%s)", in_w, in_h, w, h, settings_dlss() ? "DLSS" : "FSR 3");
+	log_printf("upscale: native renderer: the game renders %dx%d, the swap chain is %dx%d (%s, quality mode %s)", in_w, in_h, w, h, settings_dlss() ? "DLSS" : "FSR 3",
+			   settings_upscale_quality_name(settings_upscale_quality()));
 	return 1;
 }
 
@@ -48,6 +65,8 @@ int upscale_adjust_params(D3DPRESENT_PARAMETERS *pp)
 		return 0;
 	int w = settings_upscale_width(), h = settings_upscale_height();
 	if ((int)pp->BackBufferWidth == w && (int)pp->BackBufferHeight == h) {
+		if (settings_upscale_quality() == 1)
+			log_printf("upscale: upscale_quality=native (Native AA / DLAA) needs the mod's DirectX 12 renderer ([display] directx12=1), not the Direct3D 9 on 12 layer");
 		log_printf("upscale: the game asked for the output size %dx%d itself: nothing to upscale (set the game's own resolution lower)", w, h);
 		out_w = out_h = in_w = in_h = 0; // (the cursor is no longer scaled by an earlier, upscaled size: audit 2026-11-18, U4)
 		return 0;

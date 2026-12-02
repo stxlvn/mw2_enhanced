@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 
 #include "log.h"
 #include "game.h"
@@ -63,6 +64,9 @@ static volatile int cinematic; // [display] cinematic: the cinematic look, 0-100
 static volatile int ssao_debug;
 static volatile int ssao; // [display] ssao: the native renderers' screen-space ambient occlusion, 0-100 (0 = off), src/native.c native_post_effects
 static int fsr3_refine = 1;
+static int fsr3_reactive = 1;
+static int upscale_quality; // [display] upscale_quality: 0 the game's own resolution, 1 native (Native AA / DLAA), 2 quality, 3 balanced, 4 performance, 5 ultra performance
+static const char *const upscale_quality_names[6] = {"game", "native", "quality", "balanced", "performance", "ultra"};
 static int fsr3_bias_set;
 static float fsr3_bias;
 static int gp_fall_damage = -1, gp_jump_height, gp_gravity;
@@ -183,6 +187,7 @@ void settings_load(void)
 	fsr3_refine = (int)GetPrivateProfileIntA("display", "fsr3_refine", 1, path);
 	if (fsr3_refine < 0 || fsr3_refine > 2)
 		fsr3_refine = 1;
+	fsr3_reactive = GetPrivateProfileIntA("display", "fsr3_reactive", 1, path) != 0; // FSR 3's reactive mask for the late 3D effects (native DirectX 12, src/dx/natfsr3.c natfsr3_fx)
 	{ // fsr3_lodbias: the texture LOD bias of the world pass with FSR 3 (empty: AMD's log2(render / output) - 1, -1.58 for 1280x720 -> 1920x1080)
 		char b[32] = "";
 		GetPrivateProfileStringA("display", "fsr3_lodbias", "", b, sizeof(b), path);
@@ -212,6 +217,27 @@ void settings_load(void)
 	// FSR 1 was removed from the mod (2026-11-18): an old settings.ini that still says upscale=1 starts as without it (FSR 3 and DLSS, fsr3=1 / dlss=1, are the upscalers)
 	if (GetPrivateProfileIntA("display", "upscale", 0, path))
 		log_printf("settings: [display] upscale=1 ignored: FSR 1 was removed from the mod (the upscalers are FSR 3 and DLSS: fsr3=1 / dlss=1, 64-bit build on DirectX 12)");
+	{ // upscale_quality: a name (or its number 0-5); "dlaa" and "nativeaa" are native, "ultraperformance" is ultra, "custom" is game
+		char q[32] = "";
+		GetPrivateProfileStringA("display", "upscale_quality", "", q, sizeof(q), path);
+		for (char *c = q; *c; c++)
+			*c = (char)tolower((unsigned char)*c);
+		upscale_quality = 0;
+		if (q[0] >= '0' && q[0] <= '5' && !q[1])
+			upscale_quality = q[0] - '0';
+		else if (!strcmp(q, "dlaa") || !strcmp(q, "nativeaa") || !strcmp(q, "native_aa"))
+			upscale_quality = 1;
+		else if (!strcmp(q, "ultraperformance") || !strcmp(q, "ultra_performance"))
+			upscale_quality = 5;
+		else if (q[0] && strcmp(q, "custom")) {
+			int found = 0;
+			for (int i = 0; i < 6; i++)
+				if (!strcmp(q, upscale_quality_names[i]))
+					upscale_quality = i, found = 1;
+			if (!found)
+				log_printf("settings: [display] upscale_quality=%s is not a mode (game, native, quality, balanced, performance, ultra): the game's own resolution", q);
+		}
+	}
 	upscale_w = (int)GetPrivateProfileIntA("display", "upscale_width", 0, path);
 	upscale_h = (int)GetPrivateProfileIntA("display", "upscale_height", 0, path);
 	// An upscaler switched on without an output size (the options page can only switch it on): the desktop's size. Without folders for the upscalers' DLLs: mw2coop\fsr3 and
@@ -407,6 +433,22 @@ int settings_upscale_width(void)
 	return upscale_w;
 }
 
+int settings_upscale_quality(void)
+{
+	return upscale_quality;
+}
+
+float settings_upscale_ratio(void)
+{
+	static const float ratio[6] = {0.0f, 1.0f, 1.5f, 1.7f, 2.0f, 3.0f};
+	return ratio[upscale_quality];
+}
+
+const char *settings_upscale_quality_name(int q)
+{
+	return q >= 0 && q < 6 ? upscale_quality_names[q] : upscale_quality_names[0];
+}
+
 int settings_upscale_height(void)
 {
 	return upscale_h;
@@ -420,6 +462,11 @@ int settings_fsr3_sharpness(void)
 int settings_fsr3_refine(void)
 {
 	return fsr3_refine;
+}
+
+int settings_fsr3_reactive(void)
+{
+	return fsr3_reactive;
 }
 
 int settings_fsr3_lodbias(float *bias)

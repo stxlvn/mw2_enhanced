@@ -245,6 +245,17 @@ void nbr_display_params(nbr *n, uint8_t *p)
 	RD_I32(p, 0x14) = n->fn.dvar_int("vid_ypos");
 	RD_PTR(p, 0) = NULL;
 	RD_I32(p, 0x28) = RD_I32(RD_PTR(e, D_SAMPLES), 0x10);
+	{ // [display] upscale_quality (FSR 3 / DLSS): the game renders at the output size / the mode's factor, whatever its own resolution says; the swap chain and the window get the
+	  // output size (nbr_start, upscale.c). After the refresh lookup, which is the game's own resolution's. (The game's 0x10a90, which window.c hooks for the same, is not called
+	  // on the native renderers: this is their copy of it.)
+		int rw, rh;
+		if (upscale_render_size(&rw, &rh) && (RD_I32(p, 0x20) != rw || RD_I32(p, 0x24) != rh)) {
+			log_printf("native11: upscale_quality=%s: the game renders %dx%d instead of its own %dx%d (the output is %dx%d)", settings_upscale_quality_name(settings_upscale_quality()), rw,
+					   rh, RD_I32(p, 0x20), RD_I32(p, 0x24), settings_upscale_width(), settings_upscale_height());
+			RD_I32(p, 0x20) = RD_I32(p, 0x18) = rw;
+			RD_I32(p, 0x24) = RD_I32(p, 0x1c) = rh;
+		}
+	}
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ 0x10550
@@ -346,6 +357,7 @@ int nbr_start(nbr *n, uint8_t *p)
 		if (upscale_native_sizes((int)np.width, (int)np.height, &ow, &oh)) {
 			np.out_width = (unsigned)ow;
 			np.out_height = (unsigned)oh;
+			np.up_same = ow == (int)np.width && oh == (int)np.height;
 			upscale_device_made((HWND)np.hwnd);
 		}
 	}

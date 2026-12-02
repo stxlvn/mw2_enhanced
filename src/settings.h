@@ -79,12 +79,19 @@ int settings_ssao_debug(void); // QA: [display] ssao_debug (1 the occlusion term
 // fsr3_refine (default 1): how FSR 3 gets motion for what moves on its own (soldiers, the weapon): 0 = the camera's motion only, 1 = strict image-based correction (near, clearly
 // matching blocks only), 2 = the classic correction (every block; guesses motion from the jitter's aliasing on distant fine detail).
 int settings_fsr3_refine(void);
+// fsr3_reactive (default 1): FSR 3 on the native DirectX 12 renderer gets a reactive mask for the game's late 3D effects (dust, smoke, sparks): less smearing behind them
+int settings_fsr3_reactive(void);
 // fsr3_lodbias (empty by default: AMD's log2(render / output) - 1): the texture LOD bias of the world pass with FSR 3; 1 and the value when set.
 int settings_fsr3_lodbias(float *bias);
 // settings.ini [display] upscale_width / upscale_height: the output size of FSR 3 and DLSS (the game renders at the size of its own video settings and is upscaled to this, upscale.c);
 // the desktop's size when one of them is on and the keys are not set. ([display] upscale, FSR 1, was removed on 2026-11-18: an old upscale=1 is ignored.)
 int settings_upscale_width(void);
 int settings_upscale_height(void);
+// settings.ini [display] upscale_quality: the size FSR 3 / DLSS render at, as their quality modes: 0 "game" (the default: the game's own resolution), 1 "native" (Native AA /
+// DLAA: the output size, DirectX 12 only), 2 "quality" (output / 1.5), 3 "balanced" (/ 1.7), 4 "performance" (/ 2), 5 "ultra" (ultra performance, / 3); the ratio (0 for 0)
+int settings_upscale_quality(void);
+float settings_upscale_ratio(void);
+const char *settings_upscale_quality_name(int q);
 // settings.ini [display] d3d9on12_adapter (default -1: the adapter with the primary display attached): the graphics adapter index the Direct3D 12 device is made on.
 int settings_d3d9on12_adapter(void);
 // settings.ini [display] borderless (default 1): the game's exclusive full screen is made a window of the whole screen without a border (d3dcap.c).

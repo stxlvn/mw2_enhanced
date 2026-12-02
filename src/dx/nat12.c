@@ -67,6 +67,7 @@ static void set_err(char *err, size_t n, const char *fmt, unsigned long a)
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ descriptor heaps
+#define NAT12_SMP_HEAPS 4
 typedef struct {
 	ID3D12DescriptorHeap *heap;
 	D3D12_CPU_DESCRIPTOR_HANDLE base;
@@ -148,7 +149,9 @@ struct nat_device {
 	} pso[8];
 	int npso;
 	nat_shader *pass_vs, *pass_ps[4];
-	int up_done; // this frame's upscale was done by nat_upscale_now (up_img[1] is the picture the 2D passes draw into)
+	unsigned up_done; // the views (bit 0, bit 1) whose upscale nat_upscale_now did this frame (up_img[1] is the picture the 2D passes draw into)
+	long up_rect[2][4]; // each split screen view's last rectangle (render pixels)
+	unsigned up_part, up_seen; // the split screen views upscaled in this frame, in the frame before
 	nat_image *up_img[2]; // the passes' intermediate pictures (output size)
 	UINT back_rtv[NAT12_FRAMES]; // render target view slots of the back buffers (HDR pass)
 	// commands
@@ -177,10 +180,15 @@ struct nat_device {
 	dheap gsrv, gsmp; // shader-visible
 	UINT gsrv_seg_size, gsrv_off;
 	UINT gsmp_next;
+	dheap gsmp_h[NAT12_SMP_HEAPS]; // the shader-visible sampler heaps (2048 each, the most one may hold): gsmp is the one bound; when its tables are used up the next one is (nat12_sampler_full)
+	UINT64 gsmp_used[NAT12_SMP_HEAPS]; // the last submission that can use each heap's tables
+	unsigned gsmp_cur;
+	volatile DWORD rt_tid; // the render thread (the one that presents): the command list is recorded and submitted there only
+	volatile LONG kick_wanted; // another thread polled a query whose commands are not submitted yet: the render thread submits them at its next draw (nat12_kick_if_wanted)
 	struct {
 		UINT64 key[16];
 		UINT idx;
-	} stbl[96];
+	} stbl[128];
 	UINT n_stbl;
 	// constants ring
 	ID3D12Resource *ring;
@@ -201,6 +209,8 @@ struct nat_device {
 	UINT qnext;
 	struct nat_query **qended;
 	unsigned qended_n, qended_cap;
+	struct nat_query *qopen[128]; // occlusion queries begun in this list and not ended yet (a flush in between ends them in it: see submit)
+	unsigned qopen_n;
 };
 
 ID3D12Device *nat12_device(nat_device *d) { return d->dev; }
@@ -414,9 +424,29 @@ static void ts_submit(nat_device *d)
 	TS.n = 0;
 }
 
+static struct { // QA (MW2COOP_FRAMETIME=1): what the render thread did instead of waiting for the GPU in the middle of a frame, logged every 10 s from the present
+	unsigned kicks, heap_switches, heap_flushes;
+	volatile LONG offthread_polls;
+} QAC;
+
 static void upload_gpu_wait(nat_device *d);
 static void submit(nat_device *d, int wait_idle)
 {
+	// An occlusion query begun in this list and not ended yet (a flush in the middle of a frame: the frame's constants or image tables ran out) is ended here, in the same list:
+	// Direct3D 12 wants a query's begin and end in one command list, and the end that came later in the next list made the list invalid and the device was removed with
+	// DXGI_ERROR_INVALID_CALL (QA 2026-12-01, Favela in the split screen, which since that day's build fix has one present per engine frame: twice the frame's allocations
+	// between two presents, so flushes in the middle of a frame came more often). Its count then has the samples drawn before the flush; its own end call is skipped later.
+	for (unsigned i = 0; i < d->qopen_n; i++) {
+		struct nat_query *q = d->qopen[i];
+		extern void nat12_query_force_end(nat_device *, struct nat_query *);
+		nat12_query_force_end(d, q);
+	}
+	if (d->qopen_n) {
+		static int told;
+		if (told++ < 3 && nat_log_hook)
+			nat_log_hook("native12: a command list was submitted with %u occlusion queries open (a flush in the middle of a frame): they are ended in it", d->qopen_n);
+	}
+	d->qopen_n = 0;
 	// the occlusion queries ended in this list: their results go to the readback buffer
 	for (unsigned i = 0; i < d->qended_n; i++) {
 		struct nat_query *q = d->qended[i];
@@ -425,7 +455,12 @@ static void submit(nat_device *d, int wait_idle)
 	}
 	d->qended_n = 0;
 	ts_submit(d);
-	ID3D12GraphicsCommandList_Close(d->list);
+	const HRESULT closed = ID3D12GraphicsCommandList_Close(d->list);
+	if (FAILED(closed)) { // (an invalid call recorded in it: executing it removes the device with DXGI_ERROR_INVALID_CALL)
+		static int told;
+		if (told++ < 5 && nat_log_hook)
+			nat_log_hook("native12: the command list could not be closed: hr %08lx (an invalid call was recorded in it)", (unsigned long)closed);
+	}
 	upload_gpu_wait(d); // the textures this list draws with: their copies are submitted, and the queue waits for them on the GPU
 	ID3D12CommandList *l[1] = {(ID3D12CommandList *)d->list};
 	ID3D12CommandQueue_ExecuteCommandLists(d->queue, 1, l);
@@ -448,8 +483,61 @@ static void submit(nat_device *d, int wait_idle)
 
 void nat12_note_commands(nat_device *d) { d->cmds = 1; }
 
+// The commands recorded so far go to the GPU without waiting for it, and the recording goes on in the same list, reset with the same allocator (what that holds stays until the frame's
+// allocator is reset after a present); the constants ring and the image tables go on from where they are (the GPU still reads the parts before). Only on the render thread.
+void nat12_kick(nat_device *d)
+{
+	if (!d->cmds)
+		return;
+	submit(d, 0);
+	ID3D12GraphicsCommandList_Reset(d->list, d->alloc[d->fidx], NULL);
+	d->list_gen++;
+	d->cmds = 0;
+	d->heaps_set = 0;
+	QAC.kicks++;
+}
+
+// at the start of a draw: the commands another thread is waiting for are submitted (not while an occlusion query is open: its count would be cut, see submit)
+void nat12_kick_if_wanted(nat_device *d)
+{
+	if (d->kick_wanted && !d->qopen_n) {
+		d->kick_wanted = 0;
+		nat12_kick(d);
+	}
+}
+
 void nat12_flush(nat_device *d)
 {
+	static int count_flushes = -1; // (QA, MW2COOP_FRAMETIME=1: read once)
+	if (count_flushes < 0)
+		count_flushes = getenv("MW2COOP_FRAMETIME") != NULL;
+	if (count_flushes) { // flushes in the middle of a frame wait for the GPU: how many, and from where (rvas of the callers in this DLL, every 10 s when there were any)
+		static unsigned n, by_n[6];
+		static uintptr_t by[6];
+		static ULONGLONG t0;
+		const uintptr_t ra = (uintptr_t)__builtin_return_address(0);
+		HMODULE me = NULL;
+		GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)ra, &me);
+		const uintptr_t rva = ra - (uintptr_t)me;
+		n++;
+		for (int i = 0; i < 6; i++)
+			if (by[i] == rva || !by[i]) {
+				by[i] = rva;
+				by_n[i]++;
+				break;
+			}
+		const ULONGLONG now = GetTickCount64();
+		if (!t0)
+			t0 = now;
+		if (now - t0 >= 10000 && nat_log_hook) {
+			nat_log_hook("native12: %u flushes in the middle of frames in %.0f s (callers: %llx x%u, %llx x%u, %llx x%u, %llx x%u)", n, (double)(now - t0) / 1000.0, (unsigned long long)by[0], by_n[0],
+						 (unsigned long long)by[1], by_n[1], (unsigned long long)by[2], by_n[2], (unsigned long long)by[3], by_n[3]);
+			n = 0;
+			t0 = now;
+			memset(by, 0, sizeof(by));
+			memset(by_n, 0, sizeof(by_n));
+		}
+	}
 	submit(d, 1);
 	gc_collect(d, 0);
 	begin_list(d);
@@ -495,6 +583,28 @@ void nat12_sampler_reset(nat_device *d)
 {
 	d->n_stbl = 0;
 	d->gsmp_next = 0;
+}
+
+// The current heap's tables are used up (128 sets of 16 samplers: a busy level makes new sets every few frames). The next heap is bound and the commands go on in the same list: the
+// draw that asked binds everything again (list_gen). Before, the commands were finished and waited for (nat12_flush + reset, about 55 times a second on Favela, QA 2026-12-01). The
+// next heap was used frames ago and is normally free; only when its tables may still be in the commands not submitted yet (all four used up within one list) is the list finished.
+void nat12_sampler_full(nat_device *d)
+{
+	d->gsmp_used[d->gsmp_cur] = d->pending;
+	const unsigned next = (d->gsmp_cur + 1) % NAT12_SMP_HEAPS;
+	if (d->gsmp_used[next] >= d->pending) {
+		QAC.heap_flushes++;
+		nat12_flush(d);
+		nat12_sampler_reset(d);
+		return;
+	}
+	wait_value(d, d->gsmp_used[next]); // (submitted at least one present ago)
+	d->gsmp_cur = next;
+	d->gsmp = d->gsmp_h[next];
+	nat12_sampler_reset(d);
+	d->heaps_set = 0; // (nat12_set_heaps binds the new heap)
+	d->list_gen++;
+	QAC.heap_switches++;
 }
 
 int nat12_sampler_table(nat_device *d, const D3D12_CPU_DESCRIPTOR_HANDLE cpu[16], D3D12_GPU_DESCRIPTOR_HANDLE *gpu)
@@ -1149,11 +1259,78 @@ static int create_swap(nat_device *d, char *err, size_t err_size)
 	}
 	d->waitable = ns_waitable((IUnknown *)d->swap, d->p.low_latency ? 1 : 2);
 	IDXGIFactory4_MakeWindowAssociation(d->factory, d->hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
-	d->up_on = d->p.out_width != 0 && (d->p.out_width != d->p.width || d->p.out_height != d->p.height);
+	d->up_on = d->p.out_width != 0 && (d->p.out_width != d->p.width || d->p.out_height != d->p.height || d->p.up_same);
 	if (d->p.hdr)
 		hdr_setup(d);
 	return 1;
 }
+
+// A removed device (a GPU fault or hang, TDR): the reason is logged once; with MW2COOP_DRED=1 (set before the device is made: Direct3D 12's Device Removed Extended Data, part of
+// the runtime, no SDK layers needed) also the command lists the GPU had not finished, their last operations (D3D12_AUTO_BREADCRUMB_OP numbers: 3 draw, 4 indexed draw, 6 dispatch,
+// 8 copy region, 9 copy resource, 11 resolve, 12 clear, 15 barrier) and the page fault's address with the resources near it (QA 2026-12-01: the device was lost on Favela in the
+// split screen with FSR 3, and nothing said why).
+static int dred_on;
+static void dred_enable(void)
+{
+	if (!getenv("MW2COOP_DRED"))
+		return;
+	ID3D12DeviceRemovedExtendedDataSettings *s = NULL;
+	if (SUCCEEDED(D3D12GetDebugInterface(&IID_ID3D12DeviceRemovedExtendedDataSettings, (void **)&s)) && s) {
+		ID3D12DeviceRemovedExtendedDataSettings_SetAutoBreadcrumbsEnablement(s, D3D12_DRED_ENABLEMENT_FORCED_ON);
+		ID3D12DeviceRemovedExtendedDataSettings_SetPageFaultEnablement(s, D3D12_DRED_ENABLEMENT_FORCED_ON);
+		ID3D12DeviceRemovedExtendedDataSettings_Release(s);
+		dred_on = 1;
+	}
+	if (nat_log_hook)
+		nat_log_hook("native12: DRED (breadcrumbs, page faults) %s", dred_on ? "on" : "could not be switched on");
+}
+void nat12_report_removed(nat_device *d, const char *where)
+{
+	static volatile LONG told;
+	if (!d || !d->dev || InterlockedExchange(&told, 1))
+		return;
+	const HRESULT why = ID3D12Device_GetDeviceRemovedReason(d->dev);
+	if (nat_log_hook)
+		nat_log_hook("native12: the Direct3D 12 device was removed (seen at %s): reason %08lx%s", where, (unsigned long)why, dred_on ? "" : " (MW2COOP_DRED=1 logs where the GPU was)");
+	if (!dred_on || !nat_log_hook)
+		return;
+	ID3D12DeviceRemovedExtendedData *x = NULL;
+	if (FAILED(ID3D12Device_QueryInterface(d->dev, &IID_ID3D12DeviceRemovedExtendedData, (void **)&x)) || !x)
+		return;
+	D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT bo;
+	memset(&bo, 0, sizeof(bo));
+	if (SUCCEEDED(ID3D12DeviceRemovedExtendedData_GetAutoBreadcrumbsOutput(x, &bo))) {
+		int lists = 0;
+		for (const D3D12_AUTO_BREADCRUMB_NODE *n = bo.pHeadAutoBreadcrumbNode; n && lists < 6; n = n->pNext) {
+			const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+			if (done >= n->BreadcrumbCount)
+				continue; // (finished)
+			lists++;
+			char ops[400] = "";
+			size_t o = 0;
+			const UINT from = done > 12 ? done - 12 : 0, to = done + 6 < n->BreadcrumbCount ? done + 6 : n->BreadcrumbCount;
+			for (UINT i = from; i < to && o + 16 < sizeof(ops); i++)
+				o += (size_t)snprintf(ops + o, sizeof(ops) - o, i == done ? " [%d]" : " %d", (int)n->pCommandHistory[i]);
+			nat_log_hook("native12: DRED: command list %ls: %u of %u operations done; around the last done one:%s", n->pCommandListDebugNameW ? n->pCommandListDebugNameW : L"(no name)", done,
+						 n->BreadcrumbCount, ops);
+		}
+		if (!lists)
+			nat_log_hook("native12: DRED: every command list was finished (a hang outside them, or a page fault)");
+	}
+	D3D12_DRED_PAGE_FAULT_OUTPUT po;
+	memset(&po, 0, sizeof(po));
+	if (SUCCEEDED(ID3D12DeviceRemovedExtendedData_GetPageFaultAllocationOutput(x, &po)) && po.PageFaultVA) {
+		nat_log_hook("native12: DRED: page fault at GPU address %llx", (unsigned long long)po.PageFaultVA);
+		int k = 0;
+		for (const D3D12_DRED_ALLOCATION_NODE *a = po.pHeadExistingAllocationNode; a && k < 8; a = a->pNext, k++)
+			nat_log_hook("native12: DRED:   existing allocation near it: %ls (type %d)", a->ObjectNameW ? a->ObjectNameW : L"(no name)", (int)a->AllocationType);
+		k = 0;
+		for (const D3D12_DRED_ALLOCATION_NODE *a = po.pHeadRecentFreedAllocationNode; a && k < 8; a = a->pNext, k++)
+			nat_log_hook("native12: DRED:   recently freed allocation near it: %ls (type %d)", a->ObjectNameW ? a->ObjectNameW : L"(no name)", (int)a->AllocationType);
+	}
+	ID3D12DeviceRemovedExtendedData_Release(x);
+}
+
 
 int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size)
 {
@@ -1173,6 +1350,7 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 		free(d);
 		return 0;
 	}
+	dred_enable();
 	HRESULT hr = D3D12CreateDevice(NULL, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&d->dev);
 	if (FAILED(hr)) {
 		set_err(err, err_size, "D3D12CreateDevice: %lx", (unsigned long)hr);
@@ -1202,12 +1380,15 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 	d->list_gen = 1;
 	if (!copy_queue_init(d) || !dheap_init(d->dev, &d->rtv, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1024, 0) || !dheap_init(d->dev, &d->dsv, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 256, 0) ||
 		!dheap_init(d->dev, &d->srv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 65536, 0) || !dheap_init(d->dev, &d->smp, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 0) ||
-		!dheap_init(d->dev, &d->gsrv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1000000 / NAT12_FRAMES * NAT12_FRAMES, 1) || !dheap_init(d->dev, &d->gsmp, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 1)) {
+		!dheap_init(d->dev, &d->gsrv, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1000000 / NAT12_FRAMES * NAT12_FRAMES, 1) || !dheap_init(d->dev, &d->gsmp_h[0], D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 1) ||
+		!dheap_init(d->dev, &d->gsmp_h[1], D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 1) || !dheap_init(d->dev, &d->gsmp_h[2], D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 1) ||
+		!dheap_init(d->dev, &d->gsmp_h[3], D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2048, 1)) {
 		set_err(err, err_size, "descriptor heaps %lu", 0);
 		nat_destroy(d);
 		return 0;
 	}
 	d->gsrv_seg_size = d->gsrv.cap / NAT12_FRAMES;
+	d->gsmp = d->gsmp_h[0];
 	// the constants ring: 96 MB in three frame segments
 	d->ring_size = 96ull << 20;
 	d->ring = make_buffer(d, d->ring_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1517,8 +1698,9 @@ static ID3D12PipelineState *pass_pso(nat_device *d, int kind, DXGI_FORMAT fmt)
 
 static void barrier_res(nat_device *d, ID3D12Resource *r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b);
 
-// one full-screen pass of kind 0 (the stretch when FSR 3 / DLSS did not run), 1 (RCAS on DLSS's output), 2 (HDR) or 3 (a copy): the picture `src` is the shader's texture, k (nk float4) its constants, the target a render target image or (dst == NULL) the back buffer
-static int pass12(nat_device *d, int kind, nat_image *src, const float *k, unsigned nk, nat_image *dst, ID3D12Resource *back, UINT bi, DXGI_FORMAT fmt, unsigned w, unsigned h)
+// one full-screen pass of kind 0 (the stretch when FSR 3 / DLSS did not run), 1 (RCAS on DLSS's output), 2 (HDR) or 3 (a copy): the picture `src` is the shader's texture, k (nk float4) its constants, the target a render target image or (dst == NULL) the back buffer;
+// `sc` (or NULL: all of it) is the part of the target it writes (one view of the split screen)
+static int pass12(nat_device *d, int kind, nat_image *src, const float *k, unsigned nk, nat_image *dst, ID3D12Resource *back, UINT bi, DXGI_FORMAT fmt, unsigned w, unsigned h, const D3D12_RECT *sc_part)
 {
 	ID3D12PipelineState *pso = pass_pso(d, kind, fmt);
 	if (!pso) {
@@ -1556,6 +1738,8 @@ static int pass12(nat_device *d, int kind, nat_image *src, const float *k, unsig
 	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1, gpu);
 	D3D12_VIEWPORT vp = {0, 0, (float)w, (float)h, 0, 1};
 	D3D12_RECT sc = {0, 0, (LONG)w, (LONG)h};
+	if (sc_part)
+		sc = *sc_part;
 	ID3D12GraphicsCommandList_RSSetViewports(l, 1, &vp);
 	ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &sc);
 	ID3D12GraphicsCommandList_IASetPrimitiveTopology(l, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1565,11 +1749,13 @@ static int pass12(nat_device *d, int kind, nat_image *src, const float *k, unsig
 	return 1;
 }
 
-// the upscale: the scene (resolved when multisampled) -> FSR 3 or DLSS (natfsr3.c, with the game's depth and the camera) -> up_img[1] (output size), the picture the 2D passes draw into.
-// DLSS has no sharpening of its own: its output goes to up_img[0] and RCAS sharpens it into up_img[1] with [display] fsr3_sharpness, as src/fsr3.c does (0 = no RCAS).
-// When neither ran (their DLLs are missing, a pass failed) the picture is stretched (bilinear) into up_img[1], so the frame is not black. (Until 2026-11-18 that fallback was FSR 1,
-// EASU + RCAS, which was removed.) 0 when nothing could be done.
-static int up_stage(nat_device *d)
+// the upscale of one view: the scene (resolved when multisampled) -> FSR 3 or DLSS (natfsr3.c, with the game's depth and the view's camera, its own context and history) -> its
+// rectangle of up_img[1] (output size), the picture the 2D passes draw into. Each view is upscaled when its own 2D list starts (the split screen: player 1's view before player 2's
+// world is drawn; until 2026-12-01 the whole picture was upscaled once, at player 1's 2D, with player 2's half of the frame before). DLSS has no sharpening of its own: its output goes
+// to up_img[0] and RCAS sharpens the view's rectangle into up_img[1] with [display] fsr3_sharpness, as src/fsr3.c does (0 = no RCAS). When neither ran (their DLLs are missing, a pass
+// failed) the view is stretched (bilinear) into its rectangle of up_img[1], so the frame is not black. (Until 2026-11-18 that fallback was FSR 1, EASU + RCAS, which was removed.)
+// 0 when nothing could be done.
+static int up_stage(nat_device *d, int view, const long rect_in[4])
 {
 	if (!d->up_on)
 		return 0;
@@ -1580,7 +1766,20 @@ static int up_stage(nat_device *d)
 		nat_scene_resolve(d);
 		src = d->resolved;
 	}
-	const unsigned ow = BW(d), oh = BH(d);
+	const unsigned iw = d->p.width, ih = d->p.height, ow = BW(d), oh = BH(d);
+	long rect[4] = {0, 0, (long)iw, (long)ih};
+	if (rect_in) { // (cut to the picture: a view one row past it was taken as the whole picture and its upscale wrote over the other view's, review 2026-12-01)
+		const long c[4] = {rect_in[0] < 0 ? 0 : rect_in[0], rect_in[1] < 0 ? 0 : rect_in[1], rect_in[2] > (long)iw ? (long)iw : rect_in[2], rect_in[3] > (long)ih ? (long)ih : rect_in[3]};
+		if (c[2] > c[0] && c[3] > c[1])
+			memcpy(rect, c, sizeof(rect));
+	}
+	const long orect[4] = {(long)((double)rect[0] * ow / iw + 0.5), (long)((double)rect[1] * oh / ih + 0.5), (long)((double)rect[2] * ow / iw + 0.5), (long)((double)rect[3] * oh / ih + 0.5)};
+	const D3D12_RECT part = {orect[0], orect[1], orect[2], orect[3]};
+	const int whole = rect[0] == 0 && rect[1] == 0 && rect[2] == (long)iw && rect[3] == (long)ih;
+	if (rect_in && !whole && view >= 0 && view < 2) { // (a split screen view: its rectangle for a frame in which its 2D list does not start, see final_passes)
+		memcpy(d->up_rect[view], rect, sizeof(rect));
+		d->up_part |= 1u << view;
+	}
 	for (int i = 0; i < 2; i++)
 		if (!d->up_img[i]) {
 			nat_image_desc ud = {NAT_IMAGE_2D, ow, oh, 1, 1, 21, NAT_RENDER_TARGET, 0};
@@ -1588,35 +1787,63 @@ static int up_stage(nat_device *d)
 			if (!d->up_img[i])
 				return 0;
 		}
+	if (!whole && !d->up_done) { // the split screen: what the views do not cover (the console's staggered boxes, [native] viewlayout=1) is black, as in the scene
+		static const float black[4] = {0, 0, 0, 1};
+		nat12_image_transition(d, d->up_img[1], D3D12_RESOURCE_STATE_RENDER_TARGET);
+		ID3D12GraphicsCommandList_ClearRenderTargetView(d->list, nat12_image_rtv(d->up_img[1], 0), black, 0, NULL);
+	}
 	const DXGI_FORMAT ifmt = DXGI_FORMAT_B8G8R8A8_UNORM;
-	if (natfsr3_wanted()) {
+	// A frame of the split screen in which no view's 2D list started (a blink between two split frames; the split's own end has view 0's 2D on the whole picture): stretched, so
+	// that view 0's upscaler is not made again for the whole picture and then once more for its half (two waits for the GPU; QA 2026-12-01, Favela's console boxes: three times in
+	// a minute)
+	const int blink = !rect_in && d->up_seen;
+	if (natfsr3_wanted() && !blink) {
 		const float sharp = natfsr3_is_dlss() ? natfsr3_dlss_sharpness() : 0.0f;
 		if (sharp > 0.0f) {
 			const float k0[4] = {sharp, 1.0f / (float)ow, 1.0f / (float)oh, 0.0f};
-			if (natfsr3_upscale(d, src, d->depth, d->up_img[0]) && pass12(d, 1, d->up_img[0], k0, 1, d->up_img[1], NULL, 0, ifmt, ow, oh)) {
-				d->up_done = 1;
+			if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[0]) && pass12(d, 1, d->up_img[0], k0, 1, d->up_img[1], NULL, 0, ifmt, ow, oh, &part)) {
+				d->up_done |= 1u << view;
 				return 1;
 			}
-		} else if (natfsr3_upscale(d, src, d->depth, d->up_img[1])) {
-			d->up_done = 1;
+		} else if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[1])) {
+			d->up_done |= 1u << view;
 			return 1;
 		}
 	}
 	static int told;
-	if (!told++ && nat_log_hook)
-		nat_log_hook("native12: FSR 3 / DLSS did not upscale the frame (see the natfsr3 / dlss lines): the %ux%u picture is stretched to %ux%u (bilinear) instead", d->p.width, d->p.height, ow, oh);
+	if (!blink && !told++ && nat_log_hook)
+		nat_log_hook("native12: FSR 3 / DLSS did not upscale the view (see the natfsr3 / dlss lines): the %ux%u picture is stretched to %ux%u (bilinear) instead", d->p.width, d->p.height, ow, oh);
 	const float k[4] = {1.0f / (float)ow, 1.0f / (float)oh, 0.0f, 0.0f};
-	if (!pass12(d, 0, src, k, 1, d->up_img[1], NULL, 0, ifmt, ow, oh))
+	if (!pass12(d, 0, src, k, 1, d->up_img[1], NULL, 0, ifmt, ow, oh, &part))
 		return 0;
-	d->up_done = 1;
+	d->up_done |= 1u << view;
 	return 1;
 }
 
-nat_image *nat_upscale_now(nat_device *d)
+// natboot's hook around the scene's late 3D effects (rva 0x63680): after = 0 before them, 1 after (FSR 3's reactive mask, natfsr3_fx); 1 when done
+int nat_fx_mark(nat_device *d, int view, const long rect[4], int after)
 {
-	if (d->up_done)
+	if (!d->up_on || !natfsr3_wanted() || natfsr3_is_dlss())
+		return 0;
+	nat_image *src = d->scene;
+	if (d->samples > 1) {
+		if (!d->resolved)
+			return 0;
+		nat_scene_resolve(d);
+		src = d->resolved;
+	}
+	if (!src)
+		return 0;
+	return natfsr3_fx(d, view, rect, src, after);
+}
+
+nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4])
+{
+	if (view < 0 || view > 1)
+		view = 0;
+	if (d->up_done & (1u << view))
 		return d->up_img[1];
-	return up_stage(d) ? d->up_img[1] : NULL;
+	return up_stage(d, view, rect) ? d->up_img[1] : NULL;
 }
 
 // the upscaled picture (with its 2D) and / or the HDR conversion into the back buffer; 0 when it cannot (the caller copies as usual)
@@ -1630,8 +1857,17 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 		nd_lod_bias = 0.0f;
 	}
 	if (d->up_on) {
-		if (!d->up_done && !up_stage(d))
+		const unsigned done_before = d->up_done;
+		if (!d->up_done && !up_stage(d, 0, NULL)) // (a frame whose 2D list never started: the whole picture as view 0)
 			return 0;
+		// The split screen: a view upscaled in the frame before whose 2D list did not start in this one (player 1's frame without its 2D) is upscaled from its last rectangle
+		// now; the other view's clear had left it black (review 2026-12-01)
+		if (done_before)
+			for (int v = 0; v < 2; v++)
+				if ((d->up_seen & (1u << v)) && !(d->up_done & (1u << v)))
+					up_stage(d, v, d->up_rect[v]);
+		d->up_seen = d->up_part;
+		d->up_part = 0;
 		src = d->up_img[1];
 	} else if (d->samples > 1) {
 		if (!d->resolved)
@@ -1644,10 +1880,10 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 	if (d->hdr_on) {
 		const float white = (float)(d->p.hdr_white > 0 ? d->p.hdr_white : 200), peak = (float)(d->p.hdr_peak > 0 ? d->p.hdr_peak : 600);
 		const float k[4] = {white / 80.0f, peak > white ? peak / white : 1.0f, 0, 0};
-		ok = pass12(d, 2, src, k, 1, NULL, back, bi, bfmt, ow, oh);
+		ok = pass12(d, 2, src, k, 1, NULL, back, bi, bfmt, ow, oh, NULL);
 	} else {
 		const float none[4] = {0, 0, 0, 0};
-		ok = pass12(d, 3, src, none, 1, NULL, back, bi, bfmt, ow, oh);
+		ok = pass12(d, 3, src, none, 1, NULL, back, bi, bfmt, ow, oh, NULL);
 	}
 	barrier_res(d, back, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
 	return ok;
@@ -1655,6 +1891,23 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 
 int nat_present(nat_device *d)
 {
+	d->rt_tid = GetCurrentThreadId();
+	{ // QA (MW2COOP_FRAMETIME=1): every 10 s, what was done instead of waiting for the GPU in the middle of frames (the waits themselves: nat12_flush's log)
+		static int on = -1;
+		static ULONGLONG t0;
+		if (on < 0)
+			on = getenv("MW2COOP_FRAMETIME") != NULL;
+		const ULONGLONG now = on ? GetTickCount64() : 0;
+		if (on && !t0)
+			t0 = now;
+		if (on && now - t0 >= 10000 && nat_log_hook) {
+			nat_log_hook("native12: in %.0f s: %u submissions without a wait (polls from another thread: %ld), %u sampler heap switches, %u sampler heap flushes", (double)(now - t0) / 1000.0,
+						 QAC.kicks, (long)QAC.offthread_polls, QAC.heap_switches, QAC.heap_flushes);
+			QAC.kicks = QAC.heap_switches = QAC.heap_flushes = 0;
+			InterlockedExchange(&QAC.offthread_polls, 0);
+			t0 = now;
+		}
+	}
 	const UINT bi = IDXGISwapChain3_GetCurrentBackBufferIndex(d->swap);
 	ID3D12Resource *back = d->back[bi];
 	if (d->up_on && d->up_done && getenv("MW2COOP_DUMPBACK")) { // QA: MW2COOP_DUMPBACK=<n>[,<n>..]: the upscaled picture of those presents, with its 2D, as mw2coop/native11/back-<n>.bmp
@@ -1735,8 +1988,10 @@ int nat_present(nat_device *d)
 	begin_list(d);
 	if (hr == DXGI_STATUS_OCCLUDED)
 		return 1;
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET)
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
+		nat12_report_removed(d, "the present");
 		return -1;
+	}
 	return FAILED(hr) ? -1 : 0;
 }
 
@@ -1752,6 +2007,7 @@ struct nat_query {
 	void **vt;
 	nat_device *dev;
 	int occlusion;
+	int open, forced; // begun in the current list and not ended; ended by a flush (submit) before its own end call
 	UINT slot; // occlusion: the index in the query heap (+ 1)
 	UINT64 value; // the fence value that proves the commands up to its end are done (0 = never ended)
 };
@@ -1815,18 +2071,54 @@ nat_query *nat_query_create(nat_device *d, int occlusion)
 	return q;
 }
 
-void nat_query_destroy(nat_query *q) { free(q); }
+void nat_query_destroy(nat_query *q)
+{
+	if (!q)
+		return;
+	nat_device *d = q->dev;
+	if (q->open) { // its begin is in the current list: the end goes there too (a begin without an end makes the list invalid, review 2026-12-01)
+		ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+		for (unsigned i = 0; i < d->qopen_n; i++)
+			if (d->qopen[i] == q) {
+				d->qopen[i] = d->qopen[--d->qopen_n];
+				break;
+			}
+	}
+	for (unsigned i = 0; i < d->qended_n; i++) // (ended in the current list: submit resolved it after it was freed)
+		if (d->qended[i] == q)
+			d->qended[i--] = d->qended[--d->qended_n];
+	free(q);
+}
 
 void nat_query_begin(nat_query *q)
 {
-	if (q->occlusion && q->slot)
-		ID3D12GraphicsCommandList_BeginQuery(q->dev->list, q->dev->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+	nat_device *d = q->dev;
+	if (q->occlusion && q->slot) {
+		ID3D12GraphicsCommandList_BeginQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+		q->forced = 0;
+		if (!q->open && d->qopen_n < sizeof(d->qopen) / sizeof(d->qopen[0])) {
+			q->open = 1;
+			d->qopen[d->qopen_n++] = q;
+		}
+	}
 }
 
 void nat_query_end(nat_query *q)
 {
 	nat_device *d = q->dev;
+	if (q->occlusion && q->slot && q->forced) { // ended and resolved by a flush already (submit): its value is that list's
+		q->forced = 0;
+		return;
+	}
 	if (q->occlusion && q->slot) {
+		if (q->open) {
+			q->open = 0;
+			for (unsigned i = 0; i < d->qopen_n; i++)
+				if (d->qopen[i] == q) {
+					d->qopen[i] = d->qopen[--d->qopen_n];
+					break;
+				}
+		}
 		ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
 		if (d->qended_n == d->qended_cap) {
 			d->qended_cap = d->qended_cap ? d->qended_cap * 2 : 64;
@@ -1836,6 +2128,30 @@ void nat_query_end(nat_query *q)
 	}
 	// an event: everything before it is done when the submission of the list the commands are in is; with nothing recorded since the last submission that is the last one
 	q->value = (d->cmds || q->occlusion) ? d->pending : d->pending - 1;
+	// An event the game ends in the middle of a frame (0x5b7f0, the end of a scene: the main thread waits for it before it fills that scene's frame data again, 0x2f800) sends the
+	// commands so far to the GPU at once, so the GPU starts on them before the main thread asks (as a Direct3D 9 driver has them running by then). QA 2026-12-01, Favela's split
+	// screen without an upscaler, twice each: 82 / 83 fps without, 104 / 104 with; the main thread's polls of commands not submitted yet went from ~320 a second to 0. One view:
+	// 200 / 200 without, 213 / 225 with.
+	// MW2COOP_NOEVENTKICK=1: off (QA).
+	static int event_kick = -1;
+	if (event_kick < 0)
+		event_kick = getenv("MW2COOP_NOEVENTKICK") == NULL;
+	if (event_kick && !q->occlusion && d->cmds && !d->qopen_n && d->rt_tid == GetCurrentThreadId())
+		nat12_kick(d);
+}
+
+// a query still open when its list is submitted: ended in that list, resolved with its other ended queries, its value that list's
+void nat12_query_force_end(nat_device *d, nat_query *q)
+{
+	ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+	q->open = 0;
+	q->forced = 1;
+	q->value = d->pending;
+	if (d->qended_n == d->qended_cap) {
+		d->qended_cap = d->qended_cap ? d->qended_cap * 2 : 64;
+		d->qended = realloc(d->qended, d->qended_cap * sizeof(*d->qended));
+	}
+	d->qended[d->qended_n++] = q;
 }
 
 void nat12_query_resolve(nat_device *d, nat_query *q)
@@ -1852,8 +2168,18 @@ int nat_query_get(nat_query *q, unsigned *value)
 			*value = 0;
 		return 0;
 	}
-	if (q->value >= d->pending && d->cmds)
-		nat12_flush(d); // the query belongs to commands not submitted yet: nothing would ever finish it
+	if (q->value >= d->pending) { // the query belongs to commands not submitted yet: nothing would ever finish it
+		if (d->rt_tid && GetCurrentThreadId() != d->rt_tid) {
+			// Another thread: the game's main thread waits for the event of the frame data it is about to fill again (0x2f800 in its wait loop 0x301e0) while the render thread
+			// records. The command list is the render thread's: nothing here touches it (nat12_flush from this thread raced with the recording: QA 2026-12-01, about 65 a second on
+			// Favela). The render thread submits the commands at its next draw; until then the query is pending, as Direct3D 9's GetData answers.
+			d->kick_wanted = 1;
+			InterlockedIncrement(&QAC.offthread_polls);
+			return 1;
+		}
+		if (d->cmds)
+			nat12_flush(d);
+	}
 	if (ID3D12Fence_GetCompletedValue(d->fence) < q->value)
 		return 1;
 	if (value) {

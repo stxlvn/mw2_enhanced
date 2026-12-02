@@ -190,10 +190,20 @@ static int pass11(nat_device *d, nat_shader *ps, ID3D11ShaderResourceView *srv, 
 }
 
 // No upscaler on Direct3D 11 (FSR 1, its only one, was removed on 2026-11-18; FSR 3 and DLSS need Direct3D 12): the picture is always the window's size.
-nat_image *nat_upscale_now(nat_device *d)
+nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4])
 {
 	(void)d;
+	(void)view;
+	(void)rect;
 	return NULL;
+}
+int nat_fx_mark(nat_device *d, int view, const long rect[4], int after)
+{
+	(void)d;
+	(void)view;
+	(void)rect;
+	(void)after;
+	return 0;
 }
 
 // the present of an HDR picture: scene -> HDR conversion -> the back buffer; 0 when it could not be done

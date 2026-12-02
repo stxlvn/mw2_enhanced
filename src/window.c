@@ -12,6 +12,7 @@
 #include "hook.h"
 #include "log.h"
 #include "native.h"
+#include "upscale.h"
 #include "settings.h"
 #include "window.h"
 
@@ -214,10 +215,22 @@ static DWORD WINAPI safearea_thread(LPVOID unused)
 #define WND_H 0x24
 static void (*wnd_parms_original)(uint8_t *p);
 
+static int fit_on; // [display] window_fit
 static void wnd_parms_hook(uint8_t *p)
 {
 	wnd_parms_original(p);
-	if (*(int *)(p + WND_MODE) != 2)
+	int rw, rh;
+	if (upscale_render_size(&rw, &rh)) { // [display] upscale_quality: the game renders at the output size / the mode's factor, whatever its own resolution says (the window
+		// and the swap chain get the output size later, upscale.c)
+		const int gw = *(int *)(p + WND_BACK_W), gh = *(int *)(p + WND_BACK_H);
+		if (gw != rw || gh != rh) {
+			log_printf("window: upscale_quality=%s: the game renders %dx%d instead of its own %dx%d (the output is %dx%d)", settings_upscale_quality_name(settings_upscale_quality()),
+					   rw, rh, gw, gh, settings_upscale_width(), settings_upscale_height());
+			*(int *)(p + WND_W) = *(int *)(p + WND_BACK_W) = rw;
+			*(int *)(p + WND_H) = *(int *)(p + WND_BACK_H) = rh;
+		}
+	}
+	if (!fit_on || *(int *)(p + WND_MODE) != 2)
 		return;
 	const int w = *(int *)(p + WND_W), h = *(int *)(p + WND_H);
 	RECT fr = {0, 0, 100, 100}; // the frame of the game's windowed style (WS_CAPTION | WS_SYSMENU, WS_EX_WINDOWEDGE as the game makes it)
@@ -283,19 +296,27 @@ static void window_fit_install(void)
 {
 	if (InterlockedExchange(&fit_tried, 1))
 		return;
-	if (!settings_window_fit()) {
+	fit_on = settings_window_fit();
+	int qw, qh;
+	const int quality = upscale_render_size(&qw, &qh); // (the same hook sets the upscalers' render size)
+	if (!fit_on)
 		log_printf("window: window_fit off ([display] window_fit=0)");
+	if (!fit_on && !quality)
 		return;
-	}
 	if (!addr_resolved(REF_WND_PARMS)) {
-		log_printf("window: the window's size code was not found in this build: no window_fit");
+		log_printf("window: the window's size code was not found in this build: no window_fit and no upscale_quality");
 		return;
 	}
 	static const uint8_t head[15] = {0x48, 0x89, 0x5c, 0x24, 0x18, 0x55, 0x56, 0x57, 0x48, 0x83, 0xec, 0x70, 0x48, 0x8b, 0xd9}; // mov [rsp+18],rbx; push rbp/rsi/rdi; sub rsp,70; mov rbx,rcx
 	if (!hook_function((uint8_t *)GetModuleHandleA(NULL) + XR(REF_WND_PARMS), head, sizeof(head), (void *)wnd_parms_hook, (void **)&wnd_parms_original))
-		log_printf("window: the window's size code (0x10a90) is not the expected code: no window_fit");
-	else
-		log_printf("window: a window that does not fit on the screen gets a game resolution that does (window_fit)");
+		log_printf("window: the window's size code (0x10a90) is not the expected code: no window_fit and no upscale_quality");
+	else {
+		if (fit_on)
+			log_printf("window: a window that does not fit on the screen gets a game resolution that does (window_fit)");
+		if (quality)
+			log_printf("window: upscale_quality=%s: the game renders %dx%d for the %dx%d output", settings_upscale_quality_name(settings_upscale_quality()), qw, qh,
+					   settings_upscale_width(), settings_upscale_height());
+	}
 }
 #else
 static void window_fit_install(void)
