@@ -33,6 +33,10 @@ int nat12_qa_cpu_on(void);
 // how many times the constant ring was started again (a flush that waited for the GPU, a new frame): constants uploaded in another epoch may have been written over
 unsigned nat12_ring_epoch(nat_device *d);
 void nat12_qa_cpu_add(int part, long long ticks);
+// QA (MW2COOP_HITCHLOG=<ms>, 2026-12-02, owner: "the stutters come when the camera turns"): what a frame longer than <ms> made that was new to it. kind 0: a pipeline state
+// (natdraw12.c), 1: a shader from the disk cache, 2: a shader compiled; ticks: QueryPerformanceCounter ticks it took. nat12_qa_hitch_on: 0 when the log is off.
+int nat12_qa_hitch_on(void);
+void nat12_qa_hitch_add(int kind, long long ticks);
 // the frame's upload memory for constants and the like: 256-byte aligned, valid until the GPU is done with the frame; NULL when the frame's ring is full (nat12_flush and ask again)
 void *nat12_upload_alloc(nat_device *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *gpu);
 // shader-visible descriptor rings of the frame (count descriptors, contiguous): NULL when full. The heaps are set on the list by nat12_set_heaps.

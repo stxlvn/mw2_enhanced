@@ -213,6 +213,12 @@ main()
 		case "shadowcheck":
 			shadowcheck();
 			break;
+		case "turnspin":
+			turnspin();
+			break;
+		case "hudshow":
+			hudshow();
+			break;
 		case "frags":
 			frags();
 			break;
@@ -8199,6 +8205,50 @@ qa_stand_at_table( player, at )
 // 15 s.
 // The trainer's frag box (owner, 2026-10-29: grenades could not be picked up in the split screen): each player in turn stands at the box, looks at it and presses Use; his frag count
 // must go up (start the level at the frags with "set start frag")
+// turnspin - (any level, native split screen) both players turn on the spot, 6 degrees every 0.05 s (a full turn in 3 s), for 60 s, so a run's log shows what the
+//            frames make that is new while the view turns (owner, 2026-12-02: "the stutters come when the camera turns"; MW2COOP_HITCHLOG on DirectX 12, perflog on D3D9)
+turnspin()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	report( "turnspin: both players turn for 60 s" );
+	for ( i = 0; i < 1200; i++ )
+	{
+		foreach ( n, player in level.players )
+		{
+			a = player GetPlayerAngles();
+			player SetPlayerAngles( ( 0, a[ 1 ] + 6 + n, 0 ) );
+		}
+		wait 0.05;
+	}
+	report( "turnspin: done" );
+}
+
+// hudshow - (any level with m4_grunt, native split screen) both players get the M4 and the HUD's fades go off, the ammo count changing every 2 s, so the frames
+//            show where each half's ammo, stance, compass and the level's own action slots are drawn (owner, 2026-12-02: the split HUD against the Xbox 360's)
+hudshow()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	// the HUD's fades off for the frames (they are saved dvars: a "set" before the map does not reach them)
+	SetSavedDvar( "hud_fade_ammodisplay", 0 );
+	SetSavedDvar( "hud_fade_compass", 0 );
+	SetSavedDvar( "hud_fade_stance", 0 );
+	SetSavedDvar( "hud_fade_offhand", 0 );
+	foreach ( player in level.players )
+	{
+		player GiveWeapon( "m4_grunt" );
+		player GiveMaxAmmo( "m4_grunt" );
+		player SwitchToWeapon( "m4_grunt" );
+	}
+	report( "hudshow: both players have the M4, the HUD's fades are off" );
+	// the ammo count changes every 2 s, so it stays shown however the fades are set
+	for ( i = 0; i < 30; i++ )
+	{
+		wait 2;
+		foreach ( player in level.players )
+			player SetWeaponAmmoClip( "m4_grunt", 30 - ( i % 3 ) );
+	}
+}
+
 frags()
 {
 	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );

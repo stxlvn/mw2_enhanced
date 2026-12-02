@@ -1942,10 +1942,12 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 	return ok;
 }
 
+static void qa_hitch_present(nat_device *d); // (QA, MW2COOP_HITCHLOG: below, by the shaders)
 int nat_present(nat_device *d)
 {
 	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
+	qa_hitch_present(d);
 	{ // QA (MW2COOP_FRAMETIME=1): every 10 s, what was done instead of waiting for the GPU in the middle of frames (the waits themselves: nat12_flush's log)
 		static int on = -1;
 		static ULONGLONG t0;
@@ -2604,9 +2606,58 @@ uint64_t nat12_shader_id(const nat_shader *s) { return s ? s->id : 0; }
 // third slot of every COM object's table
 void nat12_release_later(nat_device *d, void *object) { gc_add(d, (ID3D12Resource *)object); }
 
+static struct {
+	volatile LONG64 ticks[3];
+	volatile LONG n[3];
+	LONGLONG last; // the last present's QueryPerformanceCounter
+	int ms;	       // MW2COOP_HITCHLOG (-1: not read yet, 0: off)
+	unsigned logged;
+} QAH = {{0}, {0}, 0, -1, 0};
+int nat12_qa_hitch_on(void)
+{
+	if (QAH.ms < 0) {
+		const char *v = getenv("MW2COOP_HITCHLOG");
+		QAH.ms = v ? (atoi(v) > 0 ? atoi(v) : 25) : 0;
+	}
+	return QAH.ms;
+}
+void nat12_qa_hitch_add(int kind, long long ticks)
+{
+	if (kind < 0 || kind > 2 || !nat12_qa_hitch_on())
+		return;
+	InterlockedAdd64(&QAH.ticks[kind], ticks);
+	InterlockedIncrement(&QAH.n[kind]);
+}
+// at each present: a frame longer than MW2COOP_HITCHLOG ms is logged with what it made that was new (up to 300 lines)
+static void qa_hitch_present(nat_device *d)
+{
+	if (!nat12_qa_hitch_on())
+		return;
+	LARGE_INTEGER now, f;
+	QueryPerformanceCounter(&now);
+	QueryPerformanceFrequency(&f);
+	const double ms = QAH.last ? (double)(now.QuadPart - QAH.last) * 1000.0 / (double)f.QuadPart : 0.0;
+	QAH.last = now.QuadPart;
+	double t[3];
+	LONG n[3];
+	for (int k = 0; k < 3; k++) {
+		t[k] = (double)InterlockedExchange64(&QAH.ticks[k], 0) * 1000.0 / (double)f.QuadPart;
+		n[k] = InterlockedExchange(&QAH.n[k], 0);
+	}
+	if (ms >= (double)QAH.ms && QAH.logged < 300 && nat_log_hook) {
+		QAH.logged++;
+		nat_log_hook("native12: hitch %.1f ms at present %u: %ld new pipeline states (%.1f ms), %ld shaders from the disk cache (%.1f ms), %ld compiled (%.1f ms)", ms,
+			     d->presents, (long)n[0], t[0], (long)n[1], t[1], (long)n[2], t[2]);
+	}
+}
+
 nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, char *err, size_t err_size)
 {
 	(void)d;
+	LARGE_INTEGER qa_t0;
+	if (nat12_qa_hitch_on())
+		QueryPerformanceCounter(&qa_t0);
+	int qa_compiled = 0;
 	if (!load_compiler()) {
 		set_err(err, err_size, "d3dcompiler_47.dll %lu", 0);
 		return NULL;
@@ -2628,9 +2679,15 @@ nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, cha
 		}
 	}
 	if (!code) {
+		qa_compiled = 1;
 		hr = p_compile(hlsl, strlen(hlsl), "nat", NULL, NULL, "main", is_vs ? "vs_5_0" : "ps_5_0", D3DCOMPILE_ENABLE_STRICTNESS | (1 << 14), 0, &code, &msgs);
 		if (SUCCEEDED(hr) && code)
 			nc_store(hlsl, is_vs, blob_ptr(code), blob_size(code));
+	}
+	if (nat12_qa_hitch_on()) {
+		LARGE_INTEGER qa_t1;
+		QueryPerformanceCounter(&qa_t1);
+		nat12_qa_hitch_add(qa_compiled ? 2 : 1, qa_t1.QuadPart - qa_t0.QuadPart);
 	}
 	if (FAILED(hr) || !code) {
 		if (err && err_size)

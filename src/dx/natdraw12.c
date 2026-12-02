@@ -710,10 +710,17 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	pd.RTVFormats[0] = rtvf;
 	pd.DSVFormat = dsvf;
 	pd.SampleDesc.Count = samples ? samples : 1;
+	LARGE_INTEGER qa_t0, qa_t1;
+	if (nat12_qa_hitch_on())
+		QueryPerformanceCounter(&qa_t0);
 	if (FAILED(ID3D12Device_CreateGraphicsPipelineState(d->d3d, &pd, &IID_ID3D12PipelineState, (void **)&o))) {
 		snprintf(d->err, sizeof(d->err), "pipeline state (%d elements)", n);
 		kc_put(&d->pso, key, (void *)1);
 		return NULL;
+	}
+	if (nat12_qa_hitch_on()) {
+		QueryPerformanceCounter(&qa_t1);
+		nat12_qa_hitch_add(0, qa_t1.QuadPart - qa_t0.QuadPart);
 	}
 	kc_put(&d->pso, key, o);
 	d->n_states++;

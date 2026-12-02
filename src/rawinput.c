@@ -1,8 +1,8 @@
 // Raw mouse input: the game reads its mouse by the cursor (GetCursorPos each frame, the difference from the window's centre, then SetCursorPos back to the centre: the poll at rva
 // 0x28ed00), so the view turns by what Windows has made of the movement (pointer speed, "enhance pointer precision") and by whatever the cursor could not do at a screen edge.
 // Here a thread of its own registers the mouse for raw input and sums the movement; the poll's call of the consumer of the mouse movement (rva 0xcfc30, at 0x28ee87: x, y, dx, dy)
-// gets the raw movement in place of the cursor's. The cursor handling stays as the game has it (menus read x and y). When no raw movement came while the cursor moved (a remote
-// desktop sends absolute positions only) the cursor's delta is used.
+// gets the raw movement in place of the cursor's. The cursor handling stays as the game has it (menus read x and y). When no raw movement has come for 2 s while the cursor moves
+// (a remote desktop sends absolute positions only) the cursor's delta is used.
 // [input] rawmouse=0 in settings.ini keeps the game's own way.
 #include <windows.h>
 #include <stdint.h>
@@ -17,6 +17,8 @@
 #define MOUSE_POLL_CALL XR(0x28ee87)
 static volatile LONG raw_dx, raw_dy;
 static volatile LONG raw_events;
+static volatile LONG raw_last_tick; // GetTickCount of the last raw movement (0: none yet)
+static volatile LONG raw_cursor_only; // polls with the cursor moved and no raw event yet, counted as no movement (QA: inputlog)
 static uint64_t (*consumer_original)(int, int, int, int);
 
 static LRESULT CALLBACK raw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
@@ -29,6 +31,7 @@ static LRESULT CALLBACK raw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 			InterlockedAdd(&raw_dx, in.data.mouse.lLastX);
 			InterlockedAdd(&raw_dy, in.data.mouse.lLastY);
 			InterlockedIncrement(&raw_events);
+			InterlockedExchange(&raw_last_tick, (LONG)(GetTickCount() | 1));
 		}
 		return 0;
 	}
@@ -38,6 +41,8 @@ static LRESULT CALLBACK raw_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 static DWORD WINAPI raw_thread(LPVOID unused)
 {
 	(void)unused;
+	// above the game's threads: under a full CPU the raw events of a poll came a frame late (a turn in steps); the thread only adds numbers
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 	WNDCLASSA wc = {0};
 	wc.lpfnWndProc = raw_proc;
 	wc.hInstance = GetModuleHandleA(NULL);
@@ -69,10 +74,18 @@ static uint64_t consumer(int x, int y, int dx, int dy)
 	if (last_poll && now - last_poll > 250)
 		rdx = rdy = 0;
 	last_poll = now;
-	if (events != seen)
+	// The raw movement is the mouse's: a poll that got none moved by none, also when the cursor has moved. Windows moves the cursor before this thread hears the raw events of the
+	// same movement, so in a fast turn a poll could see the cursor's delta (with the pointer speed and acceleration on it) and the next poll the raw events of that movement
+	// again: the view jumped (owner, 2026-12-02: "the stutters come when I turn the mouse very fast"). The cursor stands in only when no raw movement has come for 2 s.
+	const DWORD last_raw = (DWORD)raw_last_tick;
+	const int raw_alive = last_raw && now - last_raw < 2000;
+	if (events != seen || raw_alive) {
+		if (events == seen && (cursor_dx || cursor_dy))
+			InterlockedIncrement(&raw_cursor_only);
 		dx = (int)rdx, dy = (int)rdy;
+	}
 	if (inputlog_on() && (rdx || rdy || cursor_dx || cursor_dy))
-		inputlog("RAW,%ld,%ld,%ld,%d,%d,%d,%d", (long)events, (long)rdx, (long)rdy, cursor_dx, cursor_dy, dx, dy);
+		inputlog("RAW,%ld,%ld,%ld,%d,%d,%d,%d,%ld", (long)events, (long)rdx, (long)rdy, cursor_dx, cursor_dy, dx, dy, (long)raw_cursor_only);
 	seen = events;
 	return consumer_original(x, y, dx, dy);
 }

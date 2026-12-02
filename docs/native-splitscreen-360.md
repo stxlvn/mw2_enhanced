@@ -866,3 +866,21 @@ The engine audit of 2026-11-17 (one-player state that player 2 hits) left three 
   321 / 321 starts a second in contexts 0 / 1 (nearly all of context 1's 930 starts a second). Context 1 now skips the call at 0x2808c1 (`vehupd1`; 32-bit: the call
   of VA 0x662730 at VA 0x42771a, iw4x-sp 0x3108a). After: context 1 starts no world sound at all on 64-bit; on 32-bit the idle was already muted by the turret spin
   hook (caller 0x8879b), and the second update is gone there too. The frames of both halves show the sleds as before.
+
+### The HUD's corner against the Xbox 360 again: the stance figure (2026-12-02, owner: "align the split screen HUD, compare it with the Xbox 360's")
+
+Reference: a 16:9 capture of the console's Spec Ops split screen (YouTube) next to the mod's frames at the same size, and the console's own menu rectangles
+(`local/xbox360-ref/hud_ss_items.txt`) drawn over the mod's frames with the engine's alignment functions (rva `0xda940` / `0xdab20`: 8 / 9 / 10 the adjustable rectangle's
+left / centre / right, 2 the viewport's centre, 0 the 4:3 area's left) and each half's placement as the game set it (`[native] hudlog=1` now logs it once per half).
+The ammo count, its bar, the grenades and the compass already stood where the console has them (the "527" of the capture and the mod's "630" at the same x and y of a
+console view box, 1600 x 900). The stance figure did not: it stood at the left of each half. Its item's rectClient is aligned to the 4:3 area's left (alignment 0; in the
+single picture the figure is at the bottom left), and the layout wrote only the vertical alignment, so the console's offsets put it near the half's left edge. Now both
+alignments are 10 and it is at the console's `stance_ss` place (-196, -88 from the corner): right of the ammo count, the grenades under it.
+
+The action slots stay in the PC's row at the bottom centre. The console's d-pad cross (`dpad_ss`: up -81 -79, down -81 -26, left -111 -51, right -51 -51) was built and
+checked on Invasion (the PC moves its slots along the row with `exp rect` expressions, so the items needed absolute places with those expressions off while split), and taken
+out again: the owner did not want it.
+
+Checked (64-bit, 1600 x 900): Trainer with the M4 (`mw2coop_qa hudshow`: the HUD's fades off through `SetSavedDvar`, the ammo count changing every 2 s) shows the figure
+right of the ammo in both halves, on D3D9 (the console's view boxes) and on DirectX 12 with DLSS (the boxes). Not checked in a game: the full-width halves after the last
+build, the 32-bit and iw4x-sp builds (both build).

@@ -3026,6 +3026,17 @@ static void place_client_set(int bottom, int whole)
 			pl[26] = (pl[8] - pl[0] * 640.0f) * 0.5f; // the free width left and right of the 4:3 area (0xdb0b0: (w - 4:3 width) * 0.5)
 		}
 	}
+	if (CFG_ONCE("hudlog", 0)) { // QA: the placement as the half's 2D gets it (scales, viewport, viewable and adjustable rectangles, virtual and real), once per half and kind
+		static int told[4];
+		const int kind = (whole ? 2 : 0) + (bottom ? 1 : 0);
+		if (!told[kind]++) {
+			char line[600];
+			int len = 0;
+			for (int i = 0; i < 27; i++)
+				len += snprintf(line + len, sizeof(line) - (size_t)len, "%s%g", i ? " " : "", (double)pl[i]);
+			log_printf("native: hudlog: placement of the %s: %s", whole ? (bottom ? "whole (bottom)" : "whole") : bottom ? "bottom half" : "top half", line);
+		}
+	}
 }
 // [native] smoothlog=1: how evenly the camera of each view moves from one draw to the next while it walks (the draws in a row that did not move although it did, the speed per draw)
 static void smooth_sample(int k)
@@ -6847,6 +6858,7 @@ typedef struct {
 	float dx, dy, w;  // the move; w > 0: the new width
 	int align_v;	  // >= 0: the new vertical alignment
 	float scale;	  // > 0: the new text scale
+	int align;	  // > 0: the new horizontal and vertical alignment of the rect and the rectClient (10: the adjustable rectangle's right / bottom edge, as the HUD's corner items)
 } hud_move_t;
 static const hud_move_t hud_moves[] = {
     {"weaponinfo", 0, -347.333f, -74.6667f, -19.333f, 1.333f, 0, -1, 0}, // the bar under the weapon's name moves less than the rest
@@ -6857,7 +6869,10 @@ static const hud_move_t hud_moves[] = {
     {"weaponinfo", 13, -135.333f, -46, -88.6667f, 22.6667f, 0, -1, 0},	  // stock ammo count (121): lower than on the full screen HUD
     {"weaponinfo", 14, -103.333f, -52.6667f, -88.6667f, 2, 0, -1, 0},	  // the line under the weapon's name (81)
     {"compassv2", -1, -86, -74.6667f, -20, 0, 0, -1, 0},
-    {"stance", -1, -84, -76, -20, 0, 0, -1, 0}, // (the PC draws the stance inside the compass, not above the ammo as the console: it moves with the compass)
+    // the stance figure between the ammo count and the grenades, as the console's stance_ss (-196, -88 from the corner). The full screen HUD has it at the bottom left: its item's
+    // rectClient is aligned to the 4:3 area's left edge (0), so only the vertical alignment was set before and the figure stood at the half's left (2026-12-02 frames): both now 10.
+    {"stance", -1, -84, -76, -112, -12, 0, -1, 0, 10},
+    // (the action slots stay in the PC's row at the bottom centre: the console's d-pad cross, dpad_ss, was tried on 2026-12-02 and the owner did not want it)
     {"reload", 0, -50, -20, 110, -12, 200, -1, 0.5833f}, // "Low ammo" / "Reload": right of the cross hair, bigger
     {"cursorhints", 0, 0, 70, 0, -42, 0, -1, 0},		      // "Press [Use] to ...": nearer the cross hair
     {"mantlehint", 0, 0, 126, 0, -46, 0, -1, 0},
@@ -6873,6 +6888,7 @@ typedef struct {
 	uint8_t was_av, now_av, cwas_av, now_av_client;
 	uint8_t center_hint;
 	float was_scale, now_scale;
+	uint8_t abs; // the move sets both alignments (align > 0)
 } hud_slot_t;
 static hud_slot_t hud_slots[64];
 static int hud_nslots, hud_applied;
@@ -7021,6 +7037,11 @@ static void hud_apply(void)
 				s->now_av_client = s->now_av;
 			}
 			s->now_scale = mv->scale > 0 ? mv->scale : s->was_scale;
+			s->abs = mv->align > 0;
+			if (s->abs) {
+				s->now_ah = s->cnow_ah = (uint8_t)mv->align;
+				s->now_av = s->now_av_client = (uint8_t)mv->align;
+			}
 		}
 		moved_menus++;
 	}
@@ -7068,11 +7089,15 @@ static void hud_write(void)
 		if (near_f(cl[0], s->cwas[0]) && near_f(cl[1], s->cwas[1])) {
 			cl[0] = s->cnow[0], cl[1] = s->cnow[1], cl[2] = s->cnow[2];
 			s->item[ITEM_RECT_CLIENT + 0x11] = s->center_hint ? s->now_av_client : s->now_av;
+			if (s->abs)
+				s->item[ITEM_RECT_CLIENT + 0x10] = s->cnow_ah;
 			*(float *)(s->item + ITEM_TEXT_SCALE) = s->now_scale;
 		}
 		if (near_f(rc[0], s->was[0]) && near_f(rc[1], s->was[1])) {
 			rc[0] = s->now[0], rc[1] = s->now[1], rc[2] = s->now[2];
 			s->item[ITEM_RECT_ALIGN_V] = s->now_av;
+			if (s->abs)
+				s->item[ITEM_RECT_ALIGN_H] = s->now_ah;
 		}
 		hud_hint_align_write(s);
 	}
@@ -7085,11 +7110,15 @@ static void hud_restore(void)
 		if (near_f(cl[0], s->cnow[0]) && near_f(cl[1], s->cnow[1])) {
 			cl[0] = s->cwas[0], cl[1] = s->cwas[1], cl[2] = s->cwas[2];
 			s->item[ITEM_RECT_CLIENT + 0x11] = s->center_hint ? s->cwas_av : s->was_av;
+			if (s->abs)
+				s->item[ITEM_RECT_CLIENT + 0x10] = s->cwas_ah;
 			*(float *)(s->item + ITEM_TEXT_SCALE) = s->was_scale;
 		}
 		if (near_f(rc[0], s->now[0]) && near_f(rc[1], s->now[1])) {
 			rc[0] = s->was[0], rc[1] = s->was[1], rc[2] = s->was[2];
 			s->item[ITEM_RECT_ALIGN_V] = s->was_av;
+			if (s->abs)
+				s->item[ITEM_RECT_ALIGN_H] = s->was_ah;
 		}
 		hud_hint_align_restore(s);
 	}
