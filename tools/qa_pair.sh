@@ -16,6 +16,7 @@ export MW2COOP_NOUPNP=${MW2COOP_NOUPNP-1}
 #                      Set on the host only: the client gets it from the host's launch packet.
 #   MW2COOP_HOST_CMDS  extra host lines run in the lobby right before coopLaunch, ";"-separated
 #                      (e.g. what the difficulty popup runs, to pick a difficulty on the host only)
+#   MW2COOP_QA_MIXED   1: run even when the two copies' scripts, patches or DLL differ (refused by default)
 SCEN=${1:?scenario}; START=${2:-}; LEVEL_S=${3:-60}; MAP=${4:-trainer}
 GOD=${MW2COOP_GOD:-1}
 [ "$SCEN" = "restart" ] && GOD=0
@@ -37,6 +38,33 @@ for d in "$A" "$B"; do
 		exit 1
 	fi
 done
+# both copies must run the same mod: a copy whose scripts or patches come from an older deploy (only winmm.dll swapped in by hand) makes the pair diverge
+# from the first frame, which looks like a sync bug (2026-12-02: mw2-32-b kept older scripts, and every 32-bit pair "diverged" until deploy.sh ran on both).
+# The DLL and its address file are compared when both sides have the same bits. MW2COOP_QA_MIXED=1 runs a pair with different mod content on purpose.
+if [ "$MW2COOP_QA_MIXED" != 1 ]; then
+	same="mw2coop/scripts mw2coop/patches mw2coop/missions.csv"
+	if [ "$HB" = "$CB" ]; then
+		case "$HB" in 32) same="$same winmm.dll mw2coop/addresses-x86.txt" ;; *) same="$same winmm.dll mw2coop/addresses-x64.txt" ;; esac
+	fi
+	bad=""
+	for p in $same; do
+		[ -e "$A/$p" ] || [ -e "$B/$p" ] || continue
+		if [ -d "$A/$p" ] || [ -d "$B/$p" ]; then
+			d=$(diff -rq "$A/$p" "$B/$p" 2>&1 | sed -e "s|$A/|host's |g" -e "s|$B/|client's |g" | head -5)
+		elif cmp -s "$A/$p" "$B/$p"; then
+			d=""
+		else
+			d="$p is not the same file in both copies"
+		fi
+		[ -n "$d" ] && bad="$bad
+$d"
+	done
+	if [ -n "$bad" ]; then
+		echo "REFUSED: $(basename "$A") and $(basename "$B") run different mod content, and such a pair diverges from the first frame:$bad"
+		echo "Run deploy.sh for both copies (MW2COOP_BITS=32 for the 32-bit ones), or set MW2COOP_QA_MIXED=1 to test different versions on purpose."
+		exit 1
+	fi
+fi
 HERE=$(cd "$(dirname "$0")" && pwd -W)
 # a copy left from an earlier run (a crashed one keeps its window) holds the ports, the log and winmm.dll
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/close_test_copies.ps1" -Root "$(cygpath -w "$ROOT")" | tr -d '\r'
