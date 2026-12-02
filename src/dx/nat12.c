@@ -161,6 +161,7 @@ struct nat_device {
 	unsigned fidx;
 	ID3D12GraphicsCommandList *list;
 	unsigned list_gen;
+	unsigned ring_epoch; // begin_list: the constant ring starts again
 	int heaps_set;
 	int cmds; // commands recorded since the list was reset
 	// copy queue (texture uploads): batched, see nat_image_upload
@@ -264,6 +265,7 @@ static void begin_list(nat_device *d)
 	ID3D12CommandAllocator_Reset(d->alloc[d->fidx]);
 	ID3D12GraphicsCommandList_Reset(d->list, d->alloc[d->fidx], NULL);
 	d->list_gen++;
+	d->ring_epoch++;
 	d->cmds = 0;
 	d->heaps_set = 0;
 	d->ring_off = 0;
@@ -389,7 +391,7 @@ static void ts_collect(nat_device *d)
 			TS.present_ms = TS.alloc_ms = TS.present_call_ms = TS.submit_ms = TS.frame_ms = 0;
 			TS.waits = 0;
 			TS.wait_ms = 0;
-			for (int r = 0; r < 8; r++) {
+			for (int r = 0; r < 16; r++) { // (the 16 longest segments: the upscaler's steps among the world's)
 				int best = -1;
 				for (unsigned a = 0; a < TS.nagg; a++)
 					if (TS.agg[a].ms > 0 && (best < 0 || TS.agg[a].ms > TS.agg[best].ms))
@@ -428,7 +430,22 @@ static void ts_submit(nat_device *d)
 static struct { // QA (MW2COOP_FRAMETIME=1): what the render thread did instead of waiting for the GPU in the middle of a frame, logged every 10 s from the present
 	unsigned kicks, heap_switches, heap_flushes;
 	volatile LONG offthread_polls;
+	long long cpu[3]; // the upscaler's CPU time (nat12_qa_cpu_add), QueryPerformanceCounter ticks
+	unsigned presents;
 } QAC;
+static int qa_cpu = -1;
+unsigned nat12_ring_epoch(nat_device *d) { return d->ring_epoch; }
+int nat12_qa_cpu_on(void)
+{
+	if (qa_cpu < 0)
+		qa_cpu = getenv("MW2COOP_FRAMETIME") != NULL;
+	return qa_cpu;
+}
+void nat12_qa_cpu_add(int part, long long ticks)
+{
+	if (part >= 0 && part < 3)
+		QAC.cpu[part] += ticks;
+}
 
 static void upload_gpu_wait(nat_device *d);
 static void submit(nat_device *d, int wait_idle)
@@ -1808,11 +1825,14 @@ static int up_stage(nat_device *d, int view, const long rect_in[4])
 				noclamp = getenv("MW2COOP_RCAS_NOCLAMP") != NULL;
 			const float k0[8] = {sharp, 1.0f / (float)ow, 1.0f / (float)oh, 0.0f, noclamp ? 0.0f : (float)orect[0], noclamp ? 0.0f : (float)orect[1],
 								 (float)((noclamp ? (long)ow : orect[2]) - 1), (float)((noclamp ? (long)oh : orect[3]) - 1)};
-			if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[0]) && pass12(d, 1, d->up_img[0], k0, 2, d->up_img[1], NULL, 0, ifmt, ow, oh, &part)) {
+			if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[0]) && (nat12_gpu_mark(d, "up: RCAS"), 1) &&
+			    pass12(d, 1, d->up_img[0], k0, 2, d->up_img[1], NULL, 0, ifmt, ow, oh, &part)) {
+				nat12_gpu_mark(d, "2D (after the upscale)");
 				d->up_done |= 1u << view;
 				return 1;
 			}
 		} else if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[1])) {
+			nat12_gpu_mark(d, "2D (after the upscale)");
 			d->up_done |= 1u << view;
 			return 1;
 		}
@@ -1841,7 +1861,14 @@ int nat_fx_mark(nat_device *d, int view, const long rect[4], int after)
 	}
 	if (!src)
 		return 0;
-	return natfsr3_fx(d, view, rect, src, after);
+	if (!nat12_qa_cpu_on())
+		return natfsr3_fx(d, view, rect, src, after);
+	LARGE_INTEGER a, b;
+	QueryPerformanceCounter(&a);
+	const int r = natfsr3_fx(d, view, rect, src, after);
+	QueryPerformanceCounter(&b);
+	nat12_qa_cpu_add(1, b.QuadPart - a.QuadPart);
+	return r;
 }
 
 nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4])
@@ -1859,7 +1886,15 @@ nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4])
 		view = 0;
 	if (d->up_done & (1u << view))
 		return d->up_img[1];
-	return up_stage(d, view, rect) ? d->up_img[1] : NULL;
+	LARGE_INTEGER a, b;
+	if (nat12_qa_cpu_on())
+		QueryPerformanceCounter(&a);
+	const int ok = up_stage(d, view, rect);
+	if (nat12_qa_cpu_on()) {
+		QueryPerformanceCounter(&b);
+		nat12_qa_cpu_add(0, b.QuadPart - a.QuadPart);
+	}
+	return ok ? d->up_img[1] : NULL;
 }
 
 // the upscaled picture (with its 2D) and / or the HDR conversion into the back buffer; 0 when it cannot (the caller copies as usual)
@@ -1892,6 +1927,7 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 		src = d->resolved;
 	}
 	barrier_res(d, back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+	nat12_gpu_mark(d, "final pass to the back buffer");
 	int ok;
 	if (d->hdr_on) {
 		const float white = (float)(d->p.hdr_white > 0 ? d->p.hdr_white : 200), peak = (float)(d->p.hdr_peak > 0 ? d->p.hdr_peak : 600);
@@ -1916,9 +1952,19 @@ int nat_present(nat_device *d)
 		const ULONGLONG now = on ? GetTickCount64() : 0;
 		if (on && !t0)
 			t0 = now;
+		QAC.presents++;
 		if (on && now - t0 >= 10000 && nat_log_hook) {
 			nat_log_hook("native12: in %.0f s: %u submissions without a wait (polls from another thread: %ld), %u sampler heap switches, %u sampler heap flushes", (double)(now - t0) / 1000.0,
 						 QAC.kicks, (long)QAC.offthread_polls, QAC.heap_switches, QAC.heap_flushes);
+			if (d->up_on && QAC.presents) {
+				LARGE_INTEGER f;
+				QueryPerformanceFrequency(&f);
+				const double k = 1000.0 / (double)f.QuadPart / (double)QAC.presents;
+				nat_log_hook("native12: the upscaler's CPU time per frame: upscale %.3f ms, reactive mask %.3f ms, the draws' jitter and constants %.3f ms (%u frames)", (double)QAC.cpu[0] * k,
+							 (double)QAC.cpu[1] * k, (double)QAC.cpu[2] * k, QAC.presents);
+			}
+			memset(QAC.cpu, 0, sizeof(QAC.cpu));
+			QAC.presents = 0;
 			QAC.kicks = QAC.heap_switches = QAC.heap_flushes = 0;
 			InterlockedExchange(&QAC.offthread_polls, 0);
 			t0 = now;
@@ -2616,7 +2662,9 @@ nat_shader *nat_shader_from_sm3(nat_device *d, const uint32_t *code, size_t dwor
 	char *hlsl = NULL, why[160] = "";
 	int is_vs = 0;
 	// (alpha_test: bit 0 = the alpha test, bits 8..23 = SM3_SHADOW_MASK; the pixel shaders' constant buffers move to b3.. for the root signature)
-	if (!sm3_translate_vs(code, dwords, (alpha_test & 1 ? SM3_ALPHA_TEST : 0) | (alpha_test & 0xffff00) | SM3_D3D12, (const sm3_int_input *)int_inputs, nint_inputs, &hlsl, &is_vs, why, sizeof(why))) {
+	// (bit 24: SM3_VELOCITY, the moving objects' motion vectors: natdraw12.c nd_object_motion)
+	if (!sm3_translate_vs(code, dwords, (alpha_test & 1 ? SM3_ALPHA_TEST : 0) | (alpha_test & 0xffff00) | (alpha_test & 0x1000000 ? SM3_VELOCITY : 0) | SM3_D3D12,
+			       (const sm3_int_input *)int_inputs, nint_inputs, &hlsl, &is_vs, why, sizeof(why))) {
 		if (err && err_size)
 			snprintf(err, err_size, "translate: %s", why);
 		return NULL;

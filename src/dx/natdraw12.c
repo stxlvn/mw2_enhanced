@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #include "nat12x.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,6 +167,11 @@ struct nd_shader {
 	} var[32]; // the variants of one shader: a vertex shader per vertex declaration, a pixel shader per set of samplers that hold depth textures (hardware shadow maps)
 	int nvar;
 	int failed;
+	struct {
+		unsigned sig;
+		nat_shader *s;
+	} vel[8]; // the moving objects' velocity variants (SM3_VELOCITY), one per vertex declaration
+	int nvel, vel_failed;
 };
 
 nd_shader *nd_shader_create(nd *d, const uint32_t *code, size_t dwords)
@@ -188,6 +194,10 @@ void nd_shader_destroy(nd_shader *s)
 	for (int i = 0; i < s->nvar; i++) {
 		note_dead(nat12_shader_id(s->var[i].s));
 		nat_shader_destroy(s->var[i].s);
+	}
+	for (int i = 0; i < s->nvel; i++) {
+		note_dead(nat12_shader_id(s->vel[i].s));
+		nat_shader_destroy(s->vel[i].s);
 	}
 	free(s->code);
 	free(s);
@@ -215,6 +225,7 @@ struct nd {
 	float vp[6];
 	int scissor_on;
 	int vs_was_mod; // the last draw uploaded a jittered matrix
+	float vs_mod_last[4][4]; // its jittered c0..c3, as uploaded
 	RECT scissor;
 	unsigned stencil_ref, stencil_rmask, stencil_wmask;
 	nat_buffer *vb[4];
@@ -260,11 +271,12 @@ struct nd {
 #define RS_PS_B5 4
 #define RS_SRV 5
 #define RS_SMP 6
+#define RS_VS_B2 7 // the moving objects' velocity variants: the previous frame's first 16 vertex constants (nd_object_motion)
 
 static int make_root(nd *d)
 {
 	D3D12_DESCRIPTOR_RANGE rsrv = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 16, 0, 0, 0}, rsmp = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, 0, 0, 0};
-	D3D12_ROOT_PARAMETER p[7] = {0};
+	D3D12_ROOT_PARAMETER p[8] = {0};
 	const UINT regs[5] = {0, 1, 3, 4, 5};
 	const D3D12_SHADER_VISIBILITY vis[5] = {D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_PIXEL};
 	for (int i = 0; i < 5; i++) {
@@ -281,7 +293,10 @@ static int make_root(nd *d)
 	p[RS_SMP].DescriptorTable.NumDescriptorRanges = 1;
 	p[RS_SMP].DescriptorTable.pDescriptorRanges = &rsmp;
 	p[RS_SMP].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-	D3D12_ROOT_SIGNATURE_DESC rd = {7, p, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+	p[RS_VS_B2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+	p[RS_VS_B2].Descriptor.ShaderRegister = 2;
+	p[RS_VS_B2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+	D3D12_ROOT_SIGNATURE_DESC rd = {8, p, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
 	ID3DBlob *blob = NULL, *errs = NULL;
 	if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &errs))) {
 		if (errs)
@@ -293,9 +308,11 @@ static int make_root(nd *d)
 	return SUCCEEDED(hr);
 }
 
+static nd *g_nd; // the draw layer nd_object_motion works with (the renderer makes one)
 nd *nd_create(nat_device *dev, const nd_ops *ops)
 {
 	nd *d = calloc(1, sizeof(*d));
+	g_nd = d;
 	d->dev = dev;
 	d->d3d = nat12_device(dev);
 	d->list = nat12_list(dev);
@@ -781,6 +798,9 @@ static void *alloc_const(nd *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *va)
 	return nat12_upload_alloc(d->dev, size, va);
 }
 
+static void mv_record(nd *d, const ng_state *g, nd_shader *vsg, const nd_decl *decl, const D3D12_VERTEX_BUFFER_VIEW vbv[4], const D3D12_INDEX_BUFFER_VIEW *ibv, int base_vertex,
+		      unsigned start_index, unsigned prim_count, const D3D12_VIEWPORT *vp, const state11_t *st);
+int nd_mv_on; // natfsr3.c: the moving objects' motion vectors are wanted (the draws of the views are recorded)
 static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned start_index, unsigned prim_count)
 {
 	d->err[0] = 0;
@@ -899,24 +919,41 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		ps_dirty |= g->ps_dirty[i] != 0;
 	}
 	const unsigned vs_need = nat12_shader_nconst(vs) * 16, ps_need = ps ? nat12_shader_nconst(ps) * 16 : 16;
-	float vsj[256][4];
+	// FSR 3 / DLSS: the hook remembers the world matrix of this draw and jitters c0..c3, the only registers it changes, in a copy of those four (until 2026-12-02 all 256
+	// registers were copied for every draw, and every jittered draw uploaded its constants again even when neither they nor the jitter had changed)
+	float vsj[4][4];
 	int vs_mod = 0;
 	if (ng_cam_wanted) // SSAO: the frame's world camera
 		ng_cam_note(g->vs_c);
-	if (ng_draw_hook) { // FSR 3: the world matrix of this draw is remembered and uploaded with its jitter
+	LARGE_INTEGER qa0;
+	const int qa = ng_draw_hook && nat12_qa_cpu_on();
+	if (qa)
+		QueryPerformanceCounter(&qa0);
+	if (ng_draw_hook) {
 		memcpy(vsj, g->vs_c, sizeof(vsj));
 		vs_mod = ng_draw_hook(g->vs_c, vsj);
 	}
-	if (vs_dirty || !d->cb_vs_va || vs_need > d->cb_vs_n || vs_mod || d->vs_was_mod) {
+	const int same_mod = vs_mod && d->vs_was_mod && !memcmp(vsj, d->vs_mod_last, sizeof(vsj)); // (the last upload has these jittered rows)
+	if (vs_dirty || !d->cb_vs_va || vs_need > d->cb_vs_n || (vs_mod && !same_mod) || (!vs_mod && d->vs_was_mod)) {
 		void *p = alloc_const(d, vs_need, &d->cb_vs_va);
-		if (p)
-			memcpy(p, vs_mod ? (const void *)vsj : (const void *)g->vs_c, vs_need < sizeof(g->vs_c) ? vs_need : sizeof(g->vs_c));
+		if (p) {
+			memcpy(p, g->vs_c, vs_need < sizeof(g->vs_c) ? vs_need : sizeof(g->vs_c));
+			if (vs_mod)
+				memcpy(p, vsj, vs_need < sizeof(vsj) ? vs_need : sizeof(vsj));
+		}
 		d->cb_vs_n = vs_need;
 		memset(g->vs_dirty, 0, sizeof(g->vs_dirty));
 		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, d->cb_vs_va);
 		d->n_uploads++;
 	}
+	if (vs_mod)
+		memcpy(d->vs_mod_last, vsj, sizeof(vsj));
 	d->vs_was_mod = vs_mod;
+	if (qa) {
+		LARGE_INTEGER qa1;
+		QueryPerformanceCounter(&qa1);
+		nat12_qa_cpu_add(2, qa1.QuadPart - qa0.QuadPart);
+	}
 	if (ps_dirty || !d->cb_ps_va || ps_need > d->cb_ps_n) {
 		void *p = alloc_const(d, ps_need, &d->cb_ps_va);
 		if (p)
@@ -987,6 +1024,10 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	D3D12_INDEX_BUFFER_VIEW ibv = {nat12_buffer_address(d->ib), nat12_buffer_size(d->ib), d->ib32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
 	ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &ibv);
 	nat12_buffer_used(d->dev, d->ib);
+	// (alpha tested ones too: near, the escalators' steps are, with their grooves cut out; the velocity pass covers the cut-outs as well, where what shows is mostly the same object)
+	if (nd_mv_on && ng_draw_view >= 0 && vs_mod && !st.blend_enable && st.z_enable && ts <= 1 && rt == nat12_scene_image(d->dev) &&
+	    ds == nat12_scene_depth_image(d->dev))
+		mv_record(d, g, vsg, decl, vbv, &ibv, base_vertex, start_index, prim_count, &vp, &st);
 	ID3D12GraphicsCommandList_DrawIndexedInstanced(d->list, prim_count * 3, 1, start_index, base_vertex, 0);
 	d->n_draws++;
 	return 1;
@@ -1512,3 +1553,336 @@ int nd_grade(nd *d, const nd_rect *r, const float k[12])
 	return ok;
 }
 #endif
+
+
+// ------------------------------------------------------------------------------------------------------------------------------------------------------------------ the moving objects' motion
+// (2026-12-02, owner: "study the mods that add DLSS / FSR to games without motion vectors, and do as they do"). The upscalers get the camera's motion vectors (natfsr3.c), exact for
+// the still world; what moves by itself (the escalators' steps, doors, vehicles, the weapon in the hands) had only them and the image-based refinement, whose block search found false
+// matches on repeating patterns (the steps: squares of 8 x 8 pixels, owner 2026-12-02: "the escalators look bad"). As RTX Remix does (rtx_instance_manager.cpp: an instance's
+// previous object-to-world transform, an instance matched to the previous frame's by its geometry and the nearest transform), every 3D draw of a view is recorded with its
+// geometry and its first vertex constants (c0..c3 the view-projection, c4..c7 the object's matrix, camera relative); at the view's upscale each one is matched to the previous
+// frame's draw of the same geometry nearest to it in the world, and the ones that moved are drawn again into a velocity image with their vertex shader's velocity variant
+// (sm3.c SM3_VELOCITY: the shader run with this frame's constants and with the previous frame's), depth tested against the scene. natfsr3.c's camera vectors take those pixels.
+// Skinned models (the soldiers: skinned on the CPU into a buffer that changes every frame) are not matched: they keep the camera's vectors and the refinement.
+#define MV_MAX 4096
+typedef struct {
+	uint64_t key; // the geometry: its buffers' places, the index range, the declaration
+	float c[16][4]; // c0..c15 as the engine set them (no jitter): the matching, and the next frame's "previous" constants
+	double t[3]; // the object's place in the world (set at the pass: the camera-relative translation + the eye)
+	D3D12_GPU_VIRTUAL_ADDRESS cb_vs, cb_ints; // the draw's uploaded vertex constants (with the jitter) and its integer constants
+	unsigned epoch; // the constant ring's epoch of cb_vs (nat12_ring_epoch)
+	D3D12_VERTEX_BUFFER_VIEW vbv[4];
+	D3D12_INDEX_BUFFER_VIEW ibv;
+	int base_vertex;
+	unsigned start_index, prim_count;
+	nd_shader *vsg;
+	const nd_decl *decl;
+	D3D12_VIEWPORT vp;
+	int cull, zfunc;
+} mv_rec;
+typedef struct {
+	uint64_t key;
+	int i;
+} mv_pair;
+static struct {
+	mv_rec rec[2][2][MV_MAX]; // [view][this frame's / the previous frame's (by cur)][...]
+	int n[2][2];
+	mv_pair sorted[2][MV_MAX]; // the previous frame's records of each view, by key
+	int nsorted[2];
+	int cur[2]; // which half is this frame's
+	unsigned dropped, drawn, matched, still, new_ones, passes, stale;
+	nat_shader *ps;
+	int ps_failed;
+} MV;
+
+static uint64_t mv_hash(uint64_t h, uint64_t v)
+{
+	h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+	return h * 0x100000001b3ull;
+}
+
+static void mv_record(nd *d, const ng_state *g, nd_shader *vsg, const nd_decl *decl, const D3D12_VERTEX_BUFFER_VIEW vbv[4], const D3D12_INDEX_BUFFER_VIEW *ibv, int base_vertex,
+		      unsigned start_index, unsigned prim_count, const D3D12_VIEWPORT *vp, const state11_t *st)
+{
+	const int v = ng_draw_view;
+	if (v < 0 || v > 1)
+		return;
+	const int h = MV.cur[v];
+	if (MV.n[v][h] >= MV_MAX) {
+		MV.dropped++;
+		return;
+	}
+	mv_rec *r = &MV.rec[v][h][MV.n[v][h]++];
+	uint64_t k = 0xcbf29ce484222325ull;
+	for (int i = 0; i < 4; i++)
+		if (vbv[i].SizeInBytes)
+			k = mv_hash(mv_hash(k, vbv[i].BufferLocation), vbv[i].StrideInBytes);
+	k = mv_hash(mv_hash(mv_hash(mv_hash(k, ibv->BufferLocation), start_index), prim_count), (uint64_t)(int64_t)base_vertex);
+	r->key = mv_hash(k, decl ? decl->id : 0);
+	memcpy(r->c, g->vs_c, sizeof(r->c));
+	r->cb_vs = d->cb_vs_va;
+	r->cb_ints = d->cb_ints_va;
+	r->epoch = nat12_ring_epoch(d->dev);
+	memcpy(r->vbv, vbv, sizeof(r->vbv));
+	r->ibv = *ibv;
+	r->base_vertex = base_vertex;
+	r->start_index = start_index;
+	r->prim_count = prim_count;
+	r->vsg = vsg;
+	r->decl = decl;
+	r->vp = *vp;
+	r->cull = st->cull;
+	r->zfunc = st->z_func;
+}
+
+static int mv_pair_cmp(const void *a, const void *b)
+{
+	const uint64_t x = ((const mv_pair *)a)->key, y = ((const mv_pair *)b)->key;
+	return x < y ? -1 : x > y ? 1 : ((const mv_pair *)a)->i - ((const mv_pair *)b)->i;
+}
+
+static nat_shader *vel_variant(nd *d, nd_shader *s, const nd_decl *decl)
+{
+	const unsigned sig = decl ? decl->sig : 0;
+	for (int i = 0; i < s->nvel; i++)
+		if (s->vel[i].sig == sig)
+			return s->vel[i].s;
+	if (s->nvel >= 8 || s->vel_failed)
+		return NULL;
+	char err[160] = "";
+	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 0x1000000, decl ? (const void *)decl->ints : NULL, decl ? decl->nints : 0, err, sizeof(err));
+	if (!n) {
+		s->vel_failed = 1;
+		static int told;
+		if (told++ < 5 && nat_log_hook)
+			nat_log_hook("native12: the velocity variant of a vertex shader could not be made: %s", err);
+		return NULL;
+	}
+	s->vel[s->nvel].sig = sig;
+	s->vel[s->nvel].s = n;
+	s->nvel++;
+	return n;
+}
+
+// the velocity of a pixel of a moving object: from its clip position now (jittered, as drawn) to the previous frame's, in the view's render pixels, without the jitter (natfsr3.c's
+// convention: the camera's vectors, mv_cs)
+static const char VEL_PS[] =
+	"cbuffer V : register(b3) { float4 vp; };\n" // the view's width and height (render pixels), this frame's jitter (render pixels)
+	"float2 main(float4 pos : SV_Position, float4 cur : TEXCOORD0, float4 prv : TEXCOORD1) : SV_Target0\n"
+	"{\n"
+	"  if (prv.w < 1e-6 || cur.w < 1e-6) return float2(0.0, 0.0);\n"
+	"  float2 nc = cur.xy / cur.w;\n"
+	"  nc.x -= 2.0 * vp.z / vp.x;\n"
+	"  nc.y += 2.0 * vp.w / vp.y;\n"
+	"  float2 np = prv.xy / prv.w;\n"
+	"  return float2((np.x - nc.x) * 0.5 * vp.x, -(np.y - nc.y) * 0.5 * vp.y);\n"
+	"}\n";
+
+// a view's moving objects into `objmv` (the picture's size, R16G16 float: the view's rectangle is cleared to 32768 first, "no object"); called at the view's upscale (natfsr3.c), when its
+// draws are all recorded; `eye` is the view's camera this frame (world units), jx / jy its jitter. Returns how many objects were drawn (0: the image was not touched). The previous
+// frame's records of the view become this frame's.
+int nd_object_motion(nat_device *dev, int view, const long rect[4], const double eye[3], float jx, float jy, unsigned rw, unsigned rh, nat_image *objmv)
+{
+	nd *d = g_nd;
+	if (!d || d->dev != dev || view < 0 || view > 1)
+		return 0;
+	const int hc = MV.cur[view], hp = hc ^ 1;
+	mv_rec *cur = MV.rec[view][hc], *prv = MV.rec[view][hp];
+	const int nc = MV.n[view][hc];
+	static mv_pair order[MV_MAX];
+	for (int i = 0; i < nc; i++) {
+		for (int k = 0; k < 3; k++)
+			cur[i].t[k] = (double)cur[i].c[4 + k][3] + eye[k];
+		order[i].key = cur[i].key;
+		order[i].i = i;
+	}
+	qsort(order, (size_t)nc, sizeof(order[0]), mv_pair_cmp);
+	const mv_pair *ps = MV.sorted[view];
+	const int nps = MV.nsorted[view];
+	const unsigned epoch = nat12_ring_epoch(dev);
+	int drawn = 0, ok = 1;
+	unsigned gen = 0;
+	DXGI_FORMAT dsvf = DXGI_FORMAT_UNKNOWN;
+	nat_image *ds = nat12_scene_depth_image(dev);
+	if (!MV.ps && !MV.ps_failed) {
+		char err[160] = "";
+		MV.ps = nat_shader_from_hlsl(dev, VEL_PS, 0, err, sizeof(err));
+		if (!MV.ps) {
+			MV.ps_failed = 1;
+			if (nat_log_hook)
+				nat_log_hook("native12: the velocity pixel shader could not be made: %s", err);
+		}
+	}
+	if (!MV.ps || !objmv || !ds || !nat12_image_has_dsv(ds) || !nat12_image_has_rtv(objmv))
+		ok = 0;
+	int lo = 0; // (the previous frame's pairs are searched from here: both lists are in key order)
+	for (int j = 0; ok && j < nc; j++) {
+		const mv_rec *r = &cur[order[j].i];
+		if (j > 0 && order[j - 1].key == r->key && !memcmp(cur[order[j - 1].i].c[4], r->c[4], 3 * sizeof(r->c[4]))) // (the same object drawn again: another pass)
+			continue;
+		while (lo < nps && ps[lo].key < r->key)
+			lo++;
+		const mv_rec *best = NULL;
+		double bd = 64.0 * 64.0;
+		for (int q = lo; q < nps && ps[q].key == r->key; q++) {
+			const mv_rec *p = &prv[ps[q].i];
+			const double dx = r->t[0] - p->t[0], dy = r->t[1] - p->t[1], dz = r->t[2] - p->t[2], dd = dx * dx + dy * dy + dz * dz;
+			if (dd < bd) {
+				bd = dd;
+				best = p;
+			}
+		}
+		if (!best) {
+			MV.new_ones++;
+			continue;
+		}
+		MV.matched++;
+		int still = bd < 0.05 * 0.05;
+		for (int row = 4; still && row < 7; row++)
+			for (int col = 0; col < 3; col++)
+				if (fabsf(r->c[row][col] - best->c[row][col]) > 1e-4f)
+					still = 0;
+		if (still) {
+			MV.still++;
+			continue;
+		}
+		if (r->epoch != epoch || !r->cb_vs || !r->cb_ints) { // (its constants may have been written over since)
+			MV.stale++;
+			continue;
+		}
+		nat_shader *vs = vel_variant(d, r->vsg, r->decl);
+		if (!vs)
+			continue;
+		if (!drawn || gen != nat12_list_generation(dev)) { // the targets, the root signature and the pass's own constants (again after a list change)
+			D3D12_GPU_VIRTUAL_ADDRESS pva = 0;
+			float *pp = alloc_const(d, 16, &pva); // (first: a full ring flushes the list, and what is bound below must be in the list that draws)
+			if (!pp) {
+				ok = 0;
+				break;
+			}
+			pp[0] = (float)rw;
+			pp[1] = (float)rh;
+			pp[2] = jx;
+			pp[3] = jy;
+			check_list(d);
+			nat12_note_commands(dev);
+			nat12_image_transition(dev, objmv, D3D12_RESOURCE_STATE_RENDER_TARGET);
+			nat12_image_transition(dev, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+			const D3D12_CPU_DESCRIPTOR_HANDLE rtv = nat12_image_rtv(objmv, 0), dsv = nat12_image_dsv(ds);
+			if (!drawn) {
+				static const float none[4] = {32768.0f, 32768.0f, 0.0f, 0.0f};
+				const D3D12_RECT cr = {rect[0], rect[1], rect[2], rect[3]};
+				ID3D12GraphicsCommandList_ClearRenderTargetView(d->list, rtv, none, 1, &cr);
+			}
+			ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, 1, &rtv, FALSE, &dsv);
+			dsvf = nat12_image_dsv_format(ds);
+			ID3D12GraphicsCommandList_SetGraphicsRootSignature(d->list, d->root);
+			ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, pva);
+			ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			const D3D12_RECT sc = {rect[0], rect[1], rect[2], rect[3]};
+			ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
+			gen = nat12_list_generation(dev);
+		}
+		state11_t vst;
+		memset(&vst, 0, sizeof(vst));
+		vst.cull = r->cull;
+		vst.fill = 3;
+		vst.write_mask = 3;
+		vst.z_enable = 1;
+		vst.z_write = 0;
+		const int greater = r->zfunc == 5 || r->zfunc == 7;
+		vst.z_func = greater ? 7 : 4; // (the draw's own direction, its "equal" pass too: the redrawn surface is a hair nearer, see the bias)
+		const float bias = greater ? 5e-7f : -5e-7f, slope = greater ? 0.25f : -0.25f;
+		ID3D12PipelineState *pso = get_pso(d, vs, MV.ps, r->decl, &vst, bias, slope, DXGI_FORMAT_R16G16_FLOAT, dsvf, 1);
+		if (!pso)
+			continue;
+		D3D12_GPU_VIRTUAL_ADDRESS cva = 0;
+		float *cp = alloc_const(d, sizeof(best->c), &cva);
+		if (!cp || gen != nat12_list_generation(dev)) { // (a flush: the state above is in the old list; this object waits for the next frame)
+			ok = 0;
+			break;
+		}
+		memcpy(cp, best->c, sizeof(best->c));
+		ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
+		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, r->cb_vs);
+		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, r->cb_ints);
+		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B2, cva);
+		ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &r->vp);
+		ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, r->vbv);
+		ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &r->ibv);
+		ID3D12GraphicsCommandList_DrawIndexedInstanced(d->list, r->prim_count * 3, 1, r->start_index, r->base_vertex, 0);
+		drawn++;
+	}
+	if (drawn) {
+		nat12_invalidate_state(dev); // (the draws after it bind their own targets, root signature and state again)
+		d->pso_cur = NULL;
+	}
+	MV.drawn += (unsigned)drawn;
+	{ // QA (MW2COOP_OBJMVLOG=<n>): every n-th pass of view 0, its draws by geometry: how many of each, what became of them (moved, still, no earlier draw of that geometry, too far)
+		static int every = -1;
+		static unsigned pass;
+		if (every < 0)
+			every = getenv("MW2COOP_OBJMVLOG") ? atoi(getenv("MW2COOP_OBJMVLOG")) : 0;
+		if (every > 0 && view == 0 && ++pass % (unsigned)every == 0 && nat_log_hook) {
+			int shown = 0;
+			for (int j = 0; j < nc && shown < 14;) {
+				int e = j;
+				while (e < nc && order[e].key == order[j].key)
+					e++;
+				const int cnt = e - j;
+				int pl = 0, pc = 0;
+				while (pl < nps && ps[pl].key < order[j].key)
+					pl++;
+				while (pl + pc < nps && ps[pl + pc].key == order[j].key)
+					pc++;
+				double mind = -1.0, maxd = 0.0;
+				for (int a = j; a < e && pc; a++) {
+					double bd2 = 1e30;
+					for (int q = pl; q < pl + pc; q++) {
+						const mv_rec *p = &prv[ps[q].i], *r = &cur[order[a].i];
+						const double dx = r->t[0] - p->t[0], dy = r->t[1] - p->t[1], dz = r->t[2] - p->t[2];
+						if (dx * dx + dy * dy + dz * dz < bd2)
+							bd2 = dx * dx + dy * dy + dz * dz;
+					}
+					const double dd = sqrt(bd2);
+					if (mind < 0 || dd < mind)
+						mind = dd;
+					if (dd > maxd)
+						maxd = dd;
+				}
+				if (cnt >= 3 || shown < 6) {
+					const mv_rec *r = &cur[order[j].i];
+					nat_log_hook("native12: objmv: geometry %08x: %d draws (%u triangles, vb %llx+%u, ib %llx), %d last frame, nearest to last frame's %.3f..%.3f units, at %.0f %.0f %.0f",
+						     (unsigned)r->key, cnt, r->prim_count, (unsigned long long)r->vbv[0].BufferLocation, r->vbv[0].StrideInBytes, (unsigned long long)r->ibv.BufferLocation,
+						     pc, mind, maxd, r->t[0], r->t[1], r->t[2]);
+					shown++;
+				}
+				j = e;
+			}
+			nat_log_hook("native12: objmv: view 0 pass %u: %d draws recorded, %d last frame, %d drawn as moving", pass, nc, nps, drawn);
+		}
+	}
+	if (++MV.passes % 1200 == 0 && nat_log_hook)
+		nat_log_hook("native12: moving objects' motion, view %d: of the last 1200 passes' draws %u matched (%u still, %u moved and drawn), %u new, %u with stale constants; %u not recorded (full)",
+			   view, MV.matched, MV.still, MV.drawn, MV.new_ones, MV.stale, MV.dropped);
+	if (MV.passes % 1200 == 0)
+		MV.matched = MV.still = MV.drawn = MV.new_ones = MV.stale = MV.dropped = 0;
+	// this frame's records become the previous frame's (by key)
+	for (int i = 0; i < nc; i++)
+		MV.sorted[view][i] = order[i];
+	MV.nsorted[view] = nc;
+	MV.cur[view] = hp;
+	MV.n[view][hp] = 0;
+	return drawn;
+}
+
+// natfsr3.c at the end of a frame: a view whose upscale did not run this frame (a menu, a loading screen) forgets its records; it starts again with nothing to match
+void nd_object_motion_frame_end(int ran0, int ran1)
+{
+	const int ran[2] = {ran0, ran1};
+	for (int v = 0; v < 2; v++)
+		if (!ran[v]) {
+			MV.n[v][MV.cur[v]] = 0;
+			MV.nsorted[v] = 0;
+		}
+}

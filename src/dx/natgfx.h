@@ -57,6 +57,7 @@ extern int ng_skip_reset_2d;
 // engine's copy is stored and may change them (the jitter in the world view-projection); both NULL unless FSR 3 is on
 extern void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);
 extern int (*ng_draw_hook)(const float (*in)[4], float (*out)[4]); // before a draw uploads its vertex constants: `in` = the engine's file (read), `out` = a copy that is uploaded when the hook returns 1 (the jitter)
+extern int ng_draw_view; // the view (0, 1) whose 3D draw the hook just jittered, -1 for any other draw (natdraw12.c records those draws for the moving objects' motion vectors)
 void ng_vp_note(float x, float y, float w, float h, float minz, float maxz);
 // SSAO: the draws report their vertex constants while ng_cam_wanted is set; ng_camera gives the frame's world camera from the last world matrix (vertical field of view in radians, the near
 // plane, the world viewport's depth range), 0 when there is none

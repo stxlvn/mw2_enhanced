@@ -26,6 +26,7 @@ int (*ng_clear_rect_hook)(unsigned flags, long rect[4]);
 int ng_skip_reset_2d;
 void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);
 int (*ng_draw_hook)(const float (*in)[4], float (*out)[4]);
+int ng_draw_view = -1;
 // SSAO (natdraw11.c / natdraw12.c nd_ssao): the last world view-projection matrix the draws uploaded (c0..c3 while the viewport had the world's depth range: the weapon's range
 // starts at 0, the world's above it) and that range. In the split screen each player's renderer frame draws its own world, so at the frame's 2D the camera is that player's.
 int ng_cam_wanted;

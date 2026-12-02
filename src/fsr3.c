@@ -236,13 +236,12 @@ static int dlss_dispatch(ID3D12Resource *motion, float jx, float jy, int reset, 
 {
 	static int bad;
 	if (!DL.feature) {
-		{ // the DLSS model: [display] dlss_preset (a letter: J, K, L, M; empty = NVIDIA's default), QA: DLSS_PRESET
+		{ // the DLSS model: [display] dlss_preset (a letter: J, K, L, M; empty = K; auto = NVIDIA's choice for the size: settings.c), QA: DLSS_PRESET
 			const char *env = getenv("DLSS_PRESET");
 			const char *want = env ? env : settings_dlss_preset();
-			const char c = want && want[0] ? (char)(want[0] & ~0x20) : 0;
-			const unsigned preset = c >= 'J' && c <= 'M' ? (unsigned)(c - 'A' + 1) : 0;
+			const unsigned preset = settings_dlss_preset_number(want);
 			if (preset && !DL.set_preset)
-				log_printf("dlss: dlss_preset=%c is ignored: this mw2coop_dlss.dll is older than the setting (rebuild it: src/dlss/build_dlss.sh)", c);
+				log_printf("dlss: dlss_preset=%c is ignored: this mw2coop_dlss.dll is older than the setting (rebuild it: src/dlss/build_dlss.sh)", (char)('A' + preset - 1));
 			else if (DL.set_preset)
 				DL.set_preset(preset);
 		}

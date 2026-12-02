@@ -63,7 +63,7 @@ static int upscale_w, upscale_h, fsr3_sharp = 60;
 static volatile int cinematic; // [display] cinematic: the cinematic look, 0-100 (0 = off), src/cinema.c
 static volatile int ssao_debug;
 static volatile int ssao; // [display] ssao: the native renderers' screen-space ambient occlusion, 0-100 (0 = off), src/native.c native_post_effects
-static int fsr3_refine = 1;
+static int fsr3_refine = 0; // (1 until 2026-12-02: see content/release/settings.ini)
 static int fsr3_reactive = 1;
 static int upscale_quality; // [display] upscale_quality: 0 the game's own resolution, 1 native (Native AA / DLAA), 2 quality, 3 balanced, 4 performance, 5 ultra performance
 static const char *const upscale_quality_names[6] = {"game", "native", "quality", "balanced", "performance", "ultra"};
@@ -184,9 +184,9 @@ void settings_load(void)
 	fsr3_sharp = (int)GetPrivateProfileIntA("display", "fsr3_sharpness", 60, path);
 	if (fsr3_sharp < 0 || fsr3_sharp > 100)
 		fsr3_sharp = 60;
-	fsr3_refine = (int)GetPrivateProfileIntA("display", "fsr3_refine", 1, path);
+	fsr3_refine = (int)GetPrivateProfileIntA("display", "fsr3_refine", 0, path);
 	if (fsr3_refine < 0 || fsr3_refine > 2)
-		fsr3_refine = 1;
+		fsr3_refine = 0;
 	fsr3_reactive = GetPrivateProfileIntA("display", "fsr3_reactive", 1, path) != 0; // FSR 3's reactive mask for the late 3D effects (native DirectX 12, src/dx/natfsr3.c natfsr3_fx)
 	{ // fsr3_lodbias: the texture LOD bias of the world pass with FSR 3 (empty: AMD's log2(render / output) - 1, -1.58 for 1280x720 -> 1920x1080)
 		char b[32] = "";
@@ -489,6 +489,16 @@ int settings_dlss(void)
 const char *settings_dlss_dir(void)
 {
 	return dlss_dir_buf;
+}
+
+// Empty = K since 2026-12-02 (owner: "optimise FSR and DLSS for more fps"): NVIDIA's own choice for the performance and ultra performance sizes is M / L, DLSS 4.5's models,
+// which took 3.1 ms a frame for 960x540 -> 1920x1080 on an RTX 3060 laptop against 1.5 ms for K (the airport: 136 -> 159 fps); K is NVIDIA's own choice for the other sizes.
+unsigned settings_dlss_preset_number(const char *want)
+{
+	const char c = want && want[0] ? (char)(want[0] & ~0x20) : 'K';
+	if (want && want[0] && want[1]) // (a word: "auto")
+		return 0;
+	return c >= 'J' && c <= 'M' ? (unsigned)(c - 'A' + 1) : 0;
 }
 
 const char *settings_dlss_preset(void)

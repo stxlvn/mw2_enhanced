@@ -68,6 +68,8 @@ int settings_dlss(void);
 const char *settings_dlss_dir(void);
 // dlss_preset (empty by default: NVIDIA's own choice, the transformer model K for the quality mode): the DLSS model, a letter J, K, L or M.
 const char *settings_dlss_preset(void);
+// a dlss_preset text (the setting, or QA's DLSS_PRESET) as NVIDIA's preset number for the bridge: J = 10 .. M = 13; empty = K; "auto" (or anything else) = 0, NVIDIA's own choice
+unsigned settings_dlss_preset_number(const char *want);
 // fsr3_sharpness (0-100, default 60): the sharpening FSR 3 applies to its output, and the mod's RCAS pass to DLSS's (0 = off).
 int settings_fsr3_sharpness(void);
 void settings_set_fsr3_sharpness(int percent);

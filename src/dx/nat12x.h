@@ -27,6 +27,12 @@ void nat12_release_later(nat_device *d, void *object);    // a COM object releas
 void nat12_note_commands(nat_device *d);
 int nat12_gpu_active(nat_device *d);
 void nat12_gpu_mark(nat_device *d, const char *key); // QA (MW2COOP_GPUTIME=1): a GPU timestamp for the segment that starts here
+// QA (MW2COOP_FRAMETIME=1): the render thread's CPU time in the upscaler's parts (0 the upscale, 1 the reactive mask, 2 the draws' jitter and constants), in
+// QueryPerformanceCounter ticks; nat_present's 10 s line prints them per frame. nat12_qa_cpu_on: 1 while counted.
+int nat12_qa_cpu_on(void);
+// how many times the constant ring was started again (a flush that waited for the GPU, a new frame): constants uploaded in another epoch may have been written over
+unsigned nat12_ring_epoch(nat_device *d);
+void nat12_qa_cpu_add(int part, long long ticks);
 // the frame's upload memory for constants and the like: 256-byte aligned, valid until the GPU is done with the frame; NULL when the frame's ring is full (nat12_flush and ask again)
 void *nat12_upload_alloc(nat_device *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *gpu);
 // shader-visible descriptor rings of the frame (count descriptors, contiguous): NULL when full. The heaps are set on the list by nat12_set_heaps.

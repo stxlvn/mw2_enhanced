@@ -79,6 +79,7 @@ static void sb_add(sb_t *b, const char *fmt, ...)
 typedef struct {
 	char err[96];
 	unsigned shadow; // samplers holding hardware shadow maps (SM3_SHADOW_MASK)
+	int cmode; // SM3_VELOCITY: the constant registers are read through CC(n) (1, this frame's) or CQ(n) (2, the previous frame's); 0: c[n]
 } ctx_t;
 
 #define FAIL(c, ...) do { snprintf((c)->err, sizeof((c)->err), __VA_ARGS__); return 0; } while (0)
@@ -280,6 +281,19 @@ static int reg_name(const shader_t *sh, const param_t *p, int extra, char *out, 
 		snprintf(out, sz, "v%d", n);
 		return 1;
 	case R_CONST:
+		if (c && c->cmode) { // SM3_VELOCITY
+			const char *f = c->cmode == 2 ? "CQ" : "CC";
+			if (p->relative) {
+				const uint32_t e = p->extra;
+				const int et = (int)(((e >> 28) & 7) | (((e >> 11) & 3) << 3));
+				snprintf(out, sz, "%s(%d + %s)", f, n, et == R_ADDR ? "a0.x" : "aL");
+			} else if (n < 256 && sh->has_def[n]) {
+				snprintf(out, sz, "c%d_def", n);
+			} else {
+				snprintf(out, sz, "%s(%d)", f, n);
+			}
+			return 1;
+		}
 		if (p->relative) {
 			const uint32_t e = p->extra;
 			const int et = (int)(((e >> 28) & 7) | (((e >> 11) & 3) << 3));
@@ -643,6 +657,25 @@ static const char *usage_name(int u)
 	return u >= 0 && u < 14 ? USAGES[u] : "TEXCOORD";
 }
 
+// the locals a shader body uses: its temporaries, the address registers and its defined constants
+static void emit_locals(const shader_t *sh, sb_t *L)
+{
+	for (int n = 0; n <= sh->maxtemp; n++)
+		sb_add(L, "\tfloat4 r%d = 0;\n", n);
+	sb_add(L, "\tint4 a0 = 0; int aL = 0;\n");
+	for (int n = 0; n < 256; n++) {
+		if (!sh->has_def[n])
+			continue;
+		char f[4][48];
+		for (int k = 0; k < 4; k++)
+			float_text(f[k], sh->defs[n][k]);
+		sb_add(L, "\tconst float4 c%d_def = float4(%s, %s, %s, %s);\n", n, f[0], f[1], f[2], f[3]);
+	}
+	for (int n = 0; n < 16; n++)
+		if (sh->has_defi[n])
+			sb_add(L, "\tconst int4 i%d_def = int4(%d, %d, %d, %d);\n", n, sh->defi[n][0], sh->defi[n][1], sh->defi[n][2], sh->defi[n][3]);
+}
+
 // [display] softshadows (src/shadowq.c sets it before the renderer starts): the comparisons with shadow maps go through sh_soft
 int sm3_soft_shadows;
 static _Thread_local int last_nconst = 256;
@@ -695,6 +728,43 @@ int sm3_translate_vs(const uint32_t *code, size_t count, int flags, const sm3_in
 			sb_add(&ins, "\t%s v%d : %s%d;\n", in_kind[n] == 1 ? "uint4" : in_kind[n] == 2 ? "int4" : "float4", n, usage_name(sh->in_usage[n]), sh->in_index[n]);
 	if (sh->vs) {
 		sb_add(&L, "struct VSIn {\n%s\n};\n", ins.s ? ins.s : "");
+		if (flags & SM3_VELOCITY) { // the body twice, as functions that return the position: this frame's constants, the previous frame's
+			int pos = -1;
+			for (int n = 0; n < 16; n++)
+				if (sh->out_used[n] && sh->out_usage[n] == 0 && sh->out_index[n] == 0)
+					pos = n;
+			free(ins.s);
+			if (pos < 0) {
+				snprintf(c.err, sizeof(c.err), "velocity: no position output");
+				goto done;
+			}
+			sb_add(&L, "cbuffer ConstPrev : register(b2) { float4 cp[16]; };\n");
+			sb_add(&L, "#define CC(i) c[i]\n#define CQ(i) ((uint)(i) < 16u ? cp[min((uint)(i), 15u)] : c[i])\n");
+			for (int k = 0; k < 2; k++) {
+				sb_add(&L, "float4 evalpos%d(VSIn input)\n{\n", k);
+				for (int n = 0; n < 16; n++)
+					if (sh->in_used[n])
+						sb_add(&L, in_kind[n] ? "\tfloat4 v%d = float4(input.v%d);\n" : "\tfloat4 v%d = input.v%d;\n", n, n);
+				for (int n = 0; n < 16; n++)
+					if (sh->out_used[n])
+						sb_add(&L, "\tfloat4 o%d = 0;\n", n);
+				emit_locals(sh, &L);
+				flow_t fs = {0, 0};
+				c.cmode = 1 + k;
+				for (size_t i = 0; i < sh->nbody; i++)
+					if (!emit_instr(sh, &sh->body[i], &L, &fs, &c))
+						goto done;
+				c.cmode = 0;
+				sb_add(&L, "\treturn o%d;\n}\n", pos);
+			}
+			sb_add(&L, "struct VSOut {\n\tfloat4 pos : SV_Position;\n\tfloat4 cur : TEXCOORD0;\n\tfloat4 prv : TEXCOORD1;\n};\n");
+			sb_add(&L, "VSOut main(VSIn input)\n{\n\tVSOut output;\n\toutput.pos = evalpos0(input);\n\toutput.cur = output.pos;\n\toutput.prv = evalpos1(input);\n\treturn output;\n}\n");
+			*hlsl = L.s;
+			L.s = NULL;
+			*is_vs = 1;
+			ok = 1;
+			goto done;
+		}
 		// the outputs: the position first, then by register
 		sb_t outs = {0};
 		for (int pass = 0; pass < 2; pass++)
@@ -748,20 +818,7 @@ int sm3_translate_vs(const uint32_t *code, size_t count, int flags, const sm3_in
 			sb_add(&L, "\tfloat oDepth = 0;\n");
 	}
 	free(ins.s);
-	for (int n = 0; n <= sh->maxtemp; n++)
-		sb_add(&L, "\tfloat4 r%d = 0;\n", n);
-	sb_add(&L, "\tint4 a0 = 0; int aL = 0;\n");
-	for (int n = 0; n < 256; n++) {
-		if (!sh->has_def[n])
-			continue;
-		char f[4][48];
-		for (int k = 0; k < 4; k++)
-			float_text(f[k], sh->defs[n][k]);
-		sb_add(&L, "\tconst float4 c%d_def = float4(%s, %s, %s, %s);\n", n, f[0], f[1], f[2], f[3]);
-	}
-	for (int n = 0; n < 16; n++)
-		if (sh->has_defi[n])
-			sb_add(&L, "\tconst int4 i%d_def = int4(%d, %d, %d, %d);\n", n, sh->defi[n][0], sh->defi[n][1], sh->defi[n][2], sh->defi[n][3]);
+	emit_locals(sh, &L);
 	flow_t st = {0, 0};
 	for (size_t i = 0; i < sh->nbody; i++)
 		if (!emit_instr(sh, &sh->body[i], &L, &st, &c))

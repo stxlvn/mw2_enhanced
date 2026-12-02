@@ -20,6 +20,10 @@ int sm3_last_const_count(void);
 // soft shadows ([display] softshadows): every comparison with a hardware shadow map becomes four, 0.75 texel apart (set before shaders are translated)
 extern int sm3_soft_shadows;
 #define SM3_SHADOW_MASK(m) (((unsigned)(m) & 0xffffu) << 8)
+// SM3_VELOCITY: a vertex shader for the motion vectors of moving objects (src/dx/natdraw12.c, nd_object_motion; 2026-12-02, owner: "do as those mods do"): the shader's
+// body runs twice, once with its constants (b0) and once with the previous frame's (the first 16 registers from b2, the others from b0), as RTX Remix keeps an object's
+// previous transform; the outputs are SV_Position and TEXCOORD0 (this frame's clip position) and TEXCOORD1 (the previous frame's). Nothing else of the shader is kept.
+#define SM3_VELOCITY 4
 int sm3_translate_ex(const uint32_t *code, size_t count, int flags, char **hlsl, int *is_vs, char *err, size_t err_size);
 
 // Vertex inputs whose data is integer in Direct3D 11 (D3DDECLTYPE_UBYTE4 -> R8G8B8A8_UINT, SHORT2 / SHORT4 -> R16G16(B16A16)_SINT): Direct3D 9 delivers them as floats (UBYTE4 as 0..255), Direct3D 11 would
