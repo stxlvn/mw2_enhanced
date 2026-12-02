@@ -407,8 +407,18 @@ int upnp_steam_lobby(uint64_t *id)
 	*id = *(volatile uint64_t *)(client + 0xd0);
 	return 1;
 #else
-	(void)id;
-	return 0;
+	// The official 32-bit game's IWSteamClient object: its pointer at VA 0x1beb4b0 (the owner its CreateLobby call at VA 0x43d450 hands the lobby created result
+	// to, VA 0x428970), +0x7c the lobby's id, +0x8c set once the lobby's address record was copied into the lobby (VA 0x46d0d0). 2026-12-02 (owner: Steam invites on
+	// the 32-bit game). The iw4x-sp client has no Steam of its own: none there.
+#define STEAM_CLIENT_PTR_32 0x17eb4b0
+	if (game_is_iw4x() || !addr_resolved(STEAM_CLIENT_PTR_32))
+		return 0;
+	uint8_t *exe = (uint8_t *)GetModuleHandleA(NULL);
+	uint8_t *client = *(uint8_t *volatile *)(exe + XR(STEAM_CLIENT_PTR_32));
+	if (!client || !*(volatile uint8_t *)(client + 0x8c) || !*(volatile uint64_t *)(client + 0x7c))
+		return 0;
+	*id = *(volatile uint64_t *)(client + 0x7c);
+	return 1;
 #endif
 }
 

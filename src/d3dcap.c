@@ -314,6 +314,8 @@ static int shc_n, shc_cap, shc_on = -1;
 static unsigned shc_epoch;
 static SRWLOCK shc_lock = SRWLOCK_INIT;
 static create_shader_t shc_vs_orig, shc_ps_orig;
+static volatile LONG dg_waits; // the draw gate (below): creations that had to wait for a draw (logged at the level loads)
+static HRESULT STDMETHODCALLTYPE dg_create_vs(IDirect3DDevice9 *dev, const DWORD *code, void **out);
 static unsigned shc_hits, shc_made;
 static LONGLONG shc_made_ticks;
 
@@ -435,8 +437,8 @@ void d3dcap_shader_cache_level(const char *map)
 			shc[kept++] = shc[i];
 	}
 	shc_n = kept;
-	log_printf("d3dcap: shader cache before '%s': %u made (%.0f ms in the driver), %u given back from the cache since the last level; %d kept, %d let go", map ? map : "",
-		   shc_made, (double)shc_made_ticks * 1000.0 / (double)f.QuadPart, shc_hits, kept, before - kept);
+	log_printf("d3dcap: shader cache before '%s': %u made (%.0f ms in the driver), %u given back from the cache since the last level; %d kept, %d let go; %ld waited for a draw",
+		   map ? map : "", shc_made, (double)shc_made_ticks * 1000.0 / (double)f.QuadPart, shc_hits, kept, before - kept, InterlockedExchange(&dg_waits, 0));
 	shc_made = shc_hits = 0;
 	shc_made_ticks = 0;
 	shc_epoch++;
@@ -448,16 +450,180 @@ static void shader_cache_hook(IDirect3DDevice9 *dev)
 	if (getenv("MW2COOP_DUMPSHADERS") || !shc_enabled())
 		return;
 	void **vt = *(void ***)dev;
-	if (vt[VT_CREATE_VERTEX_SHADER] == (void *)shc_create_vs)
+	if (vt[VT_CREATE_VERTEX_SHADER] == (void *)shc_create_vs || vt[VT_CREATE_VERTEX_SHADER] == (void *)dg_create_vs) // (the draw gate goes over the cache)
 		return;
 	patch_vtable(vt, VT_CREATE_VERTEX_SHADER, (void *)shc_create_vs, (void **)&shc_vs_orig);
 	patch_vtable(vt, VT_CREATE_PIXEL_SHADER, (void *)shc_create_ps, (void **)&shc_ps_orig);
 	log_printf("d3dcap: the device's shader creation goes through the shader cache");
 }
 
+// ---- The draw gate (official 32-bit exe; known issue "a level load that freezes with the Discord overlay on", 2026-12-02). About one level load in ten of the
+// joining PC froze for good (QA 2026-11-24, 4 of 35): the loader thread inside CreatePixelShader (Direct3D 9's device lock held) waited in the NVIDIA driver,
+// while the render thread, inside DrawIndexedPrimitive, was in the overlays' hooks in the driver (DiscordHook.dll, then GameOverlayRenderer.dll), which call
+// back into Direct3D 9 and wait for that lock. A gate between the device's Present and shader creation did not help: the game presents through its swap
+// chain (below). Here a shader is made only while no draw call and no present is inside Direct3D 9, and none enters while one is made: they share a lock, a
+// shader creation holds it alone (from outside the device, before Direct3D 9's own lock). A creation from inside one of them (an overlay's) is not held.
+// [native] drawgate=0 turns it off.
+#define VT_DRAW_PRIMITIVE           81
+#define VT_DRAW_INDEXED_PRIMITIVE   82
+#define VT_DRAW_PRIMITIVE_UP        83
+#define VT_DRAW_INDEXED_PRIMITIVE_UP 84
+static SRWLOCK dg_lock = SRWLOCK_INIT;
+static __thread int dg_in_draw;
+typedef HRESULT(STDMETHODCALLTYPE *dg_dp_t)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, UINT, UINT);
+typedef HRESULT(STDMETHODCALLTYPE *dg_dip_t)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+typedef HRESULT(STDMETHODCALLTYPE *dg_dpup_t)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, UINT, const void *, UINT);
+typedef HRESULT(STDMETHODCALLTYPE *dg_dipup_t)(IDirect3DDevice9 *, D3DPRIMITIVETYPE, UINT, UINT, UINT, const void *, D3DFORMAT, const void *, UINT);
+static dg_dp_t dg_dp_orig;
+static dg_dip_t dg_dip_orig;
+static dg_dpup_t dg_dpup_orig;
+static dg_dipup_t dg_dipup_orig;
+static create_shader_t dg_vs_orig, dg_ps_orig;
+
+#define DG_DRAW(call)                                   \
+	do {                                            \
+		if (dg_in_draw)                         \
+			return call;                    \
+		AcquireSRWLockShared(&dg_lock);         \
+		dg_in_draw = 1;                         \
+		const HRESULT hr_ = call;               \
+		dg_in_draw = 0;                         \
+		ReleaseSRWLockShared(&dg_lock);         \
+		return hr_;                             \
+	} while (0)
+static HRESULT STDMETHODCALLTYPE dg_dp(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT start, UINT count)
+{
+	DG_DRAW(dg_dp_orig(d, t, start, count));
+}
+static HRESULT STDMETHODCALLTYPE dg_dip(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, INT base, UINT min, UINT n, UINT start, UINT count)
+{
+	DG_DRAW(dg_dip_orig(d, t, base, min, n, start, count));
+}
+static HRESULT STDMETHODCALLTYPE dg_dpup(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT count, const void *data, UINT stride)
+{
+	DG_DRAW(dg_dpup_orig(d, t, count, data, stride));
+}
+static HRESULT STDMETHODCALLTYPE dg_dipup(IDirect3DDevice9 *d, D3DPRIMITIVETYPE t, UINT min, UINT n, UINT count, const void *idx, D3DFORMAT fmt, const void *data,
+					  UINT stride)
+{
+	DG_DRAW(dg_dipup_orig(d, t, min, n, count, idx, fmt, data, stride));
+}
+// The game's present goes through the gate too. The 32-bit game presents through its swap chain (IDirect3DSwapChain9::Present, called at VA 0x53945e in its
+// present function VA 0x539440), and that is where the render thread met the loader in a freeze with only the draws gated (QA 2026-12-02: the render thread
+// in DiscordHook.dll's hook inside the driver, waiting for Direct3D 9's lock, under the swap chain's Present; the loader in CreatePixelShader in the driver).
+// The gate is put round the game's call of that function (VA 0x5394e0, its only caller), not into a vtable: the Steam and Discord overlays find Present
+// through the device's vtable and hook what they find there, and with the gate there the two hooked it and called each other until the stack ran out (QA
+// 2026-12-02, both copies at their start). The function takes its argument in eax (the swap chain's number): a small thunk keeps it.
+#ifndef _WIN64
+#define DG_PRESENT_CALL XR(0x1394e0) // VA 0x5394e0: call VA 0x539440 (the game's present)
+#define DG_PRESENT_FN   XR(0x139440)
+static void *dg_frame_present_orig;
+static int __cdecl dg_present_enter(void)
+{
+	if (dg_in_draw)
+		return 0;
+	AcquireSRWLockShared(&dg_lock);
+	dg_in_draw = 1;
+	return 1;
+}
+static void __cdecl dg_present_leave(int held)
+{
+	if (!held)
+		return;
+	dg_in_draw = 0;
+	ReleaseSRWLockShared(&dg_lock);
+}
+__attribute__((naked)) static void dg_present_thunk(void)
+{
+	__asm__ volatile("pushl %%eax\n\t"     // the game's argument
+			 "call %P0\n\t"        // eax = held
+			 "movl %%eax, %%ecx\n\t"
+			 "popl %%eax\n\t"
+			 "pushl %%ecx\n\t"     // held, kept for the leave
+			 "call *%1\n\t"        // the game's present, eax = the swap chain's number
+			 "call %P2\n\t"        // dg_present_leave(held)
+			 "addl $4, %%esp\n\t"
+			 "ret\n\t" ::"i"(dg_present_enter),
+			 "m"(dg_frame_present_orig), "i"(dg_present_leave));
+}
+static void dg_present_hook(void)
+{
+	static int done;
+	if (done)
+		return;
+	done = 1;
+	uint8_t *base = (uint8_t *)GetModuleHandleA(NULL);
+	uint8_t *site = base + DG_PRESENT_CALL;
+	int32_t rel = 0;
+	if (site[0] == 0xe8)
+		memcpy(&rel, site + 1, 4);
+	if (site[0] != 0xe8 || site + 5 + rel != base + DG_PRESENT_FN || !hook_call(site, (void *)dg_present_thunk, &dg_frame_present_orig)) {
+		log_printf("d3dcap: the game's present is not where it was expected: the draw gate leaves it alone");
+		return;
+	}
+	log_printf("d3dcap: the game's present goes through the draw gate");
+}
+#endif
+static HRESULT dg_create(IDirect3DDevice9 *dev, const DWORD *code, void **out, create_shader_t orig)
+{
+	if (dg_in_draw)
+		return orig(dev, code, out);
+	if (!TryAcquireSRWLockExclusive(&dg_lock)) {
+		InterlockedIncrement(&dg_waits);
+		AcquireSRWLockExclusive(&dg_lock);
+	}
+	const HRESULT hr = orig(dev, code, out);
+	ReleaseSRWLockExclusive(&dg_lock);
+	return hr;
+}
+static HRESULT STDMETHODCALLTYPE dg_create_vs(IDirect3DDevice9 *dev, const DWORD *code, void **out)
+{
+	return dg_create(dev, code, out, dg_vs_orig);
+}
+static HRESULT STDMETHODCALLTYPE dg_create_ps(IDirect3DDevice9 *dev, const DWORD *code, void **out)
+{
+	return dg_create(dev, code, out, dg_ps_orig);
+}
+
+static void draw_gate_hook(IDirect3DDevice9 *dev)
+{
+#ifdef _WIN64
+	const int by_default = 0; // (not seen on the 64-bit game: [native] drawgate=1 turns it on there)
+#else
+	const int by_default = !game_is_iw4x(); // (the official exe; not seen on the iw4x-sp client)
+#endif
+	static int on = -1;
+	if (on < 0) {
+		char ini[MAX_PATH];
+		DWORD n = GetModuleFileNameA(NULL, ini, MAX_PATH);
+		while (n > 0 && ini[n - 1] != '\\')
+			n--;
+		ini[n] = 0;
+		lstrcatA(ini, "mw2coop\\settings.ini");
+		on = GetPrivateProfileIntA("native", "drawgate", by_default, ini) != 0 && !getenv("MW2COOP_NODRAWGATE");
+		log_printf("d3dcap: draw gate %s", on ? "on (a shader is made only while no draw call or present is inside Direct3D 9)" : "off");
+	}
+	if (!on)
+		return;
+	void **vt = *(void ***)dev;
+	if (vt[VT_CREATE_PIXEL_SHADER] == (void *)dg_create_ps)
+		return;
+	patch_vtable(vt, VT_DRAW_PRIMITIVE, (void *)dg_dp, (void **)&dg_dp_orig);
+	patch_vtable(vt, VT_DRAW_INDEXED_PRIMITIVE, (void *)dg_dip, (void **)&dg_dip_orig);
+	patch_vtable(vt, VT_DRAW_PRIMITIVE_UP, (void *)dg_dpup, (void **)&dg_dpup_orig);
+	patch_vtable(vt, VT_DRAW_INDEXED_PRIMITIVE_UP, (void *)dg_dipup, (void **)&dg_dipup_orig);
+	patch_vtable(vt, VT_CREATE_VERTEX_SHADER, (void *)dg_create_vs, (void **)&dg_vs_orig);
+	patch_vtable(vt, VT_CREATE_PIXEL_SHADER, (void *)dg_create_ps, (void **)&dg_ps_orig);
+	log_printf("d3dcap: the device's draw calls and shader creation go through the draw gate");
+#ifndef _WIN64
+	dg_present_hook();
+#endif
+}
+
 static void hook_shader_dump(IDirect3DDevice9 *dev)
 {
 	shader_cache_hook(dev);
+	draw_gate_hook(dev); // (over the shader cache: a creation waits for the draws before the cache or the driver)
 	d3dcallers_hook_device(dev); // QA, MW2COOP_D3DCALLERS=1
 	stateprobe_hook_device(dev); // QA, MW2COOP_STATEPROBE=1
 	mirror11_hook_device(dev);   // QA, MW2COOP_D3D11MIRROR=1

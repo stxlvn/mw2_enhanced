@@ -570,16 +570,25 @@ int access_on_packet(const char *buf, int len, const uint8_t ip[4], uint16_t por
 // ISteamFriends013 slot 21 at rva 0x241240); today's Steam opens its friends list for it, where a click on a friend opens a chat with him and invites
 // nobody (owner, 2026-11-26). Steam's invite dialog for a lobby (ActivateGameOverlayInviteDialog, slot 26 of the same interface: the five after slot 21
 // are ...ToUser, ...ToWebPage, ...ToStore, SetPlayedWith and it) lists the friends with an Invite button each, and sends the game's own lobby invite.
-// Without a Steam lobby (a LAN or address session, Steam offline) or on the 32-bit builds the game's own command runs as before.
+// The older official 32-bit game's steam_api (2010) has ISteamFriends005, without the dialog: ISteamFriends013 is asked of the PC's Steam client by name (steamnet.c,
+// 2026-12-02). Without a Steam lobby (a LAN or address session, Steam offline) or on the iw4x-sp client the game's own command runs as before.
 static void invite_f(void)
 {
 	uint64_t lobby = 0;
+#ifdef _WIN64
 	HMODULE steam = GetModuleHandleA("steam_api64.dll");
 	void *(*friends_fn)(void) = steam ? (void *(*)(void))GetProcAddress(steam, "SteamFriends") : NULL;
 	void *friends = friends_fn ? friends_fn() : NULL;
+#else
+	void *friends = game_is_iw4x() ? NULL : steamnet_client_interface("SteamFriends013");
+#endif
 	if (friends && upnp_steam_lobby(&lobby)) {
+#ifdef _WIN64
 		((void (*)(void *, uint64_t))(*(void ***)friends)[26])(friends, lobby);
-		log_printf("access: Steam's invite dialog opened for the lobby");
+#else
+		((void(__attribute__((thiscall)) *)(void *, uint64_t))(*(void ***)friends)[26])(friends, lobby);
+#endif
+		log_printf("access: Steam's invite dialog opened for the lobby %016llx", (unsigned long long)lobby);
 		return;
 	}
 	log_printf("access: no Steam lobby here (%s): the game's own friends list", friends ? "the party has none" : "no Steam");

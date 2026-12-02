@@ -32,6 +32,7 @@
 #include "party.h"
 #include "nick.h"
 #include "rejoin.h"
+#include "steamnet.h"
 #include "upnp.h"
 
 static uint8_t *base;
@@ -135,6 +136,7 @@ static void join_f(void)
 			   own[0], own[1], own[2], own[3]);
 		memcpy(addr, own, 4);
 	}
+	steamnet_qa_join(addr, port); // (QA only: MW2COOP_FAKESTEAM)
 	if (!party_join(addr, port))
 		return;
 	if (rejoin_state() == REJOIN_CLIENT_JOIN)

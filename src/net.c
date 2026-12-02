@@ -823,11 +823,40 @@ static DWORD WINAPI hold_drain_thread(LPVOID unused)
 	return 0;
 }
 
+// QA (MW2COOP_QA_UNREACHABLE=1): this copy is a PC whose router lets nothing in: a packet from another address straight to its socket is dropped
+// (127.0.0.1 and what comes through Steam pass; the known issue "joining over the internet", steamnet.c's fallback)
+static int qa_unreachable_drop(const struct sockaddr *from)
+{
+	static int on = -1;
+	if (on < 0)
+		on = env_int("MW2COOP_QA_UNREACHABLE") > 0;
+	if (!on || !from || from->sa_family != AF_INET)
+		return 0;
+	const uint8_t *ip = (const uint8_t *)&((const struct sockaddr_in *)from)->sin_addr;
+	if (ip[0] == 127)
+		return 0;
+	static volatile LONG dropped;
+	const LONG n = InterlockedIncrement(&dropped);
+	if (n == 1 || n % 500 == 0)
+		log_printf("net: QA unreachable: %ld packets from other addresses dropped (the last from %u.%u.%u.%u)", n, ip[0], ip[1], ip[2], ip[3]);
+	return 1;
+}
+
 static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockaddr *from, int *fromlen)
 {
 	int r = steamnet_receive(buf, len, from, fromlen);
-	if (r <= 0)
-		r = real_recvfrom(s, buf, len, flags, from, fromlen);
+	if (r <= 0) {
+		const int cap = fromlen ? *fromlen : 0;
+		for (;;) {
+			if (fromlen)
+				*fromlen = cap;
+			r = real_recvfrom(s, buf, len, flags, from, fromlen);
+			if (r <= 0 || !qa_unreachable_drop(from))
+				break;
+		}
+		if (r > 0)
+			steamnet_note_received(from);
+	}
 	if (relay_on) {
 		relay_note_socket(s); // (the game polls its sockets every frame: they register at the relay before anything is sent or received)
 		if (r > 0 && (r = relay_receive(buf, r, from, fromlen)) == 0) {
