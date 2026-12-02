@@ -80,7 +80,8 @@ void *nat_scene_srv(nat_device *d); // the scene color as a texture (single samp
 // FSR 3 / DLSS with a crisp HUD ([display] fsr3 / dlss, the Direct3D 12 renderer): the 3D picture is upscaled when the engine starts the frame's 2D list (native.c native_final2d_entry; nat_upscale_now: scene -> FSR 3,
 // or DLSS and its RCAS sharpening, into an image of the output size, returned), the 2D passes then draw into that image at the output resolution, and the present shows it (it is not upscaled
 // again). NULL when nothing is upscaled (always on Direct3D 11, which has no upscaler since FSR 1 was removed on 2026-11-18). Each view is upscaled on its own, when its own 2D list
-// starts: `view` (0, or 1 for the split screen's second player) and `rect`, its rectangle of the picture (left, top, right, bottom in the game's pixels).
+// starts: `view` (0, or 1 for the split screen's second player) and `rect`, its rectangle of the picture (left, top, right, bottom in the game's pixels). View -1: the frame's
+// global 2D list (the menus; rect NULL): the picture the views' 2D drew into, or with no view's 2D in the frame the whole picture upscaled then.
 nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4]);
 // around the scene's late 3D effects (natboot.c, rva 0x63680): after = 0 before them, 1 after; FSR 3 makes its reactive mask from the two pictures (Direct3D 12 only). 1 when done.
 int nat_fx_mark(nat_device *d, int view, const long rect[4], int after);

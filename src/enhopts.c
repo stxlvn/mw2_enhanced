@@ -24,6 +24,7 @@
 #include "settings.h"
 #include "console.h"
 #include "native.h"
+#include "hook.h"
 
 #ifdef _WIN64
 #define REF_DVAR_REGISTER_BOOL 0x26c930  // dvar_t *(const char *name, bool value, unsigned flags, const char *description)
@@ -50,14 +51,19 @@
 #define ITEM_TEXT_ALIGN (ITEM_FONT + 4)
 #define ITEM_TEXT_ALIGN_X (ITEM_FONT + 8)
 #define ALIGN_MIDDLE_LEFT 4
-#define ROW_H 18.0f	// the rows of the page are this far apart at most (the game's pages use 20; this page has more rows than fit above Back at 20)
-#define PAGE_H 345.0f // the height the rows, the group names and the gaps between groups may fill; with more rows the row distance shrinks
+#define ROW_H 20.0f	// the rows of the page are this far apart, as on the game's pages (until 2026-12-02 the distance shrank so that all rows fit: 11 units at 28 lines)
+#define PAGE_H 345.0f // the height of the window that shows the rows above Back; the page scrolls when its rows, group names and gaps are taller (see scroll_apply)
 #define GROUP_GAP 6.0f // extra space before a group's name
 #define SLIDER_BAR_W 96.0f // the drawn bar of the game's slider is about this wide (units; its rectangle is wider, 344 here), measured on 1920 x 1080
 #define DVAR_ARCHIVE 1
 #define ITEM_TYPE_SLIDER 10
 #define ITEM_TYPE_YESNO 11
 #define ITEM_TYPE_MULTI 12
+#define ITEM_STYLE (ITEM_DYNAMIC_FLAGS - 0x18)      // windowDef_t: style, border, ownerDraw, ownerDrawFlags, borderSize, staticFlags (ints), then dynamicFlags
+#define ITEM_BACK_COLOR (ITEM_DYNAMIC_FLAGS + 0x18) // windowDef_t: dynamicFlags, nextTime, foreColor[4], backColor[4]
+#define WINDOW_STYLE_FILLED 1
+#define ITEM_RECT_CLIENT_ALIGN_H (ITEM_RECT_CLIENT_Y + 0x0c) // (rectClient's own alignment bytes: the UI's layout pass reads both sets, as in menus.c)
+#define ITEM_RECT_CLIENT_ALIGN_V (ITEM_RECT_CLIENT_Y + 0x0d)
 
 enum { K_SLIDER, K_YESNO, K_UPSCALER, K_DIRECTX, K_UPQUALITY }; // K_UPSCALER, K_DIRECTX and K_UPQUALITY: choice rows
 enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL, LIVE_CINEMA, LIVE_SSAO };
@@ -403,6 +409,7 @@ static void place(uint8_t *item, float y)
 {
 	*(float *)(item + ITEM_RECT_Y) = y;
 	*(float *)(item + ITEM_RECT_CLIENT_Y) = y;
+	memset(item + ITEM_TEXT_RECT, 0, 4 * sizeof(float)); // (the place of its text is kept from its first paint: worked out again where the item now is, as menus.c does)
 }
 
 // The upscaler's choice row: a copy of a choice row of the advanced video page (same place and size as the Look page's yes / no rows) with a list of its own
@@ -488,9 +495,109 @@ static void append_on_open(uint8_t *menu, const char *script)
 	append_menu_event(menu, MENU_ON_OPEN, script);
 }
 
+// ---- The page scrolls (owner, 2026-12-02: "make the page scrollable, we have too many options"). The rows keep the game's distance (ROW_H) and a window PAGE_H high shows
+// part of them, with a scroll bar on the right. The mouse wheel and Page Up / Down move it (ui_key_hook, 64-bit: the 32-bit page has fewer rows, they fit); the arrow keys and
+// the pad move the focus row by row as on any page, also to a row outside the window, and the window follows that row (with its group's name for a group's first row).
+// A row outside the window is parked above the screen, where the mouse cannot reach it.
+#define VIEW_TOP 28.0f	     // the window's top: the first group name's top on the page
+#define PARKED_Y (-1000.0f)    // where a row outside the window waits
+#define SCROLL_STEP (3 * ROW_H) // one notch of the wheel
+#define BAR_DX 165.0f	     // the scroll bar's x from the sliders' x (right of the longest value, "Ultra performance" in Russian)
+#define BAR_W 3.0f
+#define SCROLL_MAX (3 * OPTS + GROUPS)
+static struct {
+	uint8_t *menu; // the page its items belong to (a level's zone makes the page again)
+	int n;
+	uint8_t *item[SCROLL_MAX];
+	float y[SCROLL_MAX], top[SCROLL_MAX], reveal[SCROLL_MAX]; // on the page unscrolled: the item's y, its row's top, the top that must show when it has the focus
+	float content, at, shown;				       // the rows' height from VIEW_TOP; how far the page is scrolled; what the items show now (-1: not placed yet)
+	uint8_t *thumb;						       // the scroll bar's thumb (with its track only when the rows do not fit)
+} S;
+
+static void scroll_add(uint8_t *item, float y, float top, float reveal)
+{
+	if (S.n >= SCROLL_MAX)
+		return;
+	S.item[S.n] = item;
+	S.y[S.n] = y;
+	S.top[S.n] = top;
+	S.reveal[S.n] = reveal;
+	S.n++;
+}
+
+// the rows in the window at their place, the others parked; the thumb. Main thread (the menu tick, the menu's key handler).
+static void scroll_apply(void)
+{
+	if (!S.menu || S.shown == S.at)
+		return;
+	for (int i = 0; i < S.n; i++) {
+		const float t = S.top[i] - S.at;
+		const int in = t >= VIEW_TOP - 0.5f && t + ROW_H <= VIEW_TOP + PAGE_H + 0.5f;
+		place(S.item[i], in ? S.y[i] - S.at : PARKED_Y);
+	}
+	if (S.thumb && S.content > 0.0f) {
+		const float h = PAGE_H * PAGE_H / S.content;
+		place(S.thumb, VIEW_TOP + S.at * PAGE_H / S.content);
+		*(float *)(S.thumb + ITEM_RECT + 12) = h; // (rect: x, y, w, h; rectClient the same)
+		*(float *)(S.thumb + ITEM_RECT_CLIENT_Y + 8) = h;
+	}
+	S.shown = S.at;
+}
+
+static void scroll_to(float at)
+{
+	const float most = S.content > PAGE_H ? S.content - PAGE_H : 0.0f;
+	S.at = at < 0.0f ? 0.0f : at > most ? most : at;
+	scroll_apply();
+}
+
+// the page's row that has the focus is brought into the window (after a key moved the focus)
+static void scroll_follow(void)
+{
+	for (int i = 0; i < S.n; i++)
+		if (*(uint32_t *)(S.item[i] + ITEM_DYNAMIC_FLAGS) & WINDOW_HASFOCUS) {
+			if (S.reveal[i] - S.at < VIEW_TOP - 0.5f)
+				scroll_to(S.reveal[i] - VIEW_TOP);
+			else if (S.top[i] + ROW_H - S.at > VIEW_TOP + PAGE_H + 0.5f)
+				scroll_to(S.top[i] + ROW_H - VIEW_TOP - PAGE_H);
+			return;
+		}
+}
+
+#ifdef _WIN64
+// The open menu's keys (UI_KeyEvent, rva 0x24c540: local client, key, down; the engine's key event calls it while a menu has the keys). The game gives the mouse wheel only to
+// a list box that has the focus (Menu_HandleKey, 0x2578d0, keys 205 / 206), so the page takes the wheel here, and Page Down / Up (163 / 164); every other key goes on to the
+// game, and the window then follows the focus.
+#define REF_UI_KEY_EVENT 0x24c540
+#define REF_MENU_GET_FOCUSED 0x257720 // menuDef_t *(UiContext *): the top open menu that is visible and has the focus
+#define REF_UI_CONTEXT 0x1a3ab00
+#define K_PGDN 163
+#define K_PGUP 164
+#define K_MWHEELDOWN 205
+#define K_MWHEELUP 206
+static const uint8_t ui_key_bytes[] = {0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x20};
+static void (*ui_key_original)(int, int, int);
+static int key_hooked; // (without the hook the menu tick brings the focused row into the window)
+static void ui_key_hook(int lc, int key, int down)
+{
+	uint8_t *exe = (uint8_t *)GetModuleHandleA(NULL);
+	uint8_t *focused = S.menu ? ((uint8_t * (*)(void *))(exe + XR(REF_MENU_GET_FOCUSED)))(exe + XR(REF_UI_CONTEXT)) : NULL;
+	const int ours = focused && focused == S.menu;
+	if (ours && S.content > PAGE_H && (key == K_MWHEELDOWN || key == K_MWHEELUP || key == K_PGDN || key == K_PGUP)) {
+		if (down)
+			scroll_to(S.at + (key == K_MWHEELDOWN ? SCROLL_STEP : key == K_MWHEELUP ? -SCROLL_STEP : key == K_PGDN ? PAGE_H - ROW_H : -(PAGE_H - ROW_H)));
+		return;
+	}
+	ui_key_original(lc, key, down);
+	if (ours && down)
+		scroll_follow();
+}
+#endif
+
 // The sharpening row (control, label, number) is drawn dimmed while the upscaler is Off: it only does something for FSR 3 and DLSS (Vlad, 2026-11-13)
 // The same for the rows that only the native DirectX 11 / 12 renderers read (MSAA, anisotropy, HDR, low frame delay): dimmed while the DirectX version is 9 or 9Ex, where they do nothing.
-// The page: the Look page's backgrounds, title and Back items, then the rows 20 units apart from y 28, in groups by what a row applies to (GROUP_*), each group under its name.
+// The page: the Look page's backgrounds, title and Back items, then the rows ROW_H units apart from y 28, in groups by what a row applies to (GROUP_*), each group under its
+// name, in a window that scrolls (scroll_apply).
 static void add_page(void)
 {
 	if (ui_find_menu("mw2coop_enhanced"))
@@ -501,6 +608,7 @@ static void add_page(void)
 	uint8_t *menu = ui_clone_menu(src, "mw2coop_enhanced");
 	append_on_close(menu, "\"exec\" \"set mw2coop_enh_left 1\" ; "); // leaving the page (Back, Esc): tick_f asks the restart pop-up if a row that waits for the next start changed
 	append_on_open(menu, "\"exec\" \"mw2coop_com_maxfps_ui_open\" ; ");
+	append_on_open(menu, "\"exec\" \"mw2coop_enh_top\" ; "); // (the page opens at its top)
 	append_on_close(menu, "\"exec\" \"mw2coop_com_maxfps_ui_close\" ; ");
 	int count = *(int *)(menu + MENU_ITEM_COUNT);
 	uint8_t **items = *(uint8_t ***)(menu + MENU_ITEMS);
@@ -515,7 +623,7 @@ static void add_page(void)
 	int title_at = 0;
 	while (items[title_at] != title)
 		title_at++;
-	uint8_t **list = HeapAlloc(GetProcessHeap(), 0, (count + 3 * OPTS + GROUPS + 2) * sizeof(*list));
+	uint8_t **list = HeapAlloc(GetProcessHeap(), 0, (count + 3 * OPTS + GROUPS + 4) * sizeof(*list)); // (+ the scroll bar's two items)
 	int n = 0;
 	for (int i = 0; i <= title_at; i++) // the backgrounds and the title
 		list[n++] = items[i];
@@ -523,19 +631,9 @@ static void add_page(void)
 	const float slider_dy = *(float *)(slider + ITEM_RECT_Y) - *(float *)(slider_label + ITEM_RECT_Y);
 	void *click = ui_script_set(UI_S_CLICK);
 	int used_slider = 0, used_yesno = 0, used_label = 0, rows = 0;
-	int lines = 0, groups_used = 0; // the rows and group names the page will have: the row distance is chosen from them
-	for (int g = 0; g < GROUPS; g++) {
-		int has = 0;
-		for (int o = 0; o < OPTS; o++)
-			if (opts[o].group == g)
-				has++, lines++;
-		if (has)
-			lines++, groups_used++;
-	}
-	float rh = ROW_H;
-	if (lines > 0 && (lines * ROW_H + (groups_used - 1) * GROUP_GAP) > PAGE_H)
-		rh = (PAGE_H - (groups_used - 1) * GROUP_GAP) / (float)lines;
-	float y = 28.0f; // the next row's top: the rows are rh units apart, a group starts GROUP_GAP units lower than the end of the one above
+	memset(&S, 0, sizeof(S));
+	S.shown = -1.0f;
+	float y = VIEW_TOP; // the next row's top on the unscrolled page: the rows are ROW_H units apart, a group starts GROUP_GAP units lower than the end of the one above
 	for (int g = 0; g < GROUPS; g++) {
 		int first = 1;
 		for (int o = 0; o < OPTS; o++) {
@@ -570,20 +668,27 @@ static void add_page(void)
 				used_label = 1;
 				*(void **)(control + ITEM_ACTION) = click; // (the mouse pitch row also ran "uiScript update ui_mousePitch")
 			}
+			float reveal = -1.0f; // the top that must show when this row has the focus: its group's name for the group's first row
 			if (first) { // the group's name, a text row in the highlight colour, before its first row
 				first = 0;
 				if (rows)
 					y += GROUP_GAP;
+				reveal = y;
 				uint8_t *head = ui_clone_item(label, menu);
 				*(const char **)(head + ITEM_TEXT) = group_names[g];
 				float *color = (float *)(head + ITEM_DYNAMIC_FLAGS + 8); // windowDef_t: dynamicFlags, nextTime, foreColor[4]
 				color[0] = 1.0f, color[1] = 0.82f, color[2] = 0.3f, color[3] = 1.0f;
 				place(head, y);
 				list[n++] = head;
-				y += rh;
+				scroll_add(head, y, y, y);
+				y += ROW_H;
 			}
+			if (reveal < 0.0f)
+				reveal = y;
 			place(control, t->kind == K_SLIDER ? y + slider_dy : y);
 			place(text, y);
+			scroll_add(control, t->kind == K_SLIDER ? y + slider_dy : y, y, reveal);
+			scroll_add(text, y, y, reveal);
 			*(const char **)(control + ITEM_DVAR) = t->dvar;
 			*(const char **)(text + ITEM_TEXT) = t->label;
 			list[n++] = control;
@@ -606,11 +711,39 @@ static void add_page(void)
 				place(tag, y);
 				list[n++] = tag;
 				grey_items[o][2] = tag;
+				scroll_add(tag, y, y, reveal);
 			}
 			rows++;
-			y += rh;
+			y += ROW_H;
 		}
 	}
+	S.content = y - VIEW_TOP;
+	if (S.content > PAGE_H + 0.5f) { // the scroll bar: a track the window's height and a thumb that shows which part of the page is in it (two filled text items)
+		for (int k = 0; k < 2; k++) {
+			uint8_t *b = ui_clone_item(label, menu);
+			*(const char **)(b + ITEM_TEXT) = NULL;
+			*(void **)(b + ITEM_TEXT_EXP) = NULL;
+			*(const char **)(b + ITEM_DVAR) = NULL;
+			*(int *)(b + ITEM_STYLE) = WINDOW_STYLE_FILLED;
+			float *bc = (float *)(b + ITEM_BACK_COLOR);
+			if (k) // the thumb: the group names' colour
+				bc[0] = 1.0f, bc[1] = 0.82f, bc[2] = 0.3f, bc[3] = 0.85f;
+			else
+				bc[0] = bc[1] = bc[2] = 1.0f, bc[3] = 0.15f;
+			float *r = (float *)(b + ITEM_RECT), *c = (float *)(b + ITEM_RECT_CLIENT_Y - 4);
+			r[0] = c[0] = *(const float *)(slider + ITEM_RECT) + BAR_DX;
+			r[2] = c[2] = BAR_W;
+			r[3] = c[3] = PAGE_H;
+			b[ITEM_RECT_ALIGN_H] = b[ITEM_RECT_CLIENT_ALIGN_H] = slider[ITEM_RECT_ALIGN_H]; // (the sliders' anchor: the same x means the same place)
+			b[ITEM_RECT_ALIGN_V] = b[ITEM_RECT_CLIENT_ALIGN_V] = slider[ITEM_RECT_ALIGN_V];
+			place(b, VIEW_TOP);
+			list[n++] = b;
+			if (k)
+				S.thumb = b;
+		}
+	}
+	S.menu = menu;
+	scroll_apply();
 	for (int i = title_at + 1; i < count; i++) { // the Back items stay
 		const char *t = *(const char **)(items[i] + ITEM_TEXT);
 		if (t && !strcmp(t, "@PLATFORM_BACK_CAPS"))
@@ -619,7 +752,8 @@ static void add_page(void)
 	*(uint8_t ***)(menu + MENU_ITEMS) = list;
 	*(int *)(menu + MENU_ITEM_COUNT) = n;
 	if (ui_register_menu(menu))
-		log_printf("enhopts: page mw2coop_enhanced added (%d items, %d rows)", n, rows);
+		log_printf("enhopts: page mw2coop_enhanced added (%d items, %d rows; %.0f of %.0f units show at once%s)", n, rows, S.content < PAGE_H ? S.content : PAGE_H, S.content,
+			   S.content > PAGE_H + 0.5f ? ": it scrolls" : "");
 }
 
 // The pop-up a row that waits for the next start opens: the game's quit pop-up with a text of its own. Yes quits the game (the player starts it again), No goes on playing.
@@ -772,6 +906,11 @@ static void follow_all(void)
 	patch_options();
 	follow_changes();
 	dim_rows();
+#ifdef _WIN64
+	if (!key_hooked)
+#endif
+		scroll_follow();
+	scroll_apply();
 	// the page was left (its onClose set mw2coop_enh_left): a row that waits for the next start now differs from what the running game uses -> the pop-up
 	char left[8];
 	if (game_dvar_raw("mw2coop_enh_left", left, sizeof(left)) && left[0] == '1') {
@@ -806,14 +945,30 @@ static void enh_tick_f(void)
 	native_perf_cmd_end("mw2coop_enh_tick", t0);
 }
 
+// the page's onOpen: it opens at its top
+static void enh_top_f(void)
+{
+	scroll_to(0.0f);
+}
+
 static cmd_function_t commands[] = {
 	{NULL, "mw2coop_enh_tick", NULL, NULL, enh_tick_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_enh_top", NULL, NULL, enh_top_f CMD_NODE_FLAG},
 };
 
 void enhopts_install(void)
 {
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
 		game_add_command(&commands[i]);
+#ifdef _WIN64
+	uint8_t *exe = (uint8_t *)GetModuleHandleA(NULL);
+	if (!addr_resolved(REF_UI_KEY_EVENT) || !addr_resolved(REF_MENU_GET_FOCUSED) || !addr_resolved(REF_UI_CONTEXT) ||
+	    memcmp(exe + XR(REF_UI_KEY_EVENT), ui_key_bytes, sizeof(ui_key_bytes)) ||
+	    !hook_function(exe + XR(REF_UI_KEY_EVENT), ui_key_bytes, sizeof(ui_key_bytes), (void *)ui_key_hook, (void **)&ui_key_original))
+		log_printf("enhopts: the menu key handler is not as expected: the Enhanced page follows the arrow keys a moment later, and not the wheel");
+	else
+		key_hooked = 1;
+#endif
 }
 
 int enhopts_sharpness(void)

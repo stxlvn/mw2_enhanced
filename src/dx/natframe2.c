@@ -1,5 +1,6 @@
 // The frame start and end functions of the native back end (0x44d00, 0x453c0), see natframe.h.
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #ifdef _WIN32
@@ -8,6 +9,7 @@
 
 #include "natframe.h"
 #include "nat11.h"
+#include "natboot.h"
 #include "../log.h"
 
 int ngfr_trace_scene; // QA: the frame end's preconditions are logged while set
@@ -180,8 +182,18 @@ void ngfr_453c0(ngfr_frame *x)
 	RD_I32(e, 0x4358e84) = RD_I32(e, 0x411372c);
 	RD_PTR(e, 0x4358e78) = NULL;
 	void *cb = RD_PTR(scene, 0x41a40);
-	if (cb && x->fn_45320)
+	if (cb && x->fn_45320) {
+		// the frame's global 2D list (the menus, the loading screens: what no view's 2D list holds). With an upscaled picture it draws into it at the output resolution, as the views'
+		// 2D lists do (natboot_hud_begin, view -1: a frame in which no view's 2D started is upscaled whole first). Until 2026-12-02 it drew into the scene at the render size and was
+		// upscaled with it: with [display] upscale_quality=ultra the main menu was a 640x360 picture stretched to 1920x1080.
+		static int old = -1; // QA (MW2COOP_GLOBAL2D_OLD=1): into the scene at the render size, as until 2026-12-02 (an A/B in one build)
+		if (old < 0)
+			old = getenv("MW2COOP_GLOBAL2D_OLD") != NULL;
+		const int up = !old && natboot_hud_begin(-1, NULL);
 		x->fn_45320(cb);
+		if (up)
+			natboot_hud_end();
+	}
 	if (RD_I32(e, 0x4584e4c) != 0 && x->fn_26a60)
 		x->fn_26a60();
 	if (RD_PTR(e, 0x4356c98) != NULL) { // the warm-up state's index buffer cache: cleared (SetIndices(NULL))

@@ -150,6 +150,7 @@ struct nat_device {
 	int npso;
 	nat_shader *pass_vs, *pass_ps[4];
 	unsigned up_done; // the views (bit 0, bit 1) whose upscale nat_upscale_now did this frame (up_img[1] is the picture the 2D passes draw into)
+	int up_global; // this frame's whole picture was upscaled for the frame's global 2D list (the menus: no view's 2D list started), not for a view's
 	long up_rect[2][4]; // each split screen view's last rectangle (render pixels)
 	unsigned up_part, up_seen; // the split screen views upscaled in this frame, in the frame before
 	nat_image *up_img[2]; // the passes' intermediate pictures (output size)
@@ -1155,6 +1156,7 @@ static void release_scene(nat_device *d)
 	nat_image_destroy(d->up_img[1]);
 	d->up_img[0] = d->up_img[1] = NULL;
 	d->up_done = 0;
+	d->up_global = 0;
 	for (UINT i = 0; i < NAT12_FRAMES; i++)
 		REL(d->back[i]);
 }
@@ -1586,12 +1588,13 @@ static const char HDR_PS[] =
 	"}\n";
 // RCAS (robust contrast adaptive sharpening) on DLSS's output, which has no sharpening of its own: a port of RCAS from AMD's FidelityFX FSR 1 header (ffx_fsr1.h, MIT license,
 // Copyright (C) Advanced Micro Devices, Inc.; the full notice is in src/fsr3.c, whose compute version for the Direct3D 9 on 12 path this is the pixel shader twin of: exact divisions kept
-// finite, no noise detection). k0.x: the sharpness constant (natfsr3_dlss_sharpness), k0.yz: 1 / the size. The texture is read with the point sampler s0 at texel centres.
+// finite, no noise detection). k0.x: the sharpness constant (natfsr3_dlss_sharpness), k0.yz: 1 / the size; k1: the view's rectangle (first and last pixel): the taps stay in it,
+// so a split screen view's edge does not take a row of the other view or of the black margin (review 2026-12-01). The texture is read with the point sampler s0 at texel centres.
 static const char RCAS_PS[] =
 	"Texture2D tx : register(t0);\n"
 	"SamplerState sm : register(s0);\n"
-	"cbuffer K : register(b0) { float4 k0; };\n"
-	"float3 Ld(float2 ip, float2 o) { return tx.SampleLevel(sm, (ip + o + 0.5) * k0.yz, 0).rgb; }\n"
+	"cbuffer K : register(b0) { float4 k0; float4 k1; };\n"
+	"float3 Ld(float2 ip, float2 o) { return tx.SampleLevel(sm, (clamp(ip + o, k1.xy, k1.zw) + 0.5) * k0.yz, 0).rgb; }\n"
 	"float4 main(float4 sv : SV_Position) : SV_Target\n"
 	"{\n"
 	"  float2 ip = floor(sv.xy);\n"
@@ -1800,8 +1803,12 @@ static int up_stage(nat_device *d, int view, const long rect_in[4])
 	if (natfsr3_wanted() && !blink) {
 		const float sharp = natfsr3_is_dlss() ? natfsr3_dlss_sharpness() : 0.0f;
 		if (sharp > 0.0f) {
-			const float k0[4] = {sharp, 1.0f / (float)ow, 1.0f / (float)oh, 0.0f};
-			if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[0]) && pass12(d, 1, d->up_img[0], k0, 1, d->up_img[1], NULL, 0, ifmt, ow, oh, &part)) {
+			static int noclamp = -1; // QA (MW2COOP_RCAS_NOCLAMP=1): the taps may leave the view, as until 2026-12-02 (an A/B of the seam in one build)
+			if (noclamp < 0)
+				noclamp = getenv("MW2COOP_RCAS_NOCLAMP") != NULL;
+			const float k0[8] = {sharp, 1.0f / (float)ow, 1.0f / (float)oh, 0.0f, noclamp ? 0.0f : (float)orect[0], noclamp ? 0.0f : (float)orect[1],
+								 (float)((noclamp ? (long)ow : orect[2]) - 1), (float)((noclamp ? (long)oh : orect[3]) - 1)};
+			if (natfsr3_upscale(d, view, rect, orect, src, d->depth, d->up_img[0]) && pass12(d, 1, d->up_img[0], k0, 2, d->up_img[1], NULL, 0, ifmt, ow, oh, &part)) {
 				d->up_done |= 1u << view;
 				return 1;
 			}
@@ -1839,7 +1846,16 @@ int nat_fx_mark(nat_device *d, int view, const long rect[4], int after)
 
 nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4])
 {
-	if (view < 0 || view > 1)
+	if (view < 0) { // the frame's global 2D list (natframe2.c ngfr_453c0: the menus, the loading screens): the picture the views' 2D lists drew into, or when none started (the
+			 // menus) the whole picture upscaled now, as final_passes would have done after it (until 2026-12-02 the menus were drawn at the render size and upscaled with it)
+		if (d->up_done)
+			return d->up_img[1];
+		if (!up_stage(d, 0, NULL))
+			return NULL;
+		d->up_global = 1;
+		return d->up_img[1];
+	}
+	if (view > 1)
 		view = 0;
 	if (d->up_done & (1u << view))
 		return d->up_img[1];
@@ -1857,7 +1873,7 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 		nd_lod_bias = 0.0f;
 	}
 	if (d->up_on) {
-		const unsigned done_before = d->up_done;
+		const unsigned done_before = d->up_global ? 0 : d->up_done; // (the menus' whole picture is not a view's: no view is upscaled again over their 2D)
 		if (!d->up_done && !up_stage(d, 0, NULL)) // (a frame whose 2D list never started: the whole picture as view 0)
 			return 0;
 		// The split screen: a view upscaled in the frame before whose 2D list did not start in this one (player 1's frame without its 2D) is upscaled from its last rectangle
@@ -1959,6 +1975,7 @@ int nat_present(nat_device *d)
 	submit(d, 0);
 	QueryPerformanceCounter(&ts1);
 	d->up_done = 0;
+	d->up_global = 0;
 	if (natfsr3_wanted())
 		natfsr3_frame_end();
 	HRESULT hr = IDXGISwapChain3_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
@@ -2899,9 +2916,11 @@ int nat_sample_scene(nat_device *d, unsigned cols, unsigned rows, uint32_t *out)
 
 int nat_save_scene_bmp(nat_device *d, const char *path)
 {
-	const unsigned w = d->p.width, h = d->p.height;
-	nat_image *src = d->scene;
-	if (d->samples > 1 && d->resolved) {
+	// (an upscaled frame: its output-size picture with the 2D, what the present shows; the scene has neither the HUD nor, since 2026-12-02, the menus)
+	const int up = d->up_on && d->up_done && d->up_img[1];
+	const unsigned w = up ? BW(d) : d->p.width, h = up ? BH(d) : d->p.height;
+	nat_image *src = up ? d->up_img[1] : d->scene;
+	if (!up && d->samples > 1 && d->resolved) {
 		nat_scene_resolve(d);
 		src = d->resolved;
 	}

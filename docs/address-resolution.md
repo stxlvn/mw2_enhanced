@@ -195,6 +195,13 @@ which `netwatch.c` calls while the partner waits for the host's frame after a lo
 499 of 499 and 443 of 443; the iw4x-sp exe through the signatures 396 of 443. `tools/check_raw_addresses.py`: no raw offsets. The wait is left out when the
 dispatcher is not found (`addr_resolved`).
 
+## Eighth round (2026-12-02): the Enhanced page's wheel
+
+Two new 64-bit addresses (`enhopts.c`, the Enhanced page scrolls): the open menu's key handler `UI_KeyEvent` (0x24c540, hooked: the game gives the mouse wheel only to a
+list box, so the page takes it there) and `Menu_GetFocused` (0x257720, called: is the page the menu that has the keys). `addresses-x64.txt` made again: 540 addresses, the
+two new ones the only lines that changed (24 signatures each); on the reference build 538 of 540 resolved, as 536 of 538 before (the same two stay unresolved). The hook is
+not put in when either is unresolved or the handler's first bytes differ: the page then follows the arrow keys from the menu tick and does not take the wheel.
+
 ## What is not done
 
 * No 64-bit build whose addresses moved exists here to run it on. The path is run on the reference

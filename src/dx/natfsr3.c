@@ -66,6 +66,7 @@ typedef struct {
 	D3D12_RESOURCE_STATES opaque_state, reactive_state;
 	unsigned opaque_frame, mask_frame; // S.frame + 1 of the copy and of the mask (0: none)
 	unsigned n_mask, masks_made; // (masks_made: the QA dumps count these)
+	int seq_k; // QA (FSR3_SEQDUMP): this frame is the k-th of the sequence whose input and output its upscale writes (0: not one)
 } view_t;
 static view_t V[NV];
 
@@ -917,6 +918,7 @@ static void barrier(D3D12_RESOURCE_BARRIER *b, int *n, ID3D12Resource *r, D3D12_
 }
 
 // the view's colour input into a state: its own copy (a part of the picture), or the picture itself (the whole of it)
+static int dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int bpp, const char *path);
 static void color_to(nat_device *d, view_t *w, nat_image *img, D3D12_RESOURCE_STATES st)
 {
 	if (!w->color) {
@@ -1494,7 +1496,10 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 		dd.commandList = l;
 		dd.color = ffx_res(cres, w->rw, w->rh, FFX_API_SURFACE_FORMAT_B8G8R8A8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 		dd.depth = ffx_res(w->depth, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R32_FLOAT, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
-		if (w->reactive && w->mask_frame == S.frame + 1) { // (this frame's: natfsr3_fx made it around the late 3D effects)
+		static int nouse = -1; // QA (FSR3_MASKNOUSE=1): the mask is made (and dumped) but not given to FSR 3, an A/B of what it does in one build
+		if (nouse < 0)
+			nouse = getenv("FSR3_MASKNOUSE") != NULL;
+		if (w->reactive && w->mask_frame == S.frame + 1 && !nouse) { // (this frame's: natfsr3_fx made it around the late 3D effects)
 			dd.reactive = ffx_res(w->reactive, w->rw, w->rh, FFX_API_SURFACE_FORMAT_R8_UNORM, FFX_API_RESOURCE_USAGE_READ_ONLY, FFX_API_RESOURCE_STATE_COMPUTE_READ);
 			w->n_mask++;
 		}
@@ -1561,6 +1566,16 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 		const D3D12_BOX box = {0, 0, 0, w->ow, w->oh, 1};
 		ID3D12GraphicsCommandList_CopyTextureRegion(l, &dst, ox, oy, 0, &src, &box);
 	}
+	if (w->seq_k && w->mask_frame == S.frame + 1) { // QA (FSR3_SEQDUMP): FSR 3's input and output of this frame of the sequence (its mask was written by natfsr3_fx)
+		char path[64];
+		snprintf(path, sizeof(path), "mw2coop/native11/seq-out-%d.bmp", w->seq_k);
+		dump_texture(d, w->out, w->ow, w->oh, 4, path);
+		color_to(d, w, color_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		snprintf(path, sizeof(path), "mw2coop/native11/seq-in-%d.bmp", w->seq_k);
+		dump_texture(d, cres, w->rw, w->rh, 4, path);
+		l = nat12_list(d);
+	}
+	w->seq_k = 0;
 	barrier(b, &n, w->out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 	ID3D12GraphicsCommandList_ResourceBarrier(l, n, b);
 	return 1;
@@ -1576,7 +1591,8 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 // between change the whole picture (the 2026-12-01 note in CHANGELOG.md). after = 0: the view's rectangle of the scene `img` (render pixels) is copied before the pass; after = 1: the
 // mask is made from that copy and the scene now; the view's upscale of this frame passes it to FSR 3. 1 when done.
 // QA (FSR3_MASKDUMP=<n>[,<n>..]): at those masks of view 0 (counted from its first one) the reactive mask and the picture with the effects it was made from are written to
-// mw2coop/native11/mask-<n>.pgm and pre-<n>.bmp (each waits for the GPU). `tex` is in COPY_SOURCE; bpp 1 (R8) or 4 (BGRA).
+// mw2coop/native11/mask-<n>.pgm and pre-<n>.bmp (each waits for the GPU). `tex` is in COPY_SOURCE; bpp 1 (R8) or 4 (BGRA). Returns how many of an R8 texture's pixels are
+// not 0 (-1: the read failed); `path` NULL: only that, no file.
 static int mask_dump_wanted(unsigned n)
 {
 	const char *e = getenv("FSR3_MASKDUMP");
@@ -1590,7 +1606,7 @@ static int mask_dump_wanted(unsigned n)
 	}
 	return 0;
 }
-static void dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int bpp, const char *path)
+static int dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int bpp, const char *path)
 {
 	D3D12_RESOURCE_DESC td = ID3D12Resource_GetDesc(tex);
 	D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp;
@@ -1609,7 +1625,8 @@ static void dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int
 	bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 	ID3D12Resource *rb = NULL;
 	if (FAILED(ID3D12Device_CreateCommittedResource(S.dev, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void **)&rb)))
-		return;
+		return -1;
+	int nz = -1;
 	D3D12_TEXTURE_COPY_LOCATION dst, src;
 	memset(&dst, 0, sizeof(dst));
 	memset(&src, 0, sizeof(src));
@@ -1623,7 +1640,13 @@ static void dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int
 	uint8_t *p = NULL;
 	D3D12_RANGE rr = {0, (SIZE_T)total};
 	if (SUCCEEDED(ID3D12Resource_Map(rb, 0, &rr, (void **)&p)) && p) {
-		FILE *f = fopen(path, "wb");
+		if (bpp == 1) {
+			nz = 0;
+			for (UINT y = 0; y < h; y++)
+				for (UINT x = 0; x < w; x++)
+					nz += p[(size_t)y * fp.Footprint.RowPitch + x] != 0;
+		}
+		FILE *f = path ? fopen(path, "wb") : NULL;
 		if (f) {
 			if (bpp == 1) {
 				fprintf(f, "P5\n%u %u\n255\n", w, h);
@@ -1654,6 +1677,7 @@ static void dump_texture(nat_device *d, ID3D12Resource *tex, UINT w, UINT h, int
 		ID3D12Resource_Unmap(rb, 0, &none);
 	}
 	ID3D12Resource_Release(rb);
+	return nz;
 }
 
 int natfsr3_fx(nat_device *d, int view, const long rect[4], nat_image *img, int after)
@@ -1759,6 +1783,34 @@ int natfsr3_fx(nat_device *d, int view, const long rect[4], nat_image *img, int 
 		dump_texture(d, w->opaque, w->rw, w->rh, 4, path);
 		n = 0;
 		barrier(b, &n, w->opaque, D3D12_RESOURCE_STATE_COPY_SOURCE, w->opaque_state);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+	}
+	// QA (FSR3_SEQDUMP=<from>[,<count>]): from view 0's mask <from> on, the first mask that marks 0.5% or more of the view starts <count> (default 60) frames in a row whose
+	// mask, FSR 3 input and output are written: seq-mask-<k>.pgm here, seq-in-<k>.bmp and seq-out-<k>.bmp at the upscale (each waits for the GPU). Measures what the mask does
+	// to effects (with FSR3_MASKNOUSE=1 the same frames without it; scratch qa: masksmear.py).
+	static struct {
+		int read, from, count, k;
+	} sq;
+	if (!sq.read) {
+		sq.read = 1;
+		const char *e = getenv("FSR3_SEQDUMP"), *c = e ? strchr(e, ',') : NULL;
+		sq.from = e ? atoi(e) : 0;
+		sq.count = e ? (c ? atoi(c + 1) : 60) : 0;
+	}
+	if (view == 0 && sq.k < sq.count && (int)w->masks_made >= sq.from) {
+		n = 0;
+		barrier(b, &n, w->reactive, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
+		if (sq.k > 0 || dump_texture(d, w->reactive, w->rw, w->rh, 1, NULL) * 200 >= (int)(w->rw * w->rh)) {
+			char path[64];
+			if (!sq.k)
+				log_printf("natfsr3: QA: the sequence starts at view 0's mask %u", w->masks_made);
+			w->seq_k = ++sq.k;
+			snprintf(path, sizeof(path), "mw2coop/native11/seq-mask-%d.pgm", sq.k);
+			dump_texture(d, w->reactive, w->rw, w->rh, 1, path);
+		}
+		n = 0;
+		barrier(b, &n, w->reactive, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 		ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), n, b);
 	}
 	static int told_ok;

@@ -8,7 +8,7 @@ int natboot_active(void);
 // QA / the console command !shot: the next presented frame goes to <game>\mw2coop\shots\<name>.bmp (name already cleaned)
 void natboot_shot(const char *name);
 // FSR 3 / DLSS with a crisp HUD (native Direct3D 12): begin upscales the view's 3D picture (view 0, or 1 for the split screen's second player; rect = its rectangle in the game's
-// pixels) and points the 2D draws at the output-size image (1 when it did), end puts the targets back
+// pixels) and points the 2D draws at the output-size image (1 when it did), end puts the targets back. View -1 (rect NULL): the frame's global 2D list (the menus, natframe2.c)
 int natboot_hud_begin(int view, const long rect[4]);
 void natboot_hud_end(void);
 // the cinematic look (src/cinema.c) over rect (left, top, right, bottom in the game's screen pixels) of the picture the 2D draws into; 1 when drawn
