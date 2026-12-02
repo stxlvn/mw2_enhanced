@@ -162,6 +162,7 @@ struct nat_device {
 	ID3D12GraphicsCommandList *list;
 	unsigned list_gen;
 	unsigned ring_epoch; // begin_list: the constant ring starts again
+	unsigned presents; // nat_present's count (a buffer written in the last frames: nat12_buffer_version)
 	int heaps_set;
 	int cmds; // commands recorded since the list was reset
 	// copy queue (texture uploads): batched, see nat_image_upload
@@ -1943,6 +1944,7 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 
 int nat_present(nat_device *d)
 {
+	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
 	{ // QA (MW2COOP_FRAMETIME=1): every 10 s, what was done instead of waiting for the GPU in the middle of frames (the waits themselves: nat12_flush's log)
 		static int on = -1;
@@ -2339,6 +2341,7 @@ struct nat_buffer {
 	unsigned synced;
 	const volatile int *used;
 	int direct; // a staged ring written straight into its current upload version (no stage copy)
+	unsigned written_at; // the device's present count at its last lock or map
 };
 
 static long buffer_nop(void *self)
@@ -2504,6 +2507,8 @@ void nat_buffer_sync(nat_buffer *b)
 
 void *nat_buffer_map(nat_buffer *b, int mode)
 {
+	if (b)
+		b->written_at = b->dev->presents;
 	if (!b->dynamic || b->nver < 1)
 		return NULL;
 	if (mode == NAT_MAP_DISCARD)
@@ -2520,6 +2525,15 @@ D3D12_GPU_VIRTUAL_ADDRESS nat12_buffer_address(nat_buffer *b)
 	return ID3D12Resource_GetGPUVirtualAddress(b->ver[b->cur].res) + b->ver[b->cur].off;
 }
 unsigned nat12_buffer_size(const nat_buffer *b) { return b ? b->size : 0; }
+ID3D12Resource *nat12_buffer_version(nat_buffer *b, UINT64 *offset, int *dynamic, const uint8_t **cpu)
+{
+	if (!b || b->nver < 1)
+		return NULL;
+	*offset = b->ver[b->cur].off;
+	*dynamic = b->dynamic || b->stage || b->dev->presents - b->written_at <= 2;
+	*cpu = b->stage && !b->direct ? b->stage : b->ver[b->cur].map;
+	return b->ver[b->cur].res;
+}
 void nat12_buffer_used(nat_device *d, nat_buffer *b)
 {
 	if (b && b->nver > 0)
@@ -2539,6 +2553,7 @@ static long buffer_lock(void *self, unsigned off, unsigned size, void **out, uns
 	(void)flags;
 	if (off > b->size)
 		return -1;
+	b->written_at = b->dev->presents;
 	if (b->stage) { // a staged ring: a new frame (Lock with DISCARD) is a fresh version and the whole stage is free again
 		next_version(b);
 		b->synced = 0;
@@ -2663,7 +2678,7 @@ nat_shader *nat_shader_from_sm3(nat_device *d, const uint32_t *code, size_t dwor
 	int is_vs = 0;
 	// (alpha_test: bit 0 = the alpha test, bits 8..23 = SM3_SHADOW_MASK; the pixel shaders' constant buffers move to b3.. for the root signature)
 	// (bit 24: SM3_VELOCITY, the moving objects' motion vectors: natdraw12.c nd_object_motion)
-	if (!sm3_translate_vs(code, dwords, (alpha_test & 1 ? SM3_ALPHA_TEST : 0) | (alpha_test & 0xffff00) | (alpha_test & 0x1000000 ? SM3_VELOCITY : 0) | SM3_D3D12,
+	if (!sm3_translate_vs(code, dwords, (alpha_test & 1 ? SM3_ALPHA_TEST : 0) | (alpha_test & 0xffff00) | (alpha_test & 0x1000000 ? SM3_VELOCITY : 0) | (alpha_test & 0x2000000 ? SM3_VELOCITY_PREVPOS : 0) | SM3_D3D12,
 			       (const sm3_int_input *)int_inputs, nint_inputs, &hlsl, &is_vs, why, sizeof(why))) {
 		if (err && err_size)
 			snprintf(err, err_size, "translate: %s", why);

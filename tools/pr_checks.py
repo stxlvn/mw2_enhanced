@@ -169,7 +169,7 @@ def check_changelog(base):
 
 # 5. generated headers --------------------------------------------------------------------------------------------
 def check_generated():
-    for tool in ('gen_menus.py', 'gen_settings_template.py', 'gen_natsites.py', 'check_raw_addresses.py', 'check_gsc.py'):  # (the last two have no --check: they check by themselves)
+    for tool in ('gen_menus.py', 'gen_settings_template.py', 'gen_natsites.py', 'gen_sm6.py', 'check_raw_addresses.py', 'check_gsc.py'):  # (the last two have no --check: they check by themselves)
         r = subprocess.run([sys.executable, '-I', os.path.join('tools', tool)] + ([] if tool in ('check_raw_addresses.py', 'check_gsc.py') else ['--check']), capture_output=True, text=True)
         if r.returncode != 0:
             fail('tools/' + tool, 1, (r.stdout + r.stderr).strip() or 'the generated header is out of date')

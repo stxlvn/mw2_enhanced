@@ -395,8 +395,10 @@ void ngf_draw_63850(ngf *f, const uint8_t *item, void *ctx)
 		RD_F32(input, 0x11bc) = c3;
 		RD_U16(input, 0x15e2) = (uint16_t)(RD_U16(input, 0x15e2) + 1);
 		ng_apply_prim(f->g, f->ops, input, state);
+		nd_next_min_index = 0; // (the surface's vertices: the moving objects' motion copies a skinned one's, natdraw12.c)
+		nd_next_num_vertices = num_verts;
 		nd_draw_indexed(f->d, f->g, 0, (unsigned)start, prims);
-		(void)num_verts;
+		nd_next_num_vertices = 0;
 	}
 }
 
@@ -463,9 +465,11 @@ void ngf_draw_5f220(ngf *f, void *ctx, uintptr_t *cursor)
 				if (f->fn_637a0)
 					f->fn_637a0(table + (size_t)RD_U16(slot, 10 + j * 2) * 0x58, input);
 				ng_apply_prim(f->g, f->ops, input, state);
+				nd_next_min_index = 0;
+				nd_next_num_vertices = num_verts;
 				nd_draw_indexed(f->d, f->g, 0, (unsigned)start, prims);
+				nd_next_num_vertices = 0;
 			}
-			(void)num_verts;
 		}
 	}
 }

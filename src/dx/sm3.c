@@ -727,7 +727,7 @@ int sm3_translate_vs(const uint32_t *code, size_t count, int flags, const sm3_in
 		if (sh->in_used[n])
 			sb_add(&ins, "\t%s v%d : %s%d;\n", in_kind[n] == 1 ? "uint4" : in_kind[n] == 2 ? "int4" : "float4", n, usage_name(sh->in_usage[n]), sh->in_index[n]);
 	if (sh->vs) {
-		sb_add(&L, "struct VSIn {\n%s\n};\n", ins.s ? ins.s : "");
+		sb_add(&L, "struct VSIn {\n%s%s\n};\n", ins.s ? ins.s : "", (flags & SM3_VELOCITY_PREVPOS) ? "\tuint vid : SV_VertexID;\n" : "");
 		if (flags & SM3_VELOCITY) { // the body twice, as functions that return the position: this frame's constants, the previous frame's
 			int pos = -1;
 			for (int n = 0; n < 16; n++)
@@ -738,13 +738,21 @@ int sm3_translate_vs(const uint32_t *code, size_t count, int flags, const sm3_in
 				snprintf(c.err, sizeof(c.err), "velocity: no position output");
 				goto done;
 			}
-			sb_add(&L, "cbuffer ConstPrev : register(b2) { float4 cp[16]; };\n");
+			sb_add(&L, "cbuffer ConstPrev : register(b2) { float4 cp[17]; };\n");
+			if (flags & SM3_VELOCITY_PREVPOS)
+				sb_add(&L, "ByteAddressBuffer hist : register(t15);\n"
+					   "float4 prevpos(uint vid) { uint4 h = asuint(cp[16]); uint a = h.w + (vid - h.x) * (h.y & 0xffffu) + h.z; "
+					   "return (h.y >> 31) ? asfloat(hist.Load4(a)) : float4(asfloat(hist.Load3(a)), 1.0); }\n");
 			sb_add(&L, "#define CC(i) c[i]\n#define CQ(i) ((uint)(i) < 16u ? cp[min((uint)(i), 15u)] : c[i])\n");
 			for (int k = 0; k < 2; k++) {
 				sb_add(&L, "float4 evalpos%d(VSIn input)\n{\n", k);
 				for (int n = 0; n < 16; n++)
-					if (sh->in_used[n])
-						sb_add(&L, in_kind[n] ? "\tfloat4 v%d = float4(input.v%d);\n" : "\tfloat4 v%d = input.v%d;\n", n, n);
+					if (sh->in_used[n]) {
+						if (k == 1 && (flags & SM3_VELOCITY_PREVPOS) && sh->in_usage[n] == 0 && sh->in_index[n] == 0)
+							sb_add(&L, "\tfloat4 v%d = prevpos(input.vid);\n", n);
+						else
+							sb_add(&L, in_kind[n] ? "\tfloat4 v%d = float4(input.v%d);\n" : "\tfloat4 v%d = input.v%d;\n", n, n);
+					}
 				for (int n = 0; n < 16; n++)
 					if (sh->out_used[n])
 						sb_add(&L, "\tfloat4 o%d = 0;\n", n);

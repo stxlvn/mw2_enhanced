@@ -798,8 +798,6 @@ static long s_set_scissor_rect(void *dev, const RECT *r)
 static long s_draw_indexed(void *dev, unsigned type, int base_vertex, unsigned min_index, unsigned num_vertices, unsigned start_index, unsigned prim_count)
 {
 	(void)dev;
-	(void)min_index;
-	(void)num_vertices;
 	if (!N.created)
 		return 0;
 	if (type != 4) { // D3DPT_TRIANGLELIST
@@ -808,7 +806,10 @@ static long s_draw_indexed(void *dev, unsigned type, int base_vertex, unsigned m
 			log_printf("native11: DrawIndexedPrimitive of type %u is not a triangle list", type);
 		return 0;
 	}
+	nd_next_min_index = min_index; // (the moving objects' motion: a skinned model's vertex range, natdraw12.c)
+	nd_next_num_vertices = num_vertices;
 	nd_draw_indexed(N.d, &N.g, base_vertex, start_index, prim_count);
+	nd_next_min_index = nd_next_num_vertices = 0;
 	return 0;
 }
 static long s_set_indices(void *dev, void *ib)

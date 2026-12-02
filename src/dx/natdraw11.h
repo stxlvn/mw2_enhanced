@@ -34,6 +34,9 @@ typedef struct {
 } nd_ops;
 
 nd *nd_create(nat_device *dev, const nd_ops *ops);
+// the D3D9 vertex range of the draw about to be made (natboot.c s_draw_indexed: MinVertexIndex, NumVertices; 0 / 0 for the renderer's own draws): the moving objects' motion
+// (natdraw12.c) copies a CPU-skinned model's vertices of that range for the next frame
+extern unsigned nd_next_min_index, nd_next_num_vertices;
 // [display] aniso: forced anisotropic filtering (2..16) for mipmapped textures, 0 = the game's own (one variable: natdraw12.c reads it too)
 extern int nd_aniso_override;
 extern float nd_lod_bias;

@@ -73,6 +73,9 @@ D3D12_CPU_DESCRIPTOR_HANDLE nat12_null_srv(nat_device *d);
 
 // buffers: the current GPU address of the version a draw reads (and the size left after `offset`)
 D3D12_GPU_VIRTUAL_ADDRESS nat12_buffer_address(nat_buffer *b);
+// the resource (an upload heap's, GENERIC_READ: a copy source) and the offset of the version of a buffer the draws now use, whether its contents change between frames
+// (a dynamic buffer, a staged ring, or one written in the last two frames: the CPU-skinned models' cache), and where the CPU sees its contents; NULL when it has none
+ID3D12Resource *nat12_buffer_version(nat_buffer *b, UINT64 *offset, int *dynamic, const uint8_t **cpu);
 unsigned nat12_buffer_size(const nat_buffer *b);
 void nat12_buffer_used(nat_device *d, nat_buffer *b); // the frame's commands read this buffer version
 // shader blobs (DXBC) for the pipeline states

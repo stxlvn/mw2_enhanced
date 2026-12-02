@@ -170,7 +170,7 @@ struct nd_shader {
 	struct {
 		unsigned sig;
 		nat_shader *s;
-	} vel[8]; // the moving objects' velocity variants (SM3_VELOCITY), one per vertex declaration
+	} vel[16]; // the moving objects' velocity variants (SM3_VELOCITY), one per vertex declaration (and per kind: bit 31 = SM3_VELOCITY_PREVPOS)
 	int nvel, vel_failed;
 };
 
@@ -272,11 +272,12 @@ struct nd {
 #define RS_SRV 5
 #define RS_SMP 6
 #define RS_VS_B2 7 // the moving objects' velocity variants: the previous frame's first 16 vertex constants (nd_object_motion)
+#define RS_VS_T15 8 // and the previous frame's vertices of a skinned model (a raw buffer)
 
 static int make_root(nd *d)
 {
 	D3D12_DESCRIPTOR_RANGE rsrv = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 16, 0, 0, 0}, rsmp = {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, 0, 0, 0};
-	D3D12_ROOT_PARAMETER p[8] = {0};
+	D3D12_ROOT_PARAMETER p[9] = {0};
 	const UINT regs[5] = {0, 1, 3, 4, 5};
 	const D3D12_SHADER_VISIBILITY vis[5] = {D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_PIXEL, D3D12_SHADER_VISIBILITY_PIXEL};
 	for (int i = 0; i < 5; i++) {
@@ -296,7 +297,10 @@ static int make_root(nd *d)
 	p[RS_VS_B2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
 	p[RS_VS_B2].Descriptor.ShaderRegister = 2;
 	p[RS_VS_B2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-	D3D12_ROOT_SIGNATURE_DESC rd = {8, p, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+	p[RS_VS_T15].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+	p[RS_VS_T15].Descriptor.ShaderRegister = 15;
+	p[RS_VS_T15].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
+	D3D12_ROOT_SIGNATURE_DESC rd = {9, p, 0, NULL, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
 	ID3DBlob *blob = NULL, *errs = NULL;
 	if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1_0, &blob, &errs))) {
 		if (errs)
@@ -800,6 +804,7 @@ static void *alloc_const(nd *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *va)
 
 static void mv_record(nd *d, const ng_state *g, nd_shader *vsg, const nd_decl *decl, const D3D12_VERTEX_BUFFER_VIEW vbv[4], const D3D12_INDEX_BUFFER_VIEW *ibv, int base_vertex,
 		      unsigned start_index, unsigned prim_count, const D3D12_VIEWPORT *vp, const state11_t *st);
+unsigned nd_next_min_index, nd_next_num_vertices; // (natdraw11.h: natboot.c sets them around a draw)
 int nd_mv_on; // natfsr3.c: the moving objects' motion vectors are wanted (the draws of the views are recorded)
 static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned start_index, unsigned prim_count)
 {
@@ -1563,7 +1568,9 @@ int nd_grade(nd *d, const nd_rect *r, const float k[12])
 // geometry and its first vertex constants (c0..c3 the view-projection, c4..c7 the object's matrix, camera relative); at the view's upscale each one is matched to the previous
 // frame's draw of the same geometry nearest to it in the world, and the ones that moved are drawn again into a velocity image with their vertex shader's velocity variant
 // (sm3.c SM3_VELOCITY: the shader run with this frame's constants and with the previous frame's), depth tested against the scene. natfsr3.c's camera vectors take those pixels.
-// Skinned models (the soldiers: skinned on the CPU into a buffer that changes every frame) are not matched: they keep the camera's vectors and the refinement.
+// Models the CPU skins every frame (the soldiers, the arms in view: their vertices are written into a dynamic buffer) are matched by their index range and their origin, and
+// their vertices of each frame are copied for the next (as Remix keeps a skinned mesh's previous positions); their velocity variant reads the previous position from that copy.
+#define HIST_SIZE (12u << 20) // the copies of one view and one frame
 #define MV_MAX 4096
 typedef struct {
 	uint64_t key; // the geometry: its buffers' places, the index range, the declaration
@@ -1579,6 +1586,13 @@ typedef struct {
 	const nd_decl *decl;
 	D3D12_VIEWPORT vp;
 	int cull, zfunc;
+	int dyn, hist_ok; // a dynamic buffer's draw (a skinned model); its vertices were copied
+	unsigned first, stride, posoff, f4; // its vertex range's first vertex (base + minimum index), the position stream's stride, the position's offset, four floats (else three)
+	UINT64 hist_off; // where the copy is in the frame's vertex history
+	float tv[3]; // a skinned model's first vertex (its place for the matching)
+	float sig[3][3]; // its first, middle and last vertices: the same as the previous frame's (and the same object matrix) = it did not move (a body on the floor)
+	int qa_dyn; // (QA: the buffer's contents change between frames, the D3D9 vertex range)
+	unsigned qa_min, qa_num;
 } mv_rec;
 typedef struct {
 	uint64_t key;
@@ -1590,9 +1604,12 @@ static struct {
 	mv_pair sorted[2][MV_MAX]; // the previous frame's records of each view, by key
 	int nsorted[2];
 	int cur[2]; // which half is this frame's
-	unsigned dropped, drawn, matched, still, new_ones, passes, stale;
+	unsigned dropped, drawn, matched, still, new_ones, passes, stale, skinned, hist_full;
 	nat_shader *ps;
 	int ps_failed;
+	ID3D12Resource *hist[2][2]; // [view][half, as rec]: the skinned models' vertices of a frame
+	D3D12_RESOURCE_STATES hist_state[2][2];
+	UINT64 hist_used[2][2];
 } MV;
 
 static uint64_t mv_hash(uint64_t h, uint64_t v)
@@ -1613,12 +1630,75 @@ static void mv_record(nd *d, const ng_state *g, nd_shader *vsg, const nd_decl *d
 		return;
 	}
 	mv_rec *r = &MV.rec[v][h][MV.n[v][h]++];
+	int pst = -1, poff = 0, ptype = -1; // the position element
+	for (int i = 0; decl && i < decl->n; i++)
+		if (decl->el[i].usage == 0 && decl->el[i].index == 0) {
+			pst = decl->el[i].stream;
+			poff = decl->el[i].offset;
+			ptype = decl->el[i].type;
+		}
+	int dyn = 0;
+	UINT64 voff = 0;
+	const uint8_t *vcpu = NULL;
+	ID3D12Resource *vres = pst >= 0 && pst < 4 && d->vb[pst] ? nat12_buffer_version(d->vb[pst], &voff, &dyn, &vcpu) : NULL;
 	uint64_t k = 0xcbf29ce484222325ull;
 	for (int i = 0; i < 4; i++)
 		if (vbv[i].SizeInBytes)
-			k = mv_hash(mv_hash(k, vbv[i].BufferLocation), vbv[i].StrideInBytes);
-	k = mv_hash(mv_hash(mv_hash(mv_hash(k, ibv->BufferLocation), start_index), prim_count), (uint64_t)(int64_t)base_vertex);
+			k = mv_hash(mv_hash(k, dyn ? 0 : vbv[i].BufferLocation), vbv[i].StrideInBytes);
+	k = mv_hash(mv_hash(mv_hash(k, ibv->BufferLocation), start_index), prim_count);
+	k = dyn ? mv_hash(mv_hash(mv_hash(k, 1), nd_next_num_vertices), nd_next_min_index) : mv_hash(k, (uint64_t)(int64_t)base_vertex); // (a dynamic buffer's place changes every frame)
 	r->key = mv_hash(k, decl ? decl->id : 0);
+	r->dyn = dyn && vres && (ptype == 2 || ptype == 3) && nd_next_num_vertices && vbv[pst].StrideInBytes && vbv[pst].StrideInBytes < 0x10000u && base_vertex >= 0;
+	r->hist_ok = 0;
+	r->qa_dyn = dyn;
+	r->qa_min = nd_next_min_index;
+	r->qa_num = nd_next_num_vertices;
+	if (r->dyn) { // this frame's vertices of the range, for the next frame's velocity
+		const unsigned stride = vbv[pst].StrideInBytes;
+		const UINT64 bytes = (UINT64)nd_next_num_vertices * stride;
+		const UINT64 src = voff + d->vb_off[pst] + (UINT64)((unsigned)base_vertex + nd_next_min_index) * stride;
+		const UINT64 at = (MV.hist_used[v][h] + 15) & ~(UINT64)15;
+		if (!MV.hist[v][h]) {
+			D3D12_HEAP_PROPERTIES hp = {D3D12_HEAP_TYPE_DEFAULT, D3D12_CPU_PAGE_PROPERTY_UNKNOWN, D3D12_MEMORY_POOL_UNKNOWN, 1, 1};
+			D3D12_RESOURCE_DESC bd = {D3D12_RESOURCE_DIMENSION_BUFFER, 0, HIST_SIZE, 1, 1, 1, DXGI_FORMAT_UNKNOWN, {1, 0}, D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE};
+			if (FAILED(ID3D12Device_CreateCommittedResource(d->d3d, &hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void **)&MV.hist[v][h])))
+				MV.hist[v][h] = NULL;
+			MV.hist_state[v][h] = D3D12_RESOURCE_STATE_COPY_DEST;
+		}
+		const D3D12_RESOURCE_DESC sd = ID3D12Resource_GetDesc(vres);
+		if (MV.hist[v][h] && at + bytes <= HIST_SIZE && src + bytes <= sd.Width) {
+			if (MV.hist_state[v][h] != D3D12_RESOURCE_STATE_COPY_DEST) {
+				D3D12_RESOURCE_BARRIER b;
+				memset(&b, 0, sizeof(b));
+				b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+				b.Transition.pResource = MV.hist[v][h];
+				b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+				b.Transition.StateBefore = MV.hist_state[v][h];
+				b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+				ID3D12GraphicsCommandList_ResourceBarrier(d->list, 1, &b);
+				MV.hist_state[v][h] = D3D12_RESOURCE_STATE_COPY_DEST;
+			}
+			ID3D12GraphicsCommandList_CopyBufferRegion(d->list, MV.hist[v][h], at, vres, src, bytes);
+			MV.hist_used[v][h] = at + bytes;
+			r->hist_off = at;
+			r->hist_ok = 1;
+			r->first = (unsigned)base_vertex + nd_next_min_index;
+			r->stride = stride;
+			r->posoff = (unsigned)poff;
+			r->f4 = ptype == 3;
+			if (vcpu) { // (the instance's place: its first vertex, as the CPU skinned it; every skinned draw has the same object matrix)
+				const uint8_t *p0 = vcpu + d->vb_off[pst] + (size_t)r->first * stride + (size_t)poff;
+				memcpy(r->tv, p0, sizeof(r->tv));
+				memcpy(r->sig[0], p0, sizeof(r->sig[0]));
+				memcpy(r->sig[1], p0 + (size_t)(nd_next_num_vertices / 2) * stride, sizeof(r->sig[1]));
+				memcpy(r->sig[2], p0 + (size_t)(nd_next_num_vertices - 1) * stride, sizeof(r->sig[2]));
+			} else {
+				r->tv[0] = r->tv[1] = r->tv[2] = 0.0f;
+				memset(r->sig, 0xff, sizeof(r->sig));
+			}
+		} else
+			MV.hist_full++;
+	}
 	memcpy(r->c, g->vs_c, sizeof(r->c));
 	r->cb_vs = d->cb_vs_va;
 	r->cb_ints = d->cb_ints_va;
@@ -1641,16 +1721,17 @@ static int mv_pair_cmp(const void *a, const void *b)
 	return x < y ? -1 : x > y ? 1 : ((const mv_pair *)a)->i - ((const mv_pair *)b)->i;
 }
 
-static nat_shader *vel_variant(nd *d, nd_shader *s, const nd_decl *decl)
+static nat_shader *vel_variant(nd *d, nd_shader *s, const nd_decl *decl, int prevpos)
 {
-	const unsigned sig = decl ? decl->sig : 0;
+	const unsigned sig = (decl ? decl->sig : 0) | (prevpos ? 0x80000000u : 0);
 	for (int i = 0; i < s->nvel; i++)
 		if (s->vel[i].sig == sig)
 			return s->vel[i].s;
-	if (s->nvel >= 8 || s->vel_failed)
+	if (s->nvel >= 16 || s->vel_failed)
 		return NULL;
 	char err[160] = "";
-	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 0x1000000, decl ? (const void *)decl->ints : NULL, decl ? decl->nints : 0, err, sizeof(err));
+	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 0x1000000 | (prevpos ? 0x2000000 : 0), decl ? (const void *)decl->ints : NULL, decl ? decl->nints : 0, err,
+					      sizeof(err));
 	if (!n) {
 		s->vel_failed = 1;
 		static int told;
@@ -1692,7 +1773,7 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 	static mv_pair order[MV_MAX];
 	for (int i = 0; i < nc; i++) {
 		for (int k = 0; k < 3; k++)
-			cur[i].t[k] = (double)cur[i].c[4 + k][3] + eye[k];
+			cur[i].t[k] = cur[i].dyn && cur[i].hist_ok ? (double)cur[i].tv[k] : (double)cur[i].c[4 + k][3] + eye[k];
 		order[i].key = cur[i].key;
 		order[i].i = i;
 	}
@@ -1737,8 +1818,13 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 			continue;
 		}
 		MV.matched++;
-		int still = bd < 0.05 * 0.05;
-		for (int row = 4; still && row < 7; row++)
+		const int skinned = r->dyn && best->dyn && best->hist_ok && best->stride == r->stride && best->posoff == r->posoff;
+		if (r->dyn && !skinned) { // (no copy of its previous vertices)
+			MV.new_ones++;
+			continue;
+		}
+		int still = skinned ? !memcmp(r->sig, best->sig, sizeof(r->sig)) && !memcmp(r->c[4], best->c[4], 3 * sizeof(r->c[4])) : bd < 0.05 * 0.05;
+		for (int row = 4; still && !skinned && row < 7; row++)
 			for (int col = 0; col < 3; col++)
 				if (fabsf(r->c[row][col] - best->c[row][col]) > 1e-4f)
 					still = 0;
@@ -1750,9 +1836,20 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 			MV.stale++;
 			continue;
 		}
-		nat_shader *vs = vel_variant(d, r->vsg, r->decl);
+		nat_shader *vs = vel_variant(d, r->vsg, r->decl, skinned);
 		if (!vs)
 			continue;
+		if (skinned && MV.hist_state[view][hp] != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) { // the previous frame's copies are read
+			D3D12_RESOURCE_BARRIER b;
+			memset(&b, 0, sizeof(b));
+			b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			b.Transition.pResource = MV.hist[view][hp];
+			b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			b.Transition.StateBefore = MV.hist_state[view][hp];
+			b.Transition.StateAfter = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+			ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(dev), 1, &b);
+			MV.hist_state[view][hp] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+		}
 		if (!drawn || gen != nat12_list_generation(dev)) { // the targets, the root signature and the pass's own constants (again after a list change)
 			D3D12_GPU_VIRTUAL_ADDRESS pva = 0;
 			float *pp = alloc_const(d, 16, &pva); // (first: a full ring flushes the list, and what is bound below must be in the list that draws)
@@ -1797,16 +1894,24 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 		if (!pso)
 			continue;
 		D3D12_GPU_VIRTUAL_ADDRESS cva = 0;
-		float *cp = alloc_const(d, sizeof(best->c), &cva);
+		float *cp = alloc_const(d, sizeof(best->c) + 16, &cva); // (cp[16]: the skinned model's copy, see SM3_VELOCITY_PREVPOS)
 		if (!cp || gen != nat12_list_generation(dev)) { // (a flush: the state above is in the old list; this object waits for the next frame)
 			ok = 0;
 			break;
 		}
 		memcpy(cp, best->c, sizeof(best->c));
+		{
+			const unsigned hv[4] = {r->first, best->stride | (best->f4 ? 0x80000000u : 0), best->posoff, (unsigned)best->hist_off};
+			memcpy(cp + 64, hv, sizeof(hv));
+		}
 		ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
 		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, r->cb_vs);
 		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, r->cb_ints);
 		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B2, cva);
+		if (skinned) {
+			ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(d->list, RS_VS_T15, ID3D12Resource_GetGPUVirtualAddress(MV.hist[view][hp]));
+			MV.skinned++;
+		}
 		ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &r->vp);
 		ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, r->vbv);
 		ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &r->ibv);
@@ -1850,11 +1955,12 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 					if (dd > maxd)
 						maxd = dd;
 				}
-				if (cnt >= 3 || shown < 6) {
+				if (pc == 0 && cur[order[j].i].prim_count > 100) { // (QA: the unmatched big ones: the soldiers)
 					const mv_rec *r = &cur[order[j].i];
-					nat_log_hook("native12: objmv: geometry %08x: %d draws (%u triangles, vb %llx+%u, ib %llx), %d last frame, nearest to last frame's %.3f..%.3f units, at %.0f %.0f %.0f",
+					nat_log_hook("native12: objmv: geometry %08x: %d draws (%u triangles, vb %llx+%u, ib %llx start %u base %d, buffer dynamic %d, range %u+%u, copied %d), %d last frame, "
+						     "nearest to last frame's %.3f..%.3f units, at %.0f %.0f %.0f",
 						     (unsigned)r->key, cnt, r->prim_count, (unsigned long long)r->vbv[0].BufferLocation, r->vbv[0].StrideInBytes, (unsigned long long)r->ibv.BufferLocation,
-						     pc, mind, maxd, r->t[0], r->t[1], r->t[2]);
+						     r->start_index, r->base_vertex, r->qa_dyn, r->qa_min, r->qa_num, r->hist_ok, pc, mind, maxd, r->t[0], r->t[1], r->t[2]);
 					shown++;
 				}
 				j = e;
@@ -1863,16 +1969,32 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 		}
 	}
 	if (++MV.passes % 1200 == 0 && nat_log_hook)
-		nat_log_hook("native12: moving objects' motion, view %d: of the last 1200 passes' draws %u matched (%u still, %u moved and drawn), %u new, %u with stale constants; %u not recorded (full)",
-			   view, MV.matched, MV.still, MV.drawn, MV.new_ones, MV.stale, MV.dropped);
+		nat_log_hook("native12: moving objects' motion, view %d: of the last 1200 passes' draws %u matched (%u still, %u moved and drawn, %u of them skinned), %u new, %u with stale "
+			     "constants; %u not recorded (full), %u skinned not copied (history full)",
+			   view, MV.matched, MV.still, MV.drawn, MV.skinned, MV.new_ones, MV.stale, MV.dropped, MV.hist_full);
 	if (MV.passes % 1200 == 0)
-		MV.matched = MV.still = MV.drawn = MV.new_ones = MV.stale = MV.dropped = 0;
+		MV.matched = MV.still = MV.drawn = MV.new_ones = MV.stale = MV.dropped = MV.skinned = MV.hist_full = 0;
 	// this frame's records become the previous frame's (by key)
 	for (int i = 0; i < nc; i++)
 		MV.sorted[view][i] = order[i];
 	MV.nsorted[view] = nc;
+	for (int hh = 0; hh < 2; hh++) { // this frame's copies are read next frame; the copies just read take the next frame's
+		const D3D12_RESOURCE_STATES want = hh == hc ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_COPY_DEST;
+		if (MV.hist[view][hh] && MV.hist_state[view][hh] != want) {
+			D3D12_RESOURCE_BARRIER b;
+			memset(&b, 0, sizeof(b));
+			b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			b.Transition.pResource = MV.hist[view][hh];
+			b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			b.Transition.StateBefore = MV.hist_state[view][hh];
+			b.Transition.StateAfter = want;
+			ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(dev), 1, &b);
+			MV.hist_state[view][hh] = want;
+		}
+	}
 	MV.cur[view] = hp;
 	MV.n[view][hp] = 0;
+	MV.hist_used[view][hp] = 0;
 	return drawn;
 }
 
@@ -1884,5 +2006,6 @@ void nd_object_motion_frame_end(int ran0, int ran1)
 		if (!ran[v]) {
 			MV.n[v][MV.cur[v]] = 0;
 			MV.nsorted[v] = 0;
+			MV.hist_used[v][MV.cur[v]] = 0;
 		}
 }

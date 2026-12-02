@@ -209,7 +209,10 @@ void ngf_draw_5dde0(ngf *f, void *ctx, int *cmd)
 		set_index_buffer(f, state, ib);
 		void *ring = RD_PTR(RD_PTR(input, 0x13b8), 0x419c0);
 		ngf_set_streams(f, state, RD_PTR(ring, 8), cmd[0], 0x20);
+		nd_next_min_index = 0; // (the skinned surface's vertices in the frame's ring: the moving objects' motion copies them for the next frame, natdraw12.c)
+		nd_next_num_vertices = RD_U16(desc, 2);
 		nd_draw_indexed(f->d, f->g, 0, (unsigned)start, RD_U16(desc, 4));
+		nd_next_num_vertices = 0;
 		return;
 	}
 	if (f->fn_5dd00)

@@ -27,6 +27,7 @@
 #include "../log.h"
 #include "../settings.h"
 #include "ffx_api.h"
+#include "sm6_gen.h" // (shader model 6 shaders, DXIL built by tools/gen_sm6.py)
 #include "ffx_upscale.h"
 #include "dx12/ffx_api_dx12.h"
 
@@ -88,6 +89,8 @@ static struct {
 	ID3D12RootSignature *rs, *rs_mv, *rs_rf;
 	ID3D12PipelineState *pso_ms, *pso_1, *pso_mv, *pso_rfa, *pso_rfb, *pso_rfl;
 	int refine;
+	int sm6; // the camera vectors' pass is the shader model 6.2 one
+	ID3D12PipelineState *pso_mv5; // (QA: its shader model 5 version, kept for MW2COOP_MVDUMP's A/B)
 	nat_image *objmv; // the moving objects' velocity (the picture's size, R16G16 float, 32768 = none): natdraw12.c draws it, motion_pass takes it
 	int objmv_on, objmv_ran[2]; // MW2COOP_NOOBJMV=1: off (an A/B); which views drew it this frame
 	unsigned frame; // presents since the upscaler was made
@@ -921,6 +924,32 @@ static int setup(nat_device *d, UINT iw, UINT ih, UINT w, UINT h)
 	S.pso_mv = make_compute_pso(compile, mv_cs, S.rs_mv);
 	if (!S.pso_ms || !S.pso_1 || !S.pso_mv)
 		return 0;
+	{ // shader model 6.2 (owner, 2026-12-02: "teach it"): d3dcompiler_47 stops at 5.1, so the shader model 6 shaders are DXIL that DXC built (src/dx/sm6, tools/gen_sm6.py,
+	  // signed); the camera vectors' pass takes its 6.2 version when the GPU has shader model 6.2 and native 16-bit operations (MW2COOP_NOSM6=1: 5.0)
+		D3D12_FEATURE_DATA_SHADER_MODEL sm = {D3D_SHADER_MODEL_6_2};
+		D3D12_FEATURE_DATA_D3D12_OPTIONS4 o4;
+		memset(&o4, 0, sizeof(o4));
+		const int has62 = SUCCEEDED(ID3D12Device_CheckFeatureSupport(S.dev, D3D12_FEATURE_SHADER_MODEL, &sm, sizeof(sm))) && sm.HighestShaderModel >= D3D_SHADER_MODEL_6_2;
+		const int has16 = SUCCEEDED(ID3D12Device_CheckFeatureSupport(S.dev, D3D12_FEATURE_D3D12_OPTIONS4, &o4, sizeof(o4))) && o4.Native16BitShaderOpsSupported;
+		S.sm6 = 0;
+		if (has62 && has16 && !getenv("MW2COOP_NOSM6")) {
+			D3D12_COMPUTE_PIPELINE_STATE_DESC cd;
+			memset(&cd, 0, sizeof(cd));
+			cd.pRootSignature = S.rs_mv;
+			cd.CS.pShaderBytecode = sm6_mv;
+			cd.CS.BytecodeLength = sizeof(sm6_mv);
+			ID3D12PipelineState *p = NULL;
+			const HRESULT hr = ID3D12Device_CreateComputePipelineState(S.dev, &cd, &IID_ID3D12PipelineState, (void **)&p);
+			if (SUCCEEDED(hr) && p) {
+				S.pso_mv5 = S.pso_mv;
+				S.pso_mv = p;
+				S.sm6 = 1;
+			} else
+				log_printf("natfsr3: the shader model 6.2 pipeline could not be made (hr %08lx): shader model 5.0 stays", (unsigned long)hr);
+		}
+		log_printf("natfsr3: shader model: the GPU has %x.%x%s; the camera vectors' pass runs shader model %s", (unsigned)sm.HighestShaderModel >> 4,
+			   (unsigned)sm.HighestShaderModel & 15, has16 ? " with native 16-bit operations" : " without native 16-bit operations", S.sm6 ? "6.2 (DXIL from DXC)" : "5.0");
+	}
 	S.refine = settings_fsr3_refine();
 	if (getenv("FSR3_NOREFINE"))
 		S.refine = 0;
@@ -1226,6 +1255,7 @@ static int motion_pass(nat_device *d, view_t *w)
 	uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
 	D3D12_CPU_DESCRIPTOR_HANDLE c2 = {cpu.ptr + 2 * inc};
 	ID3D12Device_CreateUnorderedAccessView(S.dev, w->motion, NULL, &uav, c2);
+	nat12_set_heaps(d); // (its table is in the frame's heaps: a list started since, by a dump's flush, has none set)
 	ID3D12GraphicsCommandList_SetComputeRootSignature(l, S.rs_mv);
 	ID3D12GraphicsCommandList_SetPipelineState(l, S.pso_mv);
 	ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l, 0, 24, vals, 0);
@@ -1400,7 +1430,7 @@ float natfsr3_dlss_sharpness(void)
 // (the old device is not destroyed either) and only forgotten. Then setup() makes everything again for the new sizes.
 static void forget_upscaler(nat_device *d, int same_device)
 {
-	ID3D12PipelineState **psos[] = {&S.pso_ms, &S.pso_1, &S.pso_mv, &S.pso_rfa, &S.pso_rfb, &S.pso_rfl};
+	ID3D12PipelineState **psos[] = {&S.pso_ms, &S.pso_1, &S.pso_mv, &S.pso_rfa, &S.pso_rfb, &S.pso_rfl, &S.pso_mv5};
 	ID3D12RootSignature **rss[] = {&S.rs, &S.rs_mv, &S.rs_rf};
 	if (same_device) {
 		nat12_flush(d); // (it waits for the GPU)
@@ -1547,6 +1577,20 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 			qn = 0;
 			barrier(qb, &qn, w->motion, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 			ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), qn, qb);
+			if (S.sm6 && S.pso_mv5) { // the same frame's vectors from the shader model 5 pass too (mvdump5-<k>.bmp): the two compared
+				ID3D12PipelineState *keep = S.pso_mv;
+				S.pso_mv = S.pso_mv5;
+				motion_pass(d, w);
+				S.pso_mv = keep;
+				qn = 0;
+				barrier(qb, &qn, w->motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+				ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), qn, qb);
+				snprintf(path, sizeof(path), "mw2coop/native11/mvdump5-%u.bmp", k);
+				dump_texture(d, w->motion, w->rw, w->rh, 4, path);
+				qn = 0;
+				barrier(qb, &qn, w->motion, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+				ID3D12GraphicsCommandList_ResourceBarrier(nat12_list(d), qn, qb);
+			}
 			color_to(d, w, color_img, D3D12_RESOURCE_STATE_COPY_SOURCE);
 			snprintf(path, sizeof(path), "mw2coop/native11/mvcol-%u.bmp", k);
 			dump_texture(d, cres, w->rw, w->rh, 4, path);

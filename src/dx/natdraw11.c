@@ -133,6 +133,7 @@ float nd_hud_scale[2];
 int nd_atoc = 1;
 int nd_aniso_override; // [display] aniso: 0 = the game's own, 2..16 = forced for mipmapped textures
 float nd_lod_bias;     // the texture LOD bias of the world pass with FSR 3 / DLSS (natfsr3.c sets it: AMD's log2(render / output) - 1); not applied to the 2D passes (they draw while nd_hud_scale is set)
+unsigned nd_next_min_index, nd_next_num_vertices; // (natdraw11.h; only Direct3D 12 uses them)
 unsigned nd_refuse_why[8]; // QA: the refused draws by reason (no vs, no declaration, no state words, shader variant, layout, no index buffer, no vertex stream, no render target), logged by natboot
 int nd_clear_trace; // QA ([native] ndclearlog=1): every colour clear of the native device is recorded, written by nd_clear_flush
 typedef struct {

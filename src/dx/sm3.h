@@ -24,6 +24,10 @@ extern int sm3_soft_shadows;
 // body runs twice, once with its constants (b0) and once with the previous frame's (the first 16 registers from b2, the others from b0), as RTX Remix keeps an object's
 // previous transform; the outputs are SV_Position and TEXCOORD0 (this frame's clip position) and TEXCOORD1 (the previous frame's). Nothing else of the shader is kept.
 #define SM3_VELOCITY 4
+// SM3_VELOCITY_PREVPOS (with SM3_VELOCITY): the previous evaluation reads the position input from the previous frame's copy of the vertices (a model the CPU skins every frame):
+// t15 is a raw buffer of them, cp[16] = {the draw's first vertex (base + minimum index), the stride (bit 31: four floats, else three), the position's offset, the copy's offset},
+// the vertex found by SV_VertexID (the index + the base vertex)
+#define SM3_VELOCITY_PREVPOS 8
 int sm3_translate_ex(const uint32_t *code, size_t count, int flags, char **hlsl, int *is_vs, char *err, size_t err_size);
 
 // Vertex inputs whose data is integer in Direct3D 11 (D3DDECLTYPE_UBYTE4 -> R8G8B8A8_UINT, SHORT2 / SHORT4 -> R16G16(B16A16)_SINT): Direct3D 9 delivers them as floats (UBYTE4 as 0..255), Direct3D 11 would
