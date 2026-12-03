@@ -8,7 +8,7 @@ static const char built_in_menu[] =
 	"//   menuDef name \"<other>\"     a popup the mod adds; title \"...\" is its heading, and it has exactly four itemDefs (its rows), in this order;\n"
 	"//                              with question \"...\" it is a yes/no popup: two itemDefs, Yes and No (their names yes and no are fixed)\n"
 	"//   itemDef name               the button's or row's name; the code finds some of them by name, so do not rename them (mw2coop_host_4 is shown or hidden by the code)\n"
-	"//   itemDef text               what is written on it; \"@NAME\" is a text of the game or of mw2coop\\localizedstrings\\mw2coop.str (shown in the game's language)\n"
+	"//   itemDef text               what is written on it; \"@NAME\" is a text of the game or of mw2coop\\localizedstrings\\*.str (shown in the game's language)\n"
 	"//   itemDef action { ... }     what a click does: the menu script of the game. Some commands: play \"mouse_click\"; close self; open <menu>; exec \"<console command>\";\n"
 	"\n"
 	"// The Campaign page (cloned from the game's native main_text menu); these buttons are added under Mission Select, in this order.\n"

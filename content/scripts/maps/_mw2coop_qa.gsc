@@ -172,7 +172,7 @@
 //              controls until then), both must move after it (frames race-*)
 //   hintkeys - (native split screen, player 1 on the keyboard, player 2 on a pad; any level) the game's hints that name a key the PC's text got wrong or has no
 //              default key for, printed big one after another on both halves (frames hint-<n>): player 1 must see a key (no "unbound"; the snowmobile's drive
-//              W), player 2 his pad's button (src/padglyphs.c, src/localize.c command_fixes); the log names each stand-in ("padglyphs: a hint's ...")
+//              W), player 2 his pad's button (src/padglyphs.c and the runtime command correction in src/localize.c); the log names each stand-in ("padglyphs: a hint's ...")
 //   pingvoice - (native split screen, any level) which side's voices the markers use there and which of their lines the level loads; player 1 picks "going here"
 //              and player 2 "enemy" on the wheel: each marker must carry the line the level has for it (or the short sound when it has none)
 //   edgeyaw  - (cliffhanger, default start) player 1 turns to eight directions on the cave ledge; each time player 2 is brought to him

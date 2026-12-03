@@ -217,7 +217,7 @@ swap_seats()
 }
 
 // self: the passenger. "Hold [Use] to take the turret" on his screen for a few seconds (a
-// localized string answered by the mod's DLL, src/localize.c; the game puts in his Use key).
+// localized string from mw2coop.str; the game puts in his Use key).
 swap_hint()
 {
 	self notify( "mw2coop_swap_hint" );

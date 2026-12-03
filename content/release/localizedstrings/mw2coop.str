@@ -1,13 +1,14 @@
-// mw2coop texts: the words of the mod's menus, lobby and HUD, in the .str format of the Call of Duty
-// engines (the same as the game's own localizedstrings). Edit a line and restart the game; a text
-// you delete keeps the mod's built-in wording. UTF-8.
+// MW2 Enhanced localization. Edit these .str files directly; they are the source of truth.
+// Every REFERENCE is loaded at startup. It can define a MW2COOP_* string or override a stock game
+// localization entry. No C translation table or C-to-.str generator is required.
 //
-//   REFERENCE     the text's name as the game's scripts and menus know it
-//   LANG_ENGLISH  the English text (also shown in every language but Russian)
-//   LANG_RUSSIAN  the Russian text (shown when the game's language is Russian)
+//   REFERENCE     the exact string name used by the game's scripts / menus / UI
+//   LANG_ENGLISH  English text (also used by languages other than Russian)
+//   LANG_RUSSIAN  Russian text (loc_language = 6)
 //
-// Words like [{+activate}] are the game's own key hints: keep them as they are. A line break in a
-// text is written as a backslash and the letter n.
+// For a stock game REFERENCE, an omitted language keeps the game's original wording.
+// For MW2COOP_* references, the available language is used as fallback if the other is omitted.
+// Words like [{+activate}] are game key hints. Write line breaks as \n.
 VERSION             "1"
 CONFIG              "mw2coop"
 FILENOTES           ""
@@ -793,8 +794,8 @@ LANG_ENGLISH        "Nothing to share: less than a magazine in reserve"
 LANG_RUSSIAN        "Нечем поделиться: в запасе меньше магазина"
 
 REFERENCE           MW2COOP_REPORT_BUG
-LANG_ENGLISH        "REPORT A BUG"
-LANG_RUSSIAN        "СООБЩИТЬ ОБ ОШИБКЕ"
+LANG_ENGLISH        "Report a bug"
+LANG_RUSSIAN        "Сообщить об ошибке"
 
 REFERENCE           MW2COOP_REPORT_DONE_FMT
 LANG_ENGLISH        "^2Bug report saved: %s"
@@ -850,3 +851,550 @@ LANG_RUSSIAN        "Выбрать стрелка AC-130"
 
 REFERENCE           SPECIAL_OPS_SO_SELECT_CHOPPER_GUNNER
 LANG_RUSSIAN        "Выбрать стрелка вертолёта"
+
+REFERENCE           ESTATE_DSM_PROGRESS
+LANG_RUSSIAN        "Скопировано:"
+
+REFERENCE           SO_DOWNLOAD_ARCADIA_DSM_PROGRESS
+LANG_RUSSIAN        "Скопировано:"
+
+REFERENCE           MENU_SAVEQUIT_TEXT_1
+LANG_RUSSIAN        "Если сохраниться сейчас,"
+
+REFERENCE           MENU_SAVEQUIT_TEXT_2
+LANG_RUSSIAN        " весь прогресс с момента последней"
+
+REFERENCE           MENU_SAVEQUIT_TEXT_3
+LANG_RUSSIAN        " контрольной точки будет утрачен."
+
+REFERENCE           MENU_RESTART_TEXT_1
+LANG_RUSSIAN        "Если начать заново,"
+
+REFERENCE           MENU_RESTART_TEXT_2
+LANG_RUSSIAN        " весь прогресс в текущем"
+
+REFERENCE           MENU_RESTART_TEXT_3
+LANG_RUSSIAN        " задании будет утрачен."
+
+// Global, case-sensitive literal replacements: REPLACE_* runs on localization entries; REPLACE_*_DRAW also catches hard-coded renderer text.
+REPLACE_RUSSIAN     "Мактавиш :" "Мактавиш:"
+REPLACE_RUSSIAN_DRAW "МUSEUM" "МУЗЕЙ"
+
+REFERENCE           MENU_SP_SP_AF_CAVES
+LANG_RUSSIAN        "Как в прежние времена"
+
+REFERENCE           AF_CAVES_LINE1
+LANG_RUSSIAN        "„Как в прежние времена“"
+
+REFERENCE           AF_CAVES_LINE3
+LANG_RUSSIAN        "«Соуп» Мактавиш"
+
+REFERENCE           AF_CAVES_LINE4
+LANG_RUSSIAN        "Точка „Хоутел-Браво“, Афганистан"
+
+REFERENCE           MENU_SP_SP_AF_CHASE
+LANG_RUSSIAN        "Финальный аккорд"
+
+REFERENCE           AF_CHASE_INTROSCREEN_LINE1
+LANG_RUSSIAN        "„Финальный аккорд“"
+
+REFERENCE           AF_CHASE_INTROSCREEN_LINE3
+LANG_RUSSIAN        "«Соуп» Мактавиш"
+
+REFERENCE           AF_CHASE_INTROSCREEN_LINE4
+LANG_RUSSIAN        "Точка „Хоутел-Браво“, Афганистан"
+
+REFERENCE           AF_CHASE_PURSUE
+LANG_RUSSIAN        "Не дайте Шепарду уйти."
+
+REFERENCE           MENU_SP_SKIP_MISSION
+LANG_RUSSIAN        "Пропустить задание"
+
+REFERENCE           AIRPORT_LINE1
+LANG_RUSSIAN        "„Ни слова по-русски“"
+
+REFERENCE           AIRPORT_LINE4
+LANG_RUSSIAN        "Международный аэропорт имени Захаева"
+
+REFERENCE           ARCADIA_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Исход“"
+
+REFERENCE           ARCADIA_INTROSCREEN_LINE_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           ARCADIA_INTROSCREEN_LINE_5
+LANG_RUSSIAN        "Северная Вирджиния, США"
+
+REFERENCE           BONEYARD_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Враг моего врага“"
+
+REFERENCE           BONEYARD_INTROSCREEN_LINE_3
+LANG_RUSSIAN        "Капитан «Соуп» Мактавиш"
+
+REFERENCE           BONEYARD_INTROSCREEN_LINE_4
+LANG_RUSSIAN        "257 км к юго-востоку от Кандагара, Афганистан"
+
+REFERENCE           BONEYARD_INTROSCREEN_LINE_5
+LANG_RUSSIAN        "Свалка самолётов армии США №437"
+
+REFERENCE           CGAME_MISSIONOBJECTIVES
+LANG_RUSSIAN        "ЦЕЛИ ЗАДАНИЯ"
+
+REFERENCE           CGAME_PRONE_BLOCKED
+LANG_RUSSIAN        "Движение лёжа заблокировано"
+
+REFERENCE           CGAME_PRONE_BLOCKED_WEAPON
+LANG_RUSSIAN        "С этим оружием нельзя лечь"
+
+REFERENCE           CHAR_MUSEUM_LINE1
+LANG_RUSSIAN        "„Вечер с Infinity Ward“"
+
+REFERENCE           CHAR_MUSEUM_LINE3
+LANG_RUSSIAN        "Экспонаты выставки Modern Warfare 2"
+
+REFERENCE           CHAR_MUSEUM_LINE4
+LANG_RUSSIAN        "Энсино, штат Калифорния, США"
+
+REFERENCE           CLIFFHANGER_LINE1
+LANG_RUSSIAN        "„Скалолаз“"
+
+REFERENCE           CLIFFHANGER_LINE3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           CONTINGENCY_LINE1
+LANG_RUSSIAN        "„Досадная случайность“"
+
+REFERENCE           CONTINGENCY_LINE3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           CONTINGENCY_LINE5
+LANG_RUSSIAN        "23 км на юго-юго-восток от Петропавловска, Россия"
+
+REFERENCE           MENU_SP_SP_DCBURNING
+LANG_RUSSIAN        "По доброй воле"
+
+REFERENCE           DCBURNING_INTROSCREEN_1
+LANG_RUSSIAN        "„По доброй воле“"
+
+REFERENCE           DCBURNING_INTROSCREEN_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           DCBURNING_INTROSCREEN_5
+LANG_RUSSIAN        "Вашингтон (округ Колумбия), США"
+
+REFERENCE           DCEMP_INTROSCREEN_1
+LANG_RUSSIAN        "„Второе солнце“"
+
+REFERENCE           DCEMP_INTROSCREEN_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           DCEMP_INTROSCREEN_5
+LANG_RUSSIAN        "Вашингтон (округ Колумбия), США"
+
+REFERENCE           MENU_SP_SP_DC_WHITEHOUSE
+LANG_RUSSIAN        "«Виски-Хоутел»"
+
+REFERENCE           DC_WHITEHOUSE_INTROSCREEN_1
+LANG_RUSSIAN        "„Виски-Хоутел“"
+
+REFERENCE           DC_WHITEHOUSE_INTROSCREEN_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           DC_WHITEHOUSE_INTROSCREEN_5
+LANG_RUSSIAN        "Вашингтон (округ Колумбия), США"
+
+REFERENCE           DEADQUOTE_WE_KNOW_WHERE_THEY_ARE
+LANG_RUSSIAN        ""Мы знаем, где они [ОМП Ирака]. Они находятся к востоку, западу, югу или северу от Тикрита и Багдада" - Дональд Рамсфельд"
+
+REFERENCE           ESTATE_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Неоконченные дела“"
+
+REFERENCE           ESTATE_INTROSCREEN_LINE_3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           FAVELA_ESCAPE_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Осиное гнездо“"
+
+REFERENCE           FAVELA_ESCAPE_INTROSCREEN_LINE_3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           FAVELA_ESCAPE_INTROSCREEN_LINE_5
+LANG_RUSSIAN        "Рио-де-Жанейро, 518 м над уровнем моря"
+
+REFERENCE           MENU_SP_SP_FAVELA
+LANG_RUSSIAN        "Задержание"
+
+REFERENCE           FAVELA_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Задержание“"
+
+REFERENCE           FAVELA_INTROSCREEN_LINE_3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           GAME_CROUCH_BLOCKED
+LANG_RUSSIAN        "Здесь нельзя пригнуться"
+
+REFERENCE           GULAG_INTROSCREEN_1
+LANG_RUSSIAN        "„Колония“"
+
+REFERENCE           GULAG_INTROSCREEN_3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           GULAG_INTROSCREEN_5
+LANG_RUSSIAN        "64 км к востоку от Петропавловска, Россия"
+
+REFERENCE           INVASION_LINE1
+LANG_RUSSIAN        "„Росомахи!“"
+
+REFERENCE           INVASION_LINE4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           INVASION_LINE5
+LANG_RUSSIAN        "Северная Вирджиния, США"
+
+REFERENCE           MENU_USE
+LANG_RUSSIAN        "Использовать"
+
+REFERENCE           KEY_COMMAND
+LANG_RUSSIAN        "Command"
+
+REFERENCE           KEY_KP_MINUS
+LANG_RUSSIAN        "- (цифр.)"
+
+REFERENCE           KEY_KP_PLUS
+LANG_RUSSIAN        "+ (цифр.)"
+
+REFERENCE           KEY_KP_STAR
+LANG_RUSSIAN        "* (цифр.)"
+
+REFERENCE           MENU_ADVANCED_VIDEO
+LANG_RUSSIAN        "Параметры графики"
+
+REFERENCE           MENU_AIM_DOWN_THE_SIGHT
+LANG_RUSSIAN        "Прицелиться"
+
+REFERENCE           MENU_AUTOAIM
+LANG_RUSSIAN        "Автонаведение"
+
+REFERENCE           MENU_BUTTON_LAYOUT
+LANG_RUSSIAN        "Раскладка кнопок"
+
+REFERENCE           MENU_BUTTON_LAYOUT_CAP
+LANG_RUSSIAN        "РАСКЛАДКА КНОПОК"
+
+REFERENCE           MENU_BUTTON_LAYOUT_CAPS
+LANG_RUSSIAN        "РАСКЛАДКА КНОПОК"
+
+REFERENCE           MENU_CUSTOM
+LANG_RUSSIAN        "Свои"
+
+REFERENCE           MENU_DEFAULT_ALT
+LANG_RUSSIAN        "Станд. перевёрнутая"
+
+REFERENCE           MENU_DIFFICULTY_WARNING
+LANG_RUSSIAN        "Вам рекомендуется другой уровень сложности. Хотите продолжить на этом?"
+
+REFERENCE           MENU_EXTRA
+LANG_RUSSIAN        "Ультра"
+
+REFERENCE           MENU_GRAPHICS
+LANG_RUSSIAN        "Изображение"
+
+REFERENCE           MENU_NORMAL
+LANG_RUSSIAN        "Средн."
+
+REFERENCE           MENU_HIGH
+LANG_RUSSIAN        "Высок."
+
+REFERENCE           MENU_INSANE
+LANG_RUSSIAN        "Безумн."
+
+REFERENCE           MENU_LARGE
+LANG_RUSSIAN        "Больш."
+
+REFERENCE           MENU_HOLD_AIM_DOWN_SIGHT
+LANG_RUSSIAN        "Взгляд через прицел (удерж.)"
+
+REFERENCE           MENU_HOLD_BREATH
+LANG_RUSSIAN        "Задержать дыхание (удерж.)"
+
+REFERENCE           MENU_HOLD_DOWN_CROUCH
+LANG_RUSSIAN        "Приседание (удерж.)"
+
+REFERENCE           MENU_HOLD_DOWN_PRONE
+LANG_RUSSIAN        "Положение лежа (удерж.)"
+
+REFERENCE           MENU_HOLD_MOUSE_LOOK
+LANG_RUSSIAN        "Обзор мышью (удерж.)"
+
+REFERENCE           MENU_STRAFE
+LANG_RUSSIAN        "Движение боком (удерж.)"
+
+REFERENCE           MENU_LAST_CHECKPOINT
+LANG_RUSSIAN        "Посл. контрольная точка"
+
+REFERENCE           MENU_LOWER_DIFFICULTY
+LANG_RUSSIAN        "Понизить сложность"
+
+REFERENCE           MENU_NORMAL_MAP_RESOLUTION
+LANG_RUSSIAN        "Разрешение карт нормалей"
+
+REFERENCE           MENU_OPTIONS
+LANG_RUSSIAN        "Настройки"
+
+REFERENCE           MENU_OPTIONS_CAPS
+LANG_RUSSIAN        "НАСТРОЙКИ"
+
+REFERENCE           MENU_OPTIONS_UPPER_CASE
+LANG_RUSSIAN        "НАСТРОЙКИ"
+
+REFERENCE           EXE_SV_INFO_MOD
+LANG_RUSSIAN        "Мод"
+
+REFERENCE           MENU_QUIT
+LANG_RUSSIAN        "Выйти"
+
+REFERENCE           MENU_RESET_SYSTEM_DEFAULTS
+LANG_RUSSIAN        "Оптимальные настройки игры"
+
+REFERENCE           MENU_SPECULAR_MAP
+LANG_RUSSIAN        "Карта бликов"
+
+REFERENCE           MENU_SPECULAR_MAP_RESOLUTION
+LANG_RUSSIAN        "Разрешение карт бликов"
+
+REFERENCE           MENU_SPRINT_HOLD_BREATH
+LANG_RUSSIAN        "Бег/Задержка дыхания"
+
+REFERENCE           MENU_SP_69STAR_GRATZ
+LANG_RUSSIAN        "Поздравляем! \nВы полностью прошли Спецоперации."
+
+REFERENCE           MENU_SP_FOR_THE_RECORD
+LANG_RUSSIAN        "«Для записи»"
+
+REFERENCE           MENU_SP_OFFENSIVE_SKIP_2
+LANG_RUSSIAN        "В игре есть задание, которое может задеть чувства некоторых игроков. Нужна ли вам возможность пропустить его?"
+
+REFERENCE           MENU_SP_OFFENSIVE_SKIP_4
+LANG_RUSSIAN        "У вас будет возможность пропустить задание в меню паузы."
+
+REFERENCE           MENU_SP_OFFENSIVE_SKIP_NO_WONT_GET_OFFENDED
+LANG_RUSSIAN        "Не нужна, это не заденет мои чувства"
+
+REFERENCE           MENU_SP_OFFENSIVE_SKIP_YES_ASK_LATER
+LANG_RUSSIAN        "Да, нужна, спросите позже"
+
+REFERENCE           MENU_STANDARD_4_3
+LANG_RUSSIAN        "Стандартное 4:3"
+
+REFERENCE           MENU_TEXTURE_RESOLUTION
+LANG_RUSSIAN        "Разрешение текстур"
+
+REFERENCE           MENU_WARNING
+LANG_RUSSIAN        "Внимание"
+
+REFERENCE           MENU_WIDE_16_10
+LANG_RUSSIAN        "Широкое 16:10"
+
+REFERENCE           MENU_WIDE_16_9
+LANG_RUSSIAN        "Широкое 16:9"
+
+REFERENCE           MENU_SP_SP_OILRIG
+LANG_RUSSIAN        "Единственный лёгкий день... был вчера"
+
+REFERENCE           OILRIG_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Единственный лёгкий день... был вчера“"
+
+REFERENCE           OILRIG_INTROSCREEN_LINE_3
+LANG_RUSSIAN        "Сержант Гари «Роуч» Сандерсон"
+
+REFERENCE           OILRIG_INTROSCREEN_LINE_5
+LANG_RUSSIAN        "Вихоревка-36, нефтяная платформа, Россия"
+
+REFERENCE           PLATFORM_QUIT
+LANG_RUSSIAN        "Выйти в главное меню"
+
+REFERENCE           PLATFORM_SAVE_AND_QUIT
+LANG_RUSSIAN        "Выйти в главное меню"
+
+REFERENCE           ROADKILL_LINE_1
+LANG_RUSSIAN        "„Командный игрок“"
+
+REFERENCE           ROADKILL_LINE_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           SUBTITLE_AFCAVES_PRI_COMPROMISEDGOLOUD66
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Мы замечены, к бою."
+
+REFERENCE           SUBTITLE_AFCAVES_PRI_MOVEOUT24
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Выдвигаемся."
+
+REFERENCE           SUBTITLE_BYARD_PRI_CONTACTAHEAD102
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Контакт, прямо перед нами!"
+
+REFERENCE           SUBTITLE_BYARD_PRI_FOUDNTRANSPORT81
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Соуп! Я нашёл транспорт! Иди на запад! Я тебя подхвачу по дороге!"
+
+REFERENCE           SUBTITLE_BYARD_PRI_LANDTHEPLANE62
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Заткнись уже и сажай самолёт! Мы идём к тебе!"
+
+REFERENCE           SUBTITLE_BYARD_PRI_MYFRIEND247
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Макаров... Ты слыхал такую пословицу: «враг моего врага - мой друг»?"
+
+REFERENCE           SUBTITLE_BYARD_PRI_MYFRIEND46
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Макаров... Ты слыхал такую пословицу: «враг моего врага - мой друг»?"
+
+REFERENCE           SUBTITLE_BYARD_PRI_WHEREAREYOU51
+LANG_RUSSIAN        "^2Капитан Прайс: ^7Николай, ты где, черт подери?"
+
+REFERENCE           MENU_SP_SP_TRAINER
+LANG_RUSSIAN        "Курс молодого бойца"
+
+REFERENCE           TRAINER_INTROSCREEN_LINE_1
+LANG_RUSSIAN        "„Курс молодого бойца“"
+
+REFERENCE           TRAINER_INTROSCREEN_LINE_4
+LANG_RUSSIAN        "1-й батальон 75-го полка рейнджеров"
+
+REFERENCE           TRAINER_INTROSCREEN_LINE_5
+LANG_RUSSIAN        "База огневой поддержки „Феникс“, Афганистан"
+
+REFERENCE           WEAPON_AA12_FMJ
+LANG_RUSSIAN        "AA-12 с ЦМ патронами"
+
+REFERENCE           WEAPON_ANACONDA_TACTICAL
+LANG_RUSSIAN        "\"Магнум\" .44 с тактическим ножом"
+
+REFERENCE           WEAPON_AUG_FMJ
+LANG_RUSSIAN        "AUG HBAR с ЦМ патронами"
+
+REFERENCE           WEAPON_BENELLI_FMJ
+LANG_RUSSIAN        "M1014 с ЦМ патронами"
+
+REFERENCE           WEAPON_BERETTA_FMJ
+LANG_RUSSIAN        "M9 с ЦМ патронами"
+
+REFERENCE           WEAPON_COLT1911
+LANG_RUSSIAN        "M1911 .45"
+
+REFERENCE           WEAPON_COLT45
+LANG_RUSSIAN        "M1911 .45"
+
+REFERENCE           WEAPON_FAL_FMJ
+LANG_RUSSIAN        "FAL с ЦМ патронами"
+
+REFERENCE           WEAPON_FAMAS_FMJ
+LANG_RUSSIAN        "FAMAS с ЦМ патронами"
+
+REFERENCE           WEAPON_FN2000_FMJ
+LANG_RUSSIAN        "F2000 с ЦМ патронами"
+
+REFERENCE           WEAPON_GLOCK_FMJ
+LANG_RUSSIAN        "G18 с ЦМ патронами"
+
+REFERENCE           WEAPON_KRISS_ACOG_SILENCER
+LANG_RUSSIAN        "\"Вектор\" с глушителем и прицелом ACOG"
+
+REFERENCE           WEAPON_M16A4_GRENADIER
+LANG_RUSSIAN        "M16A4 с гранатомётом"
+
+REFERENCE           WEAPON_M16_FMJ
+LANG_RUSSIAN        "M16A4 с ЦМ патронами"
+
+REFERENCE           WEAPON_M21_FMJ
+LANG_RUSSIAN        "M21 EBR с ЦМ патронами"
+
+REFERENCE           WEAPON_M240_FMJ
+LANG_RUSSIAN        "M240 с ЦМ патронами"
+
+REFERENCE           WEAPON_M4M203_SILENCER
+LANG_RUSSIAN        "M4A1 SOPMOD"
+
+REFERENCE           WEAPON_M4_CARBINE_FMJ
+LANG_RUSSIAN        "M4A1 с ЦМ патронами"
+
+REFERENCE           WEAPON_MASADA_FMJ
+LANG_RUSSIAN        "ACR с ЦМ патронами"
+
+REFERENCE           WEAPON_MASADA_GL_EOTECH
+LANG_RUSSIAN        "ACR с гранатомётом и голографическим прицелом"
+
+REFERENCE           WEAPON_MODEL1887_BLING
+LANG_RUSSIAN        "1887 класса люкс"
+
+REFERENCE           WEAPON_MP5K_FMJ
+LANG_RUSSIAN        "MP5K с ЦМ патронами"
+
+REFERENCE           WEAPON_MP5_SILENCED_REDDOT
+LANG_RUSSIAN        "MP5K с глушителем и коллиматорным прицелом"
+
+REFERENCE           WEAPON_MP5_SILENCER
+LANG_RUSSIAN        "MP5K с глушителем"
+
+REFERENCE           WEAPON_P90_FMJ
+LANG_RUSSIAN        "P90 с ЦМ патронами"
+
+REFERENCE           WEAPON_PP2000_FMJ
+LANG_RUSSIAN        "ПП2000 с ЦМ патронами"
+
+REFERENCE           WEAPON_RPD_FMJ
+LANG_RUSSIAN        "РПД с ЦМ патронами"
+
+REFERENCE           WEAPON_SA80_ACOG
+LANG_RUSSIAN        "L86 LSW с прицелом ACOG"
+
+REFERENCE           WEAPON_SA80_FMJ
+LANG_RUSSIAN        "L86 LSW с ЦМ патронами"
+
+REFERENCE           WEAPON_SA80_GRIP
+LANG_RUSSIAN        "L86 LSW с тактической рукоятью"
+
+REFERENCE           WEAPON_SA80_SILENCER
+LANG_RUSSIAN        "L86 LSW с глушителем"
+
+REFERENCE           WEAPON_SAW_ACOG
+LANG_RUSSIAN        "M249 с прицелом ACOG"
+
+REFERENCE           WEAPON_SMGS
+LANG_RUSSIAN        "Пистолеты-пулемёты"
+
+REFERENCE           WEAPON_TAVOR_FMJ
+LANG_RUSSIAN        "TAR-21 с ЦМ патронами"
+
+REFERENCE           WEAPON_TMP_FMJ
+LANG_RUSSIAN        "TMP с ЦМ патронами"
+
+REFERENCE           WEAPON_UMP45_ACOG
+LANG_RUSSIAN        "UMP45 с прицелом ACOG"
+
+REFERENCE           WEAPON_UMP45_AKIMBO
+LANG_RUSSIAN        "Парные UMP45"
+
+REFERENCE           WEAPON_UMP45_BLING
+LANG_RUSSIAN        "UMP45 класса люкс"
+
+REFERENCE           WEAPON_UMP45_EOTECH
+LANG_RUSSIAN        "UMP45 с голографическим прицелом"
+
+REFERENCE           WEAPON_UMP45_FMJ
+LANG_RUSSIAN        "UMP45 с ЦМ патронами"
+
+REFERENCE           WEAPON_UMP45_HEARTBEAT
+LANG_RUSSIAN        "UMP45 с датчиком сердцебиения"
+
+REFERENCE           WEAPON_UMP45_REDDOT
+LANG_RUSSIAN        "UMP45 с коллиматорным прицелом"
+
+REFERENCE           WEAPON_UMP45_ROF
+LANG_RUSSIAN        "Скорострельный UMP45"
+
+REFERENCE           WEAPON_UMP45_SILENCER
+LANG_RUSSIAN        "UMP45 с глушителем"
+
+REFERENCE           WEAPON_UMP45_THERMAL
+LANG_RUSSIAN        "UMP45 с тепловизором"
+
+REFERENCE           WEAPON_UMP45_XMAGS
+LANG_RUSSIAN        "UMP45 с магазином повышенной ёмкости"
+
+REFERENCE           WEAPON_WA2000_FMJ
+LANG_RUSSIAN        "WA2000 с ЦМ патронами"

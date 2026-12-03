@@ -949,7 +949,7 @@ player_n( player )
 
 // ---- the line on the screen and the voice
 // The single player game has iPrintLn only as a function for everyone, not as a player's method (a player method made the script fail to compile, 2026-11-23): one
-// line for both (network co-op: each PC shows it to its player). The strings are the mod's (src/localize.c), "&&1" the player's name, "&&2" a weapon's.
+// line for both (network co-op: each PC shows it to its player). The strings are defined in mw2coop.str, "&&1" the player's name, "&&2" a weapon's.
 say( kind, title, pos )
 {
 	name = "Alpha";

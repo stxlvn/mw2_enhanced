@@ -185,7 +185,7 @@ connect <host IP> 8305
 Everything the mod shows or decides is in readable files in the game's `mw2coop` folder; edit one with the game closed.
 
 - `settings.ini`: the options. The mod makes it at the first start of the game and brings it up to date at every start (new keys and comments come in, the values you changed stay; the old file is saved as `settings.ini.bak`). Every key the mod reads, with its default, is listed in [docs/settings-reference.md](docs/settings-reference.md).
-- `localizedstrings\mw2coop.str` and `console.str`: the mod's texts, English and Russian, in the `.str` format of the Call of Duty engines.
+- `localizedstrings\mw2coop.str` and `console.str`: the only editable source for the mod's English and Russian wording. Add or change `REFERENCE`, `LANG_ENGLISH` and `LANG_RUSSIAN` lines directly; any stock game `REFERENCE` can also be overridden. Restart the game to reload them; see [docs/localization.md](docs/localization.md) for the format and fallback rules.
 - `missions.csv`: the missions (title in Discord, Spec Ops zone, lobby picture).
 - `menus.menu`: the buttons and popups the mod adds to the main menu, in the `.menu` syntax of Call of Duty.
 - `addresses-x86.txt`, `addresses-x64.txt`: byte signatures for finding the game's addresses in a build the mod has not seen ([docs/address-resolution.md](docs/address-resolution.md)).

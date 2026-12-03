@@ -29,7 +29,7 @@ known yet: this watch finds the moment, a log pair from both PCs is the next ste
 The notices go to the game's message window (top left) through the cgame's own `CG_GameMessage` (64-bit rva `0xa6400`, 32-bit VA `0x487010`): this PC only,
 nothing of the lockstep game changes, so the watch cannot itself make the PCs differ (a script HUD element would: scripts run in lockstep). They are printed on the
 main thread by the mod's command `mw2coop_netnotice`, which the control thread queues. Flags 0 show the line at once (0x11, as the game's "Game saved", types it
-out letter by letter). The texts are `MW2COOP_NET_*` in `src/localize.c` (Russian in Windows-1251).
+out letter by letter). The texts are `MW2COOP_NET_*` in `content/release/localizedstrings/mw2coop.str` (converted to Windows-1251 at load time).
 
 `[native] netwatch=0` turns both checks off; `netwatchlog=1` logs every 20th frame's hashes. The detailed per-addition recorder is **off by default**: set `[native] netwatchrec=1` only when investigating a divergence. That option installs twelve hooks on the hash's addition call sites and stores each value in a 65,536-entry ring so that the two PCs' dumps can be compared. With it off, those hooks are not installed; the silence and divergence checks still work. QA commands: `mw2coop_netpause <ms>` (this PC sends the partner
 nothing for that long), `mw2coop_netqa_desync` (64-bit: player 1's value at gentity +0x90 changes on this PC only), `mw2coop_netqa_say <flags> <text name>`.

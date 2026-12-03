@@ -17,6 +17,7 @@
 #include "d3dcap.h"
 #include "game.h"
 #include "hook.h"
+#include "localize.h"
 #ifndef _WIN64
 #include "iw4xtext.h"
 #endif
@@ -383,10 +384,18 @@ static int convert(const char *text, char *out, size_t cap, uint16_t *map)
 // render thread: a text about to be drawn, its markers made pictures (the brackets around one dropped)
 __attribute__((used)) const char *padglyphs_text(const char *text, float x, float y)
 {
+	static char replace_buf[2][4096];
 	static char buf[2][2048];
-	static int at;
-	if (!text || !strchr(text, 0x1b))
+	static int replace_at, at;
+	if (!text)
 		return text;
+	// This is the renderer's common text-command path, not just localized strings: raw menu labels such as "MUSEUM" arrive here too.
+	const char *draw_text = text;
+	char *replaced = replace_buf[replace_at ^= 1];
+	if (localize_replace_draw_text(text, replaced, sizeof(replace_buf[0])))
+		draw_text = replaced;
+	if (!strchr(draw_text, 0x1b))
+		return draw_text;
 #ifdef _WIN64
 	static DWORD logged;
 	if (padglyphs_log && GetTickCount() - logged > 1000) { // QA ([native] hudlog=3): where a text with a button picture is drawn (pixels)
@@ -395,8 +404,8 @@ __attribute__((used)) const char *padglyphs_text(const char *text, float x, floa
 	}
 #endif
 	char *out = buf[at ^= 1];
-	if (convert(text, out, sizeof(buf[0]), NULL) < 0)
-		return text; // (too long: the text as it is, never the unterminated buffer, audit 2026-11-18)
+	if (convert(draw_text, out, sizeof(buf[0]), NULL) < 0)
+		return draw_text; // (too long: preserve the complete replaced text, never an unterminated conversion buffer)
 	return out;
 }
 
@@ -551,6 +560,7 @@ void padglyphs_install(int (*pad_player)(int *tactical))
 {
 	base = (uint8_t *)GetModuleHandleA(NULL);
 	pad_player_of = pad_player;
+	localize_retry_language(); // cache loc_language on the install thread before the renderer uses draw-time rules
 	// the draw first: without it a marker would be drawn as two letters
 	int ok = hook_call(base + TEXT_DRAW_SITE, (void *)padglyphs_draw_stub, &draw_original);
 	if (ok) {

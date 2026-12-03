@@ -313,7 +313,7 @@ of the game or of a session (a few more often); change it in the file with the g
 | `padpitch` | `130` | down is positive | `src/native.c:7159` |
 | `padremote` | `1` | [native] padremote=0 off. | `src/native.c:7173`, `src/native.c:8079` |
 | `padtrigger` | `30` | Gamepad trigger threshold in percent of full travel (default 30), for the split screen's pads. | `src/native.c:7114` |
-| `padwidth` | `1` | [native] padwidth=0: the engine's own widths (a marker counts as two letters) | `src/padglyphs.c:570` |
+| `padwidth` | `1` | [native] padwidth=0: the engine's own widths (a marker counts as two letters) | `src/padglyphs.c:580` |
 | `padyaw` | `180` | look sensitivity, 1..10 (3: the tuned speed of [native] padyaw / padpitch) pushing the right stick up looks down aim assist (slowdown, lock-on, the aim-down-the-sight snap) the sticks swapped: the left one looks, the right one moves crouch / prone on the right stick click, melee on B vibration | `src/native.c:7158` |
 | `padzoom` | `1` | [native] padzoom=0: a pad turns at one speed, zoomed or not. | `src/native.c:7133` |
 | `perfhitchms` | `30` | QA, with perflog=1: a frame longer than this many milliseconds (default 30) is logged as a hitch with what the mod spent in it: the contexts, the swap copies, the waits for the renderer's workers and for the render thread (the sun state), the server steps. perflog also logs once a second the render-thread waits (count, total, longest) and the actor DObj pool use. | `src/native.c:7747` |
