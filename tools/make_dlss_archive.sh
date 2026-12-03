@@ -5,7 +5,9 @@
 #   DLSS_SDK  NVIDIA's DLSS SDK (a checkout of https://github.com/NVIDIA/DLSS; default ../third-party/dlss): needed to build the bridge (src/dlss/README.md).
 # The bridge links NVIDIA's static NGX library, so the archive follows the NVIDIA RTX SDKs License (src/dlss/README.md): it is a part of the mod, never NVIDIA's SDK on its own; NVIDIA's
 # runtime nvngx_dlss.dll is NOT packed (INSTALL-DLSS.txt says where players get it); NOTICE-DLSS.txt carries terms at least as protective as NVIDIA's for its portions.
-# The GitHub workflows cannot build it (no SDK there): it is made on the developer's PC and published with the release, on the owner's word.
+# A release's archive is made on the developer's PC and published with the release, on the owner's word. The nightly workflow makes one for each nightly too
+# (owner, 2026-12-03): it fetches the SDK at the commit pinned in .github/workflows/nightly.yml into ../third-party/dlss and checks every file the build reads
+# against src/dlss/sdk.sha256 first.
 set -e
 cd "$(dirname "$0")/.."
 VERSION=${1:?version, e.g. v1.0.2}

@@ -1,9 +1,11 @@
 name: Nightly build
 
-# Builds the 64-bit and 32-bit archives from main on every push to main that changes more than text files (README, CHANGELOG, docs, LICENSE are ignored), and on demand
+# Builds the 64-bit and 32-bit archives and the DLSS archive from main on every push to main that changes more than text files (README, CHANGELOG, docs, LICENSE are ignored), and on demand
 # and publishes them as the rolling pre-release "nightly" (the previous build is replaced). A run that finds
 # main still at the commit of the published build (a manual run without "force") builds nothing.
 # Needs no game files: the build is the same tools/make_release.sh that makes the real releases.
+# The DLSS archive (owner, 2026-12-03: "build the DLSS archive and publish it in the nightly too") is tools/make_dlss_archive.sh: the mod's
+# bridge to NVIDIA's DLSS, built with NVIDIA's DLSS SDK fetched here at a pinned commit; the SDK is only read by the build, never published.
 # NOT done here: tools/check_patches.py (it needs the game's extracted scripts, which are not in this repo),
 # so a nightly can carry a patch that does not apply: run the check locally before relying on one.
 on:
@@ -32,6 +34,9 @@ env:
   # llvm-mingw, the toolchain build.sh uses, pinned by version and SHA-256 (release 20261006 of mstorsjo/llvm-mingw)
   LLVM_MINGW_VERSION: "20261006"
   LLVM_MINGW_SHA256: "5f9c6ed95b2d4bdb2869a488c5fd5857fbdabcf288a0aa3eb1da43f6a08d8ab4"
+  # NVIDIA's DLSS SDK (https://github.com/NVIDIA/DLSS), only to build the DLSS bridge: the commit the mod was checked with (DLSS 310.9.16, as
+  # INSTALL-DLSS.txt says); every file the bridge's build reads is checked against src/dlss/sdk.sha256 (the repository's bytes)
+  DLSS_SDK_COMMIT: "9981c6350dc58c0ce21f024fd65e31e851c31689"
 
 jobs:
   nightly:
@@ -74,13 +79,31 @@ jobs:
           tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
           echo "LLVM_MINGW=$RUNNER_TEMP/${name}" >> "$GITHUB_ENV"
 
-      - name: Build the two archives
+      - name: Fetch NVIDIA's DLSS SDK (pinned; read by the DLSS bridge's build only)
+        if: steps.moved.outputs.build == 'true'
+        run: |
+          # next to the checkout, where src/dlss/build_dlss.sh looks by default (a relative include path: no runner path in the DLL);
+          # only the headers and the one static library the bridge links, nothing else of the SDK
+          sdk="$GITHUB_WORKSPACE/../third-party/dlss"
+          git init -q "$sdk"
+          git -C "$sdk" remote add origin https://github.com/NVIDIA/DLSS.git
+          git -C "$sdk" sparse-checkout set --no-cone /include/ /lib/Windows_x86_64/x64/nvsdk_ngx_s.lib
+          git -C "$sdk" fetch -q --depth 1 --filter=blob:none origin "$DLSS_SDK_COMMIT"
+          git -C "$sdk" checkout -q FETCH_HEAD
+          test "$(git -C "$sdk" rev-parse HEAD)" = "$DLSS_SDK_COMMIT"
+          ( cd "$sdk" && sha256sum -c --strict --quiet "$GITHUB_WORKSPACE/src/dlss/sdk.sha256" )
+          # no header the list does not know (the build's include path is the whole folder)
+          test "$(ls "$sdk/include" | wc -l)" = "$(grep -c '  include/' src/dlss/sdk.sha256)"
+          echo "DLSS SDK $DLSS_SDK_COMMIT: $(wc -l < src/dlss/sdk.sha256) files checked"
+
+      - name: Build the three archives
         if: steps.moved.outputs.build == 'true'
         run: |
           version="nightly-$(date -u +%Y%m%d)-${{ steps.moved.outputs.short }}"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           sh tools/make_release.sh "$version"
           sh tools/make_release.sh "$version" x86
+          sh tools/make_dlss_archive.sh "$version"
           ls -l dist/*.zip dist/*.sha256
 
       - name: Release notes
@@ -93,6 +116,7 @@ jobs:
             echo
             echo "- \`mw2coop-${VERSION}.zip\`: the 64-bit (current Steam) game"
             echo "- \`mw2coop-${VERSION}-x86.zip\`: the older 32-bit game and the iw4x-sp client"
+            echo "- \`mw2coop-dlss-${VERSION}.zip\`: DLSS for the 64-bit game (GeForce RTX), the mod's bridge \`mw2coop\\dlss\\mw2coop_dlss.dll\` of this build; NVIDIA's \`nvngx_dlss.dll\` is not in it (INSTALL-DLSS.txt inside says where to get it), NVIDIA's terms are in NOTICE-DLSS.txt"
             echo
             echo "SHA-256 of each archive is in the \`.sha256\` file next to it."
             echo

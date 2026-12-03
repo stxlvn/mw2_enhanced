@@ -73,7 +73,7 @@ mw2coop-<версия>-x86.zip (он же для клиента iw4x-sp). Есл
 - FSR 3: amd_fidelityfx_loader_dx12.dll и amd_fidelityfx_upscaler_dx12.dll из FidelityFX SDK от AMD (проверено с
   SDK 2.4.0) положите в папку mw2coop\fsr3:
   https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin
-- DLSS (видеокарта GeForce RTX): мост мода mw2coop_dlss.dll — отдельный архив релиза mw2coop-dlss-<версия>.zip
+- DLSS (видеокарта GeForce RTX): мост мода mw2coop_dlss.dll — отдельный архив релиза (и nightly) mw2coop-dlss-<версия>.zip
   (его INSTALL-DLSS.txt и NOTICE-DLSS.txt), и nvngx_dlss.dll из DLSS SDK от NVIDIA (проверено с DLSS 310.9.16);
   оба файла в папку mw2coop\dlss:
   https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel
@@ -139,7 +139,7 @@ Settings -> Enhanced -> Upscaler (the DirectX version becomes 12 by itself). The
 - FSR 3: put amd_fidelityfx_loader_dx12.dll and amd_fidelityfx_upscaler_dx12.dll from AMD's FidelityFX SDK (checked with
   the SDK 2.4.0) into the folder mw2coop\fsr3:
   https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin
-- DLSS (a GeForce RTX card): the mod's bridge mw2coop_dlss.dll is the release's separate archive mw2coop-dlss-<version>.zip
+- DLSS (a GeForce RTX card): the mod's bridge mw2coop_dlss.dll is the release's (and the nightly's) separate archive mw2coop-dlss-<version>.zip
   (see its INSTALL-DLSS.txt and NOTICE-DLSS.txt), and nvngx_dlss.dll comes from NVIDIA's DLSS SDK (checked with DLSS
   310.9.16); both files into the folder mw2coop\dlss:
   https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel
