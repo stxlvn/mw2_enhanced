@@ -41,6 +41,34 @@ typedef struct StrText {
 static StrText *str_buckets[STR_BUCKETS];
 static LONG str_text_count;
 
+typedef struct StrReplacement {
+	struct StrReplacement *next;
+	char *from_utf8, *to_utf8;
+	char *from_game, *to_game; // Windows-1251 copies for the game-facing lookup path
+} StrReplacement;
+
+static StrReplacement *replacement_rules[2];
+static StrReplacement *replacement_tail[2];
+static StrReplacement *draw_replacement_rules[2];
+static StrReplacement *draw_replacement_tail[2];
+static LONG replacement_count[2]; // 0: English, 1: Russian
+static LONG draw_replacement_count[2]; // applied to renderer text, including hard-coded UI strings
+
+// Replacement results must remain valid because the engine may retain LocalizeEntry pointers.
+// Entries are immutable after insertion and shared safely by concurrent asset lookups.
+typedef struct PatchedText {
+	struct PatchedText *next;
+	char *name;
+	char *source;
+	char *value;
+	int language;
+	int utf8;
+	LocalizeEntry entry;
+} PatchedText;
+
+static PatchedText *patched_buckets[STR_BUCKETS];
+static SRWLOCK patched_text_lock = SRWLOCK_INIT;
+
 // The game's menus use these aliases as mutable slots (ready/start/join and rows filled at run time).
 // Their initial and selected values are ordinary REFERENCEs from mw2coop.str.
 typedef struct {
@@ -160,6 +188,185 @@ static char *utf8_to_game(const char *text)
 	return out;
 }
 
+// Add one literal replacement. Rules are read-only after startup and applied in file/line order.
+static int str_add_replacement(int russian_language, int draw_text, char *from_utf8, char *to_utf8)
+{
+	if (!from_utf8 || !from_utf8[0] || !to_utf8 || strcmp(from_utf8, to_utf8) == 0)
+		return 0;
+	char *from_game = utf8_to_game(from_utf8);
+	char *to_game = utf8_to_game(to_utf8);
+	if (!from_game || !to_game) {
+		if (from_game)
+			HeapFree(GetProcessHeap(), 0, from_game);
+		if (to_game)
+			HeapFree(GetProcessHeap(), 0, to_game);
+		log_printf("localize: replacement could not be converted to Windows-1251");
+		return 0;
+	}
+	StrReplacement *r = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*r));
+	if (!r) {
+		HeapFree(GetProcessHeap(), 0, from_game);
+		HeapFree(GetProcessHeap(), 0, to_game);
+		return 0;
+	}
+	size_t from_len = strlen(from_utf8) + 1, to_len = strlen(to_utf8) + 1;
+	r->from_utf8 = HeapAlloc(GetProcessHeap(), 0, from_len);
+	r->to_utf8 = HeapAlloc(GetProcessHeap(), 0, to_len);
+	if (!r->from_utf8 || !r->to_utf8) {
+		if (r->from_utf8) HeapFree(GetProcessHeap(), 0, r->from_utf8);
+		if (r->to_utf8) HeapFree(GetProcessHeap(), 0, r->to_utf8);
+		HeapFree(GetProcessHeap(), 0, r);
+		HeapFree(GetProcessHeap(), 0, from_game);
+		HeapFree(GetProcessHeap(), 0, to_game);
+		return 0;
+	}
+	memcpy(r->from_utf8, from_utf8, from_len);
+	memcpy(r->to_utf8, to_utf8, to_len);
+	r->from_game = from_game;
+	r->to_game = to_game;
+	const int language = russian_language ? 1 : 0;
+	StrReplacement **head = draw_text ? draw_replacement_rules : replacement_rules;
+	StrReplacement **tail = draw_text ? draw_replacement_tail : replacement_tail;
+	if (tail[language])
+		tail[language]->next = r;
+	else
+		head[language] = r;
+	tail[language] = r;
+	InterlockedIncrement(draw_text ? &draw_replacement_count[language] : &replacement_count[language]);
+	return 1;
+}
+
+// Return an allocated copy with every non-overlapping occurrence replaced, or NULL if unchanged.
+static char *replace_all_copy(const char *source, const char *from, const char *to)
+{
+	const size_t source_len = strlen(source), from_len = strlen(from), to_len = strlen(to);
+	if (!from_len)
+		return NULL;
+	size_t count = 0;
+	const char *scan = source, *match;
+	while ((match = strstr(scan, from)) != NULL) {
+		count++;
+		scan = match + from_len;
+	}
+	if (!count)
+		return NULL;
+	size_t result_len = source_len;
+	if (to_len >= from_len) {
+		size_t growth = to_len - from_len;
+		if (growth && count > (((size_t)-1) - result_len) / growth)
+			return NULL;
+		result_len += count * growth;
+	} else
+		result_len -= count * (from_len - to_len);
+	// A corrupt or accidental rule must not cause an unbounded allocation.
+	if (result_len > (1u << 20))
+		return NULL;
+	char *result = HeapAlloc(GetProcessHeap(), 0, result_len + 1);
+	if (!result)
+		return NULL;
+	char *out = result;
+	scan = source;
+	while ((match = strstr(scan, from)) != NULL) {
+		size_t head = (size_t)(match - scan);
+		memcpy(out, scan, head);
+		out += head;
+		memcpy(out, to, to_len);
+		out += to_len;
+		scan = match + from_len;
+	}
+	size_t tail = strlen(scan);
+	memcpy(out, scan, tail + 1);
+	return result;
+}
+
+static char *str_apply_replacement_list(const char *source, StrReplacement *rules, int utf8)
+{
+	if (!source || !rules)
+		return NULL;
+	char *owned = NULL;
+	const char *current = source;
+	for (StrReplacement *r = rules; r; r = r->next) {
+		char *next = replace_all_copy(current,
+			utf8 ? r->from_utf8 : r->from_game,
+			utf8 ? r->to_utf8 : r->to_game);
+		if (next) {
+			if (owned)
+				HeapFree(GetProcessHeap(), 0, owned);
+			owned = next;
+			current = owned;
+		}
+	}
+	return owned;
+}
+
+static char *str_apply_replacements(const char *source, int russian_language, int utf8)
+{
+	const int language = russian_language ? 1 : 0;
+	return str_apply_replacement_list(source, replacement_rules[language], utf8);
+}
+
+static unsigned patched_hash(const char *name, int russian_language, int utf8)
+{
+	return (str_hash(name) ^ (russian_language ? 0x155u : 0u) ^ (utf8 ? 0x2aau : 0u)) & (STR_BUCKETS - 1);
+}
+
+// Apply/cache replacements. The cache is append-only so returned text and entries stay valid.
+static PatchedText *str_patch_text(const char *name, const char *source, int russian_language, int utf8)
+{
+	if (!name || !source || !replacement_rules[russian_language ? 1 : 0])
+		return NULL;
+	const int language = russian_language ? 1 : 0;
+	const unsigned bucket = patched_hash(name, language, utf8);
+	AcquireSRWLockShared(&patched_text_lock);
+	for (PatchedText *p = patched_buckets[bucket]; p; p = p->next) {
+		if (p->language == language && p->utf8 == utf8 && !strcmp(p->name, name) && !strcmp(p->source, source)) {
+			ReleaseSRWLockShared(&patched_text_lock);
+			return p;
+		}
+	}
+	ReleaseSRWLockShared(&patched_text_lock);
+
+	char *value = str_apply_replacements(source, language, utf8);
+	if (!value)
+		return NULL;
+	AcquireSRWLockExclusive(&patched_text_lock);
+	for (PatchedText *p = patched_buckets[bucket]; p; p = p->next) {
+		if (p->language == language && p->utf8 == utf8 && !strcmp(p->name, name) && !strcmp(p->source, source)) {
+			ReleaseSRWLockExclusive(&patched_text_lock);
+			HeapFree(GetProcessHeap(), 0, value);
+			return p;
+		}
+	}
+	PatchedText *p = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*p));
+	if (!p) {
+		ReleaseSRWLockExclusive(&patched_text_lock);
+		HeapFree(GetProcessHeap(), 0, value);
+		return NULL;
+	}
+	size_t name_len = strlen(name) + 1, source_len = strlen(source) + 1;
+	p->name = HeapAlloc(GetProcessHeap(), 0, name_len);
+	p->source = HeapAlloc(GetProcessHeap(), 0, source_len);
+	if (!p->name || !p->source) {
+		if (p->name) HeapFree(GetProcessHeap(), 0, p->name);
+		if (p->source) HeapFree(GetProcessHeap(), 0, p->source);
+		HeapFree(GetProcessHeap(), 0, p);
+		ReleaseSRWLockExclusive(&patched_text_lock);
+		HeapFree(GetProcessHeap(), 0, value);
+		return NULL;
+	}
+	memcpy(p->name, name, name_len);
+	memcpy(p->source, source, source_len);
+	p->value = value;
+	p->language = language;
+	p->utf8 = utf8;
+	p->entry.name = p->name;
+	p->entry.value = p->value;
+	p->next = patched_buckets[bucket];
+	patched_buckets[bucket] = p;
+	ReleaseSRWLockExclusive(&patched_text_lock);
+	return p;
+}
+
 static void str_set_language(StrText *t, int russian_language, char *utf8)
 {
 	char *game = utf8_to_game(utf8);
@@ -196,9 +403,13 @@ static const char *str_utf8_value(const char *name, int is_russian)
 	StrText *t = str_find(name);
 	if (!t)
 		return NULL;
+	const char *value;
 	if (is_russian)
-		return t->ru_utf8 ? t->ru_utf8 : t->en_utf8;
-	return t->en_utf8 ? t->en_utf8 : t->ru_utf8;
+		value = t->ru_utf8 ? t->ru_utf8 : t->en_utf8;
+	else
+		value = t->en_utf8 ? t->en_utf8 : t->ru_utf8;
+	PatchedText *patched = value ? str_patch_text(name, value, is_russian, 1) : NULL;
+	return patched ? patched->value : value;
 }
 
 static LocalizeEntry *command_fix(int i, LocalizeEntry *stock)
@@ -224,15 +435,17 @@ static LocalizeEntry *command_fix(int i, LocalizeEntry *stock)
 }
 
 // Decode one quoted .str value. Text remains UTF-8 until it is converted for the game/console consumers.
-static char *str_quoted(const char *p, const char *end)
+static char *str_quoted_next(const char **cursor, const char *end)
 {
+	const char *p = *cursor;
 	char *out;
-	size_t cap = (size_t)(end - p) + 1, n = 0;
+	size_t cap, n = 0;
 	while (p < end && (*p == ' ' || *p == '\t'))
 		p++;
 	if (p >= end || *p != '"')
 		return NULL;
 	p++;
+	cap = (size_t)(end - p) + 1;
 	out = HeapAlloc(GetProcessHeap(), 0, cap);
 	if (!out)
 		return NULL;
@@ -248,8 +461,14 @@ static char *str_quoted(const char *p, const char *end)
 		HeapFree(GetProcessHeap(), 0, out);
 		return NULL;
 	}
-	out[n] = 0; // empty strings are valid .str values
+	out[n] = 0;
+	*cursor = p + 1;
 	return out;
+}
+
+static char *str_quoted(const char *p, const char *end)
+{
+	return str_quoted_next(&p, end);
 }
 
 // Any REFERENCE is accepted. Unknown names are not rejected or required to be listed in C first.
@@ -284,7 +503,7 @@ static int str_load_file(const char *path)
 	buf[got] = 0;
 	char name[128] = "";
 	char *en = NULL, *ru = NULL;
-	int texts = 0, registered = 0;
+	int texts = 0, registered = 0, replacements = 0;
 	const char *p = buf, *stop = buf + got;
 	if (got >= 3 && (unsigned char)p[0] == 0xef && (unsigned char)p[1] == 0xbb && (unsigned char)p[2] == 0xbf)
 		p += 3;
@@ -318,6 +537,26 @@ static int str_load_file(const char *path)
 				name[n] = 0;
 				if (name[0])
 					texts++;
+			} else if ((wl == 15 && (!strncmp(q, "REPLACE_RUSSIAN", 15) || !strncmp(q, "REPLACE_ENGLISH", 15))) ||
+				   (wl == 20 && (!strncmp(q, "REPLACE_RUSSIAN_DRAW", 20) || !strncmp(q, "REPLACE_ENGLISH_DRAW", 20)))) {
+				// Replacement directives are global to the selected language, not attached to a REFERENCE.
+				if (name[0]) {
+					registered += str_apply(name, en, ru);
+					name[0] = 0;
+					en = ru = NULL;
+				}
+				const int language = q[8] == 'R';
+				const int draw_text = wl == 20;
+				const char *arg = w;
+				char *from = str_quoted_next(&arg, e);
+				char *to = from ? str_quoted_next(&arg, e) : NULL;
+				if (from && to && str_add_replacement(language, draw_text, from, to))
+					replacements++;
+				else
+					log_printf("localize: %s: invalid %s %s rule", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path,
+						   language ? "Russian" : "English", draw_text ? "draw replacement" : "replacement");
+				if (from) HeapFree(GetProcessHeap(), 0, from);
+				if (to) HeapFree(GetProcessHeap(), 0, to);
 			} else if (name[0] && wl == 12 && !strncmp(q, "LANG_ENGLISH", 12)) {
 				en = str_quoted(w, e);
 			} else if (name[0] && wl == 12 && !strncmp(q, "LANG_RUSSIAN", 12)) {
@@ -334,6 +573,8 @@ static int str_load_file(const char *path)
 	HeapFree(GetProcessHeap(), 0, buf);
 	if (registered != texts)
 		log_printf("localize: %s: %d references read, %d registered", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path, texts, registered);
+	if (replacements)
+		log_printf("localize: %s: %d text replacement rules loaded", strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path, replacements);
 	return registered;
 }
 
@@ -372,6 +613,10 @@ static void load_str_files(void)
 		int texts = str_load_file(path);
 		log_printf("localize: %s: %d references loaded (%ld total)", files[i], texts, (long)str_text_count);
 	}
+	if (replacement_count[0] || replacement_count[1] || draw_replacement_count[0] || draw_replacement_count[1])
+		log_printf("localize: %ld localization replacement rules (English %ld, Russian %ld); %ld draw-time rules (English %ld, Russian %ld)",
+			(long)(replacement_count[0] + replacement_count[1]), (long)replacement_count[0], (long)replacement_count[1],
+			(long)(draw_replacement_count[0] + draw_replacement_count[1]), (long)draw_replacement_count[0], (long)draw_replacement_count[1]);
 }
 
 static int probe_game_language(int retry_negative)
@@ -429,6 +674,11 @@ static LocalizeEntry *alias_entry(Alias *a)
 	else {
 		const StrText *selected = mode == 1 ? a->selected : str_find(a->first);
 		value = str_game_value(selected, game_is_russian(), 1);
+		if (value && selected) {
+			PatchedText *patched = str_patch_text(selected->name, value, game_is_russian(), 0);
+			if (patched)
+				value = patched->value;
+		}
 		if (!value)
 			value = "";
 	}
@@ -448,8 +698,12 @@ static void *find_header(int type, const char *name)
 		StrText *text = str_find(name);
 		if (text) {
 			const int own = strncmp(name, "MW2COOP_", 8) == 0;
-			const char *value = str_game_value(text, game_is_russian(), own);
+			const int is_russian = game_is_russian();
+			const char *value = str_game_value(text, is_russian, own);
 			if (value) {
+				PatchedText *patched = str_patch_text(name, value, is_russian, 0);
+				if (patched)
+					return &patched->entry;
 				text->entry.value = value;
 				return &text->entry;
 			}
@@ -476,9 +730,6 @@ static void *find_header(int type, const char *name)
 				}
 			}
 		}
-		for (int i = 0; i < COMMAND_FIXES; i++)
-			if (!strcmp(name, command_fixes[i].name))
-				return command_fix(i, original(type, name));
 	}
 #ifndef _WIN64
 	if (game_is_iw4x() && type == 0x24) { // IW4x reads our script override as a rawfile
@@ -513,12 +764,27 @@ static void *find_header(int type, const char *name)
 	void *found = original(type, name);
 	if (dblog && dbk <= 700)
 		log_printf("dblog: %ld < %p", (long)dbk, found);
+	if (type == ASSET_TYPE_LOCALIZE_ENTRY && found && name) {
+		LocalizeEntry *stock = (LocalizeEntry *)found;
+		for (int i = 0; i < COMMAND_FIXES; i++)
+			if (!strcmp(name, command_fixes[i].name))
+				stock = command_fix(i, stock);
+		PatchedText *patched = str_patch_text(name, stock->value, game_is_russian(), 0);
+		if (patched)
+			return &patched->entry;
+		if (stock != (LocalizeEntry *)found)
+			return stock;
+	}
 	// A non-MW2COOP custom REFERENCE may not exist in the stock game. If so, fall back to
 	// whichever .str language is present; if the stock entry exists, missing-language overrides leave it intact.
 	if (!found && type == ASSET_TYPE_LOCALIZE_ENTRY && name) {
 		StrText *text = str_find(name);
-		const char *value = str_game_value(text, game_is_russian(), 1);
+		const int is_russian = game_is_russian();
+		const char *value = str_game_value(text, is_russian, 1);
 		if (value) {
+			PatchedText *patched = str_patch_text(name, value, is_russian, 0);
+			if (patched)
+				return &patched->entry;
 			text->entry.value = value;
 			return &text->entry;
 		}
@@ -535,7 +801,37 @@ static void *find_header(int type, const char *name)
 const char *localize_mod_text(const char *name)
 {
 	localize_retry_language();
-	return str_game_value(str_find(name), game_is_russian(), 1);
+	const int is_russian = game_is_russian();
+	const char *value = str_game_value(str_find(name), is_russian, 1);
+	PatchedText *patched = value ? str_patch_text(name, value, is_russian, 0) : NULL;
+	return patched ? patched->value : value;
+}
+
+// Apply REPLACE_*_DRAW rules to a renderer string that may have no LocalizeEntry at all.
+// The caller supplies a short-lived buffer because the draw command consumes the text synchronously.
+int localize_replace_draw_text(const char *source, char *buffer, size_t capacity)
+{
+	if (!source || !buffer || !capacity || (!draw_replacement_rules[0] && !draw_replacement_rules[1]))
+		return 0;
+	// The renderer can call this on its own thread: use the language cached during install / asset lookup,
+	// rather than probing the game's dvar system from the render thread.
+	const LONG language = __atomic_load_n(&russian, __ATOMIC_ACQUIRE);
+	if (language < 0)
+		return 0;
+	char *value = str_apply_replacement_list(source, draw_replacement_rules[language ? 1 : 0], 0);
+	if (!value)
+		return 0;
+	size_t length = strlen(value);
+	if (length >= capacity) {
+		HeapFree(GetProcessHeap(), 0, value);
+		return 0;
+	}
+	memcpy(buffer, value, length + 1);
+	static volatile LONG logged;
+	if (InterlockedCompareExchange(&logged, 1, 0) == 0)
+		log_printf("localize: draw-time replacement applied: '%.48s' -> '%.48s' (%s)", source, value, language ? "Russian" : "English");
+	HeapFree(GetProcessHeap(), 0, value);
+	return 1;
 }
 
 void localize_select(const char *alias_name, const char *name)
@@ -599,8 +895,12 @@ const char *localize_text(const char *name)
 {
 	if (!name)
 		return NULL;
-	if (!original)
-		return str_game_value(str_find(name), game_is_russian(), strncmp(name, "MW2COOP_", 8) == 0);
+	if (!original) {
+		const int is_russian = game_is_russian();
+		const char *value = str_game_value(str_find(name), is_russian, strncmp(name, "MW2COOP_", 8) == 0);
+		PatchedText *patched = value ? str_patch_text(name, value, is_russian, 0) : NULL;
+		return patched ? patched->value : value;
+	}
 	LocalizeEntry *e = find_header(ASSET_TYPE_LOCALIZE_ENTRY, name);
 	return e && e->value && e->name && strcmp(e->name, name) == 0 ? e->value : NULL;
 }
