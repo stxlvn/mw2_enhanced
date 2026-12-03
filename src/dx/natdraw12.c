@@ -47,6 +47,17 @@ static void *kc_get(kc *c, const uint32_t *key, int *found)
 		}
 	}
 }
+static kc_entry *kc_find(kc *c, const uint32_t *key)
+{
+	if (!c->cap)
+		return NULL;
+	for (size_t i = kc_hash(key) & (c->cap - 1);; i = (i + 1) & (c->cap - 1)) {
+		if (!c->e[i].used)
+			return NULL;
+		if (!memcmp(c->e[i].key, key, sizeof(c->e[i].key)))
+			return &c->e[i];
+	}
+}
 static void kc_put(kc *c, const uint32_t *key, void *val)
 {
 	if (!c->cap || (c->n + 1) * 2 > c->cap) {
@@ -146,6 +157,8 @@ nd_decl *nd_decl_create(const nd_elem *elems, int count)
 		d->nints++;
 	}
 	d->sig = d->nints ? h : 0;
+	if (d->nints) // (the warm-up compiles the vertex shaders for these inputs too: natcache.h)
+		nat_shader_note_ints(d->ints, d->nints, d->sig);
 	return d;
 }
 void nd_decl_destroy(nd_decl *d)
@@ -164,12 +177,16 @@ struct nd_shader {
 	struct {
 		unsigned sig;
 		nat_shader *s;
+		int pending;	   // the warm-up's workers are compiling it (variant(): the frame's draws with it are left out and the frame is not shown)
+		unsigned frame; // (the frame it was last looked for in, nd.frame_no)
 	} var[32]; // the variants of one shader: a vertex shader per vertex declaration, a pixel shader per set of samplers that hold depth textures (hardware shadow maps)
 	int nvar;
 	int failed;
 	struct {
 		unsigned sig;
-		nat_shader *s;
+		nat_shader *s; // NULL while the warm-up's workers compile it (pending)
+		int pending, tries;
+		ULONGLONG retry; // (GetTickCount64: the disk cache is looked at again from then on)
 	} vel[16]; // the moving objects' velocity variants (SM3_VELOCITY), one per vertex declaration (and per kind: bit 31 = SM3_VELOCITY_PREVPOS)
 	int nvel, vel_failed;
 };
@@ -246,6 +263,8 @@ struct nd {
 	D3D12_CPU_DESCRIPTOR_HANDLE smp_default;
 	int smp_default_ok;
 	ID3D12PipelineState *pso_cur;
+	unsigned pso_new_in_frame, pso_queued_in_frame, pso_left_out; // (the frame's new pipelines, those of them the workers make, the draws left out for them: nd_pipelines_hold)
+	unsigned shader_new_in_frame, shader_left_out, frame_no; // (the same for the shaders' variants: variant())
 	const void *decls_seen[64]; // statistics: distinct vertex declarations drawn with
 	unsigned ndecls;
 	// blit
@@ -313,6 +332,10 @@ static int make_root(nd *d)
 }
 
 static nd *g_nd; // the draw layer nd_object_motion works with (the renderer makes one)
+#define PSO_PENDING ((void *)2) // (a pipeline in the cache that a worker is making: get_pso's workers, below)
+static long long pso_wait_all(void);
+static void pso_drain(nd *d);
+static int pso_workers(void);
 nd *nd_create(nat_device *dev, const nd_ops *ops)
 {
 	nd *d = calloc(1, sizeof(*d));
@@ -338,9 +361,13 @@ void nd_destroy(nd *d)
 {
 	if (!d)
 		return;
+	pso_wait_all(); // (the workers' pipelines are of this device)
+	pso_drain(d);
 	for (size_t i = 0; i < d->pso.cap; i++)
-		if (d->pso.e[i].used && d->pso.e[i].val && d->pso.e[i].val != (void *)1)
+		if (d->pso.e[i].used && d->pso.e[i].val && d->pso.e[i].val != (void *)1 && d->pso.e[i].val != PSO_PENDING)
 			ID3D12PipelineState_Release((ID3D12PipelineState *)d->pso.e[i].val);
+	if (g_nd == d)
+		g_nd = NULL;
 	free(d->pso.e);
 	free(d->sampler.e);
 	if (d->root)
@@ -528,27 +555,66 @@ static DXGI_FORMAT decl_format(int type)
 }
 static const char *const SEMANTICS[14] = {"POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT", "BINORMAL", "TESSFACTOR", "POSITIONT", "COLOR", "FOG", "DEPTH", "SAMPLE"};
 
+// A variant not in the disk cache yet (a first run whose warm-up has not reached it: a level without a film before it loads in some 8 s, QA 2026-12-03 'ending': 52 shaders
+// compiled at the first frames, 1.2 s): the frame's first one is compiled here, as before, the others go to the front of the warm-up's queue, where its workers compile them side by
+// side; their draws are left out and the frame is not shown (nd_pipelines_hold waits for the workers), and the next frame takes them from the cache.
 static nat_shader *variant(nd *d, nd_shader *s, const nd_decl *decl, unsigned shadow_mask)
 {
 	const unsigned sig = s->is_vs ? (decl ? decl->sig : 0) : shadow_mask;
-	for (int i = 0; i < s->nvar; i++)
-		if (s->var[i].sig == sig)
+	int i = 0;
+	while (i < s->nvar && s->var[i].sig != sig)
+		i++;
+	if (i < s->nvar) {
+		if (s->var[i].s || !s->var[i].pending)
 			return s->var[i].s;
-	if (s->nvar >= 32 || s->failed) {
-		if (!s->failed)
-			snprintf(d->err, sizeof(d->err), "shader: more than 32 variants (depth sampler sets or vertex declarations)"); // (the limit was 8 and the refusal silent: owner's log 2026-11-13, 41595 refused draws, black and white picture)
-		return NULL;
+		if (s->var[i].frame == d->frame_no) { // (queued in this frame: the workers are at it)
+			d->shader_left_out++;
+			return NULL;
+		}
+	} else {
+		if (s->nvar >= 32 || s->failed) {
+			if (!s->failed)
+				snprintf(d->err, sizeof(d->err), "shader: more than 32 variants (depth sampler sets or vertex declarations)"); // (the limit was 8 and the refusal silent: owner's log 2026-11-13, 41595 refused draws, black and white picture)
+			return NULL;
+		}
+		memset(&s->var[i], 0, sizeof(s->var[i]));
+		s->var[i].sig = sig;
 	}
 	char err[160] = "";
-	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 1 | (s->is_vs ? 0 : (int)((shadow_mask & 0xffffu) << 8)), s->is_vs && decl ? (const void *)decl->ints : NULL, s->is_vs && decl ? decl->nints : 0, err, sizeof(err));
+	if (!s->is_vs && (shadow_mask & 0xffffu)) // (the warm-up compiles the pixel shaders queued from now on for this mask too: natcache.h)
+		nat_shader_note_mask(shadow_mask);
+	const int alpha = 1 | (s->is_vs ? 0 : (int)((shadow_mask & 0xffffu) << 8));
+	const void *ints = s->is_vs && decl ? (const void *)decl->ints : NULL;
+	const int nints = s->is_vs && decl ? decl->nints : 0;
+	nat_shader *n;
+	if (s->var[i].pending) { // (queued in an earlier frame, whose present waited for the workers: in the cache now, or compiled here with its error if they could not make it)
+		int pending = 1;
+		n = nat_shader_from_sm3_ready(d->dev, s->code, s->dwords, alpha, ints, nints, &pending, err, sizeof(err));
+		if (!n && pending)
+			n = nat_shader_from_sm3(d->dev, s->code, s->dwords, alpha, ints, nints, err, sizeof(err));
+		s->var[i].pending = 0;
+	} else if (d->shader_new_in_frame++ == 0 || !pso_workers())
+		n = nat_shader_from_sm3(d->dev, s->code, s->dwords, alpha, ints, nints, err, sizeof(err));
+	else {
+		int pending = 0;
+		n = nat_shader_from_sm3_ready(d->dev, s->code, s->dwords, alpha, ints, nints, &pending, err, sizeof(err));
+		if (!n && pending) {
+			if (i == s->nvar)
+				s->nvar++;
+			s->var[i].pending = 1;
+			s->var[i].frame = d->frame_no;
+			d->shader_left_out++;
+			return NULL;
+		}
+	}
 	if (!n) {
 		s->failed = 1;
 		snprintf(d->err, sizeof(d->err), "shader: %.110s", err);
 		return NULL;
 	}
-	s->var[s->nvar].sig = sig;
-	s->var[s->nvar].s = n;
-	s->nvar++;
+	if (i == s->nvar)
+		s->nvar++;
+	s->var[i].s = n;
 	d->n_shaders++;
 	return n;
 }
@@ -607,7 +673,7 @@ static void sweep_dead(nd *d)
 		memcpy(&b, old.e[i].key + 2, 8);
 		memcpy(&c, old.e[i].key + 4, 8);
 		if (is_dead(ids, n, a) || is_dead(ids, n, b) || is_dead(ids, n, c)) {
-			if (old.e[i].val && old.e[i].val != (void *)1)
+			if (old.e[i].val && old.e[i].val != (void *)1 && old.e[i].val != PSO_PENDING) // (a pending one is released when its worker is done: pso_drain)
 				nat12_release_later(d->dev, old.e[i].val);
 			dropped++;
 		} else
@@ -618,6 +684,239 @@ static void sweep_dead(nd *d)
 	static unsigned logged;
 	if (dropped && logged++ < 20 && nat_log_hook)
 		nat_log_hook("natdraw12: %u pipelines of destroyed shaders released (%u kept)", dropped, (unsigned)d->pso.n);
+}
+
+// QA (MW2COOP_HITCHLOG): what a new pipeline state costs in the driver by what of it was in an earlier one: its shaders, the pair of them, the pair with its vertex declaration
+// (a driver that keeps the compile of a pair across pipelines with other blend or depth states makes those cheap, and the pairs could be made ahead): a line every 64 pipelines.
+// (2026-12-03: each shader in a throwaway pipeline of its own did not make the real ones cheaper, 20 ms each still: the driver does not keep single shaders)
+static int qa_seen(uint64_t *set, uint64_t id)
+{
+	if (!id)
+		return 1;
+	unsigned h = (unsigned)(id * 0x9e3779b97f4a7c15ull >> 51); // (13 bits)
+	for (unsigned t = 0; t < 8192; t++, h = (h + 1) & 8191) {
+		if (set[h] == id)
+			return 1;
+		if (!set[h]) {
+			set[h] = id;
+			return 0;
+		}
+	}
+	return 0;
+}
+static void qa_pso_note(uint64_t vs, uint64_t ps, uint64_t decl, long long ticks)
+{
+	static uint64_t shaders[8192], pairs[8192], pair_decls[8192];
+	static unsigned n[6], total;
+	static long long sum[6], worst[6];
+	const uint64_t pair = (vs * 0x9e3779b97f4a7c15ull) ^ (ps + 0x632be59bd9b4e019ull) ^ 1;
+	const uint64_t pair_decl = (pair * 0xff51afd7ed558ccdull) ^ (decl + 0xc4ceb9fe1a85ec53ull) ^ 1;
+	const int vs_known = qa_seen(shaders, vs), ps_known = qa_seen(shaders, ps), pair_known = qa_seen(pairs, pair), pd_known = qa_seen(pair_decls, pair_decl);
+	const int cat = pd_known ? 5 : pair_known ? 4 : vs_known && ps_known ? 3 : ps_known ? 2 : vs_known ? 1 : 0;
+	n[cat]++;
+	sum[cat] += ticks;
+	if (ticks > worst[cat])
+		worst[cat] = ticks;
+	if (++total % 64 || !nat_log_hook)
+		return;
+	LARGE_INTEGER f;
+	QueryPerformanceFrequency(&f);
+	const double ms = 1000.0 / (double)f.QuadPart;
+	static const char *const names[6] = {"both shaders new", "the vertex shader seen", "the pixel shader seen", "both seen, a new pair", "the pair seen with another declaration",
+					     "the pair and declaration seen (other states)"};
+	char line[768];
+	int at = snprintf(line, sizeof(line), "natdraw12: QA: %u pipelines made:", total);
+	for (int c = 0; c < 6 && at < (int)sizeof(line); c++)
+		at += snprintf(line + at, sizeof(line) - (size_t)at, " %s %u (%.1f ms each, worst %.1f)%s", names[c], n[c], n[c] ? (double)sum[c] * ms / n[c] : 0.0, (double)worst[c] * ms, c < 5 ? ";" : "");
+	nat_log_hook("%s", line);
+}
+
+// ---- pipeline states made by worker threads ----
+// On a player's first run the driver has none of the mod's shaders compiled, and each new pipeline state took it 10 to 46 ms on the render thread (QA 2026-12-03 with
+// MW2COOP_QA_NODRVCACHE, the airport: 246 of them at the level's first frames, 3.4 s, then a 20-57 ms frame for each new one for some 20 s: the owner's tester's "lag spikes
+// down to 15-35 fps" with DLAA). Now the first new pipeline of a frame is still made where it is needed (a frame with one new pipeline is as before), and the others go to worker
+// threads, which make them side by side; their draws are left out of the frame, and the frame is not shown: its present waits for the workers and keeps the picture before it on
+// the screen (nd_pipelines_hold, nat_present), so a picture with a draw missing never reaches the screen. MW2COOP_PSOSYNC=1: every pipeline on the render thread as before.
+typedef struct pso_job {
+	struct pso_job *next;
+	ID3D12Device *d3d;
+	uint32_t key[KW];
+	D3D12_GRAPHICS_PIPELINE_STATE_DESC pd;
+	D3D12_INPUT_ELEMENT_DESC ed[32];
+	void *code[2]; // copies of the shaders' bytecode (a shader can be destroyed while its pipeline is being made)
+	uint64_t vs, ps, decl;
+	ID3D12PipelineState *o;
+	HRESULT hr;
+	long long ticks;
+} pso_job;
+static struct {
+	CRITICAL_SECTION lock;
+	CONDITION_VARIABLE work, done;
+	pso_job *todo, *todo_tail, *finished;
+	LONG queued; // queued or being made
+	int threads;
+} PJ;
+
+static DWORD WINAPI pso_thread(void *unused)
+{
+	(void)unused;
+	for (;;) {
+		EnterCriticalSection(&PJ.lock);
+		while (!PJ.todo)
+			SleepConditionVariableCS(&PJ.work, &PJ.lock, INFINITE);
+		pso_job *j = PJ.todo;
+		PJ.todo = j->next;
+		if (!PJ.todo)
+			PJ.todo_tail = NULL;
+		LeaveCriticalSection(&PJ.lock);
+		LARGE_INTEGER t0, t1;
+		QueryPerformanceCounter(&t0);
+		j->hr = ID3D12Device_CreateGraphicsPipelineState(j->d3d, &j->pd, &IID_ID3D12PipelineState, (void **)&j->o);
+		QueryPerformanceCounter(&t1);
+		j->ticks = t1.QuadPart - t0.QuadPart;
+		EnterCriticalSection(&PJ.lock);
+		j->next = PJ.finished;
+		PJ.finished = j;
+		PJ.queued--;
+		LeaveCriticalSection(&PJ.lock);
+		WakeAllConditionVariable(&PJ.done);
+	}
+	return 0;
+}
+
+// (render thread) whether new pipelines may go to the workers (started at the first call: as many as the processor leaves free, 2 to 8)
+static int pso_workers(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		on = 0;
+		if (!getenv("MW2COOP_PSOSYNC")) {
+			InitializeCriticalSection(&PJ.lock);
+			InitializeConditionVariable(&PJ.work);
+			InitializeConditionVariable(&PJ.done);
+			SYSTEM_INFO si;
+			GetSystemInfo(&si);
+			int n = (int)si.dwNumberOfProcessors - 2;
+			n = n < 2 ? 2 : n > 8 ? 8 : n;
+			for (int i = 0; i < n; i++) {
+				HANDLE h = CreateThread(NULL, 0, pso_thread, NULL, 0, NULL);
+				if (h) {
+					CloseHandle(h);
+					PJ.threads++;
+				}
+			}
+			on = PJ.threads > 0;
+			if (nat_log_hook)
+				nat_log_hook("natdraw12: %d threads make the new pipeline states of a frame side by side (MW2COOP_PSOSYNC=1: one by one where they are needed)", PJ.threads);
+		}
+	}
+	return on;
+}
+
+// (render thread) the pipelines the workers have made go into the cache
+static void pso_drain(nd *d)
+{
+	if (!PJ.threads || !*(pso_job *volatile *)&PJ.finished)
+		return;
+	EnterCriticalSection(&PJ.lock);
+	pso_job *j = PJ.finished;
+	PJ.finished = NULL;
+	LeaveCriticalSection(&PJ.lock);
+	while (j) {
+		pso_job *next = j->next;
+		kc_entry *e = kc_find(&d->pso, j->key);
+		if (FAILED(j->hr) || !j->o) {
+			if (e && e->val == PSO_PENDING)
+				e->val = (void *)1;
+			snprintf(d->err, sizeof(d->err), "pipeline state (%u elements, a worker's)", j->pd.InputLayout.NumElements);
+		} else if (e && e->val == PSO_PENDING) {
+			e->val = j->o;
+			d->n_states++;
+		} else
+			nat12_release_later(d->dev, j->o); // (its shaders were destroyed meanwhile, and sweep_dead dropped the key)
+		if (nat12_qa_hitch_on())
+			qa_pso_note(j->vs, j->ps, j->decl, j->ticks);
+		free(j->code[0]);
+		free(j->code[1]);
+		free(j);
+		j = next;
+	}
+}
+
+// (render thread) waits until the workers have made every pipeline queued; the QueryPerformanceCounter ticks it waited
+static long long pso_wait_all(void)
+{
+	if (!PJ.threads)
+		return 0;
+	LARGE_INTEGER t0, t1;
+	QueryPerformanceCounter(&t0);
+	EnterCriticalSection(&PJ.lock);
+	while (PJ.queued > 0)
+		SleepConditionVariableCS(&PJ.done, &PJ.lock, INFINITE);
+	LeaveCriticalSection(&PJ.lock);
+	QueryPerformanceCounter(&t1);
+	return t1.QuadPart - t0.QuadPart;
+}
+
+// (render thread) the pipeline described by pd goes to the workers; 0 when it could not be queued (made here then)
+static int pso_queue(nd *d, const uint32_t *key, const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pd, uint64_t vs, uint64_t ps, uint64_t decl)
+{
+	pso_job *j = calloc(1, sizeof(*j));
+	if (!j)
+		return 0;
+	memcpy(j->key, key, sizeof(j->key));
+	j->pd = *pd;
+	if (pd->InputLayout.NumElements)
+		memcpy(j->ed, pd->InputLayout.pInputElementDescs, pd->InputLayout.NumElements * sizeof(j->ed[0]));
+	j->pd.InputLayout.pInputElementDescs = j->ed;
+	const D3D12_SHADER_BYTECODE *bc[2] = {&pd->VS, &pd->PS};
+	D3D12_SHADER_BYTECODE *to[2] = {&j->pd.VS, &j->pd.PS};
+	for (int k = 0; k < 2; k++) {
+		if (!bc[k]->pShaderBytecode || !bc[k]->BytecodeLength)
+			continue;
+		if (!(j->code[k] = malloc(bc[k]->BytecodeLength))) {
+			free(j->code[0]);
+			free(j);
+			return 0;
+		}
+		memcpy(j->code[k], bc[k]->pShaderBytecode, bc[k]->BytecodeLength);
+		to[k]->pShaderBytecode = j->code[k];
+	}
+	j->d3d = d->d3d;
+	j->vs = vs;
+	j->ps = ps;
+	j->decl = decl;
+	kc_put(&d->pso, key, PSO_PENDING);
+	EnterCriticalSection(&PJ.lock);
+	if (PJ.todo_tail)
+		PJ.todo_tail->next = j;
+	else
+		PJ.todo = j;
+	PJ.todo_tail = j;
+	PJ.queued++;
+	LeaveCriticalSection(&PJ.lock);
+	WakeConditionVariable(&PJ.work);
+	return 1;
+}
+
+// (nat_present, render thread) 1 when the frame left out draws whose pipelines the workers were making: they are waited for (so the next frame has them) and the frame is not shown
+int nd_pipelines_hold(void)
+{
+	nd *d = g_nd;
+	if (!d)
+		return 0;
+	d->pso_new_in_frame = d->shader_new_in_frame = 0;
+	d->frame_no++;
+	if (!d->pso_left_out && !d->shader_left_out)
+		return 0;
+	const long long waited = nat_shader_wait_queued() + pso_wait_all();
+	const unsigned made = d->pso_queued_in_frame;
+	pso_drain(d);
+	nat12_qa_hitch_wait(made, waited);
+	natfsr3_frames_held++;
+	d->pso_left_out = d->shader_left_out = 0;
+	d->pso_queued_in_frame = 0;
+	return 1;
 }
 
 // the pipeline state for the shaders, the vertex declaration, the pass state and the target formats
@@ -643,9 +942,15 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	key[16] = (uint32_t)dsvf;
 	key[17] = samples;
 	int found;
+	pso_drain(d);
 	ID3D12PipelineState *o = kc_get(&d->pso, key, &found);
-	if (found)
+	if (found) {
+		if (o == PSO_PENDING) { // (a worker is making it: this draw is left out, and the frame is not shown)
+			d->pso_left_out++;
+			return NULL;
+		}
 		return o == (ID3D12PipelineState *)1 ? NULL : o;
+	}
 	D3D12_INPUT_ELEMENT_DESC ed[32];
 	int n = 0;
 	for (int i = 0; decl && i < decl->n; i++) {
@@ -710,6 +1015,19 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	pd.RTVFormats[0] = rtvf;
 	pd.DSVFormat = dsvf;
 	pd.SampleDesc.Count = samples ? samples : 1;
+	{
+		unsigned k = 0;
+		while (k < d->ndecls && d->decls_seen[k] != decl)
+			k++;
+		if (k == d->ndecls && d->ndecls < 64)
+			d->decls_seen[d->ndecls++] = decl;
+		d->n_layouts = d->ndecls;
+	}
+	if (d->pso_new_in_frame++ > 0 && pso_workers() && pso_queue(d, key, &pd, a, b, c)) { // (the frame's first new pipeline is made here, the others by the workers)
+		d->pso_queued_in_frame++;
+		d->pso_left_out++;
+		return NULL;
+	}
 	LARGE_INTEGER qa_t0, qa_t1;
 	if (nat12_qa_hitch_on())
 		QueryPerformanceCounter(&qa_t0);
@@ -721,17 +1039,10 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	if (nat12_qa_hitch_on()) {
 		QueryPerformanceCounter(&qa_t1);
 		nat12_qa_hitch_add(0, qa_t1.QuadPart - qa_t0.QuadPart);
+		qa_pso_note(a, b, c, qa_t1.QuadPart - qa_t0.QuadPart);
 	}
 	kc_put(&d->pso, key, o);
 	d->n_states++;
-	{
-		unsigned k = 0;
-		while (k < d->ndecls && d->decls_seen[k] != decl)
-			k++;
-		if (k == d->ndecls && d->ndecls < 64)
-			d->decls_seen[d->ndecls++] = decl;
-		d->n_layouts = d->ndecls;
-	}
 	return o;
 }
 
@@ -1728,28 +2039,44 @@ static int mv_pair_cmp(const void *a, const void *b)
 	return x < y ? -1 : x > y ? 1 : ((const mv_pair *)a)->i - ((const mv_pair *)b)->i;
 }
 
+// The velocity variant of a vertex shader, or NULL while it is not ready: it is never compiled in the frame (2026-12-03: each one stalled the frame 25-60 ms on a player's first run, the
+// owner's tester's "lag spikes down to 15-35 fps" with DLSS / DLAA), but taken from the disk cache, or queued for the warm-up's workers and looked for again every 250 ms; until then the
+// object keeps the camera's motion vectors. After 240 looks (a minute) without it, it is given up.
 static nat_shader *vel_variant(nd *d, nd_shader *s, const nd_decl *decl, int prevpos)
 {
 	const unsigned sig = (decl ? decl->sig : 0) | (prevpos ? 0x80000000u : 0);
-	for (int i = 0; i < s->nvel; i++)
-		if (s->vel[i].sig == sig)
-			return s->vel[i].s;
-	if (s->nvel >= 16 || s->vel_failed)
-		return NULL;
+	int i = 0;
+	while (i < s->nvel && s->vel[i].sig != sig)
+		i++;
+	if (i < s->nvel && (s->vel[i].s || !s->vel[i].pending || GetTickCount64() < s->vel[i].retry))
+		return s->vel[i].s;
+	if (i == s->nvel) {
+		if (s->nvel >= 16 || s->vel_failed)
+			return NULL;
+		memset(&s->vel[i], 0, sizeof(s->vel[i]));
+		s->vel[i].sig = sig;
+		s->nvel++;
+	}
 	char err[160] = "";
-	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 0x1000000 | (prevpos ? 0x2000000 : 0), decl ? (const void *)decl->ints : NULL, decl ? decl->nints : 0, err,
-					      sizeof(err));
-	if (!n) {
-		s->vel_failed = 1;
-		static int told;
-		if (told++ < 5 && nat_log_hook)
-			nat_log_hook("native12: the velocity variant of a vertex shader could not be made: %s", err);
+	int pending = s->vel[i].pending;
+	nat_shader *n = nat_shader_from_sm3_ready(d->dev, s->code, s->dwords, 0x1000000 | (prevpos ? 0x2000000 : 0), decl ? (const void *)decl->ints : NULL, decl ? decl->nints : 0, &pending,
+						    err, sizeof(err));
+	s->vel[i].pending = pending;
+	if (n) {
+		s->vel[i].s = n;
+		return n;
+	}
+	if (pending && ++s->vel[i].tries < 240) {
+		s->vel[i].retry = GetTickCount64() + 250;
 		return NULL;
 	}
-	s->vel[s->nvel].sig = sig;
-	s->vel[s->nvel].s = n;
-	s->nvel++;
-	return n;
+	s->vel[i].pending = 0; // (s stays NULL: given up)
+	if (!pending)
+		s->vel_failed = 1;
+	static int told;
+	if (told++ < 5 && nat_log_hook)
+		nat_log_hook("native12: the velocity variant of a vertex shader could not be made: %s", pending ? "the warm-up did not compile it in a minute" : err);
+	return NULL;
 }
 
 // the velocity of a pixel of a moving object: from its clip position now (jittered, as drawn) to the previous frame's, in the view's render pixels, without the jitter (natfsr3.c's

@@ -347,7 +347,7 @@ int nbr_start(nbr *n, uint8_t *p)
 		np.msaa = settings_msaa();
 	nd_atoc = settings_atoc();
 	if (settings_fsr3() && settings_directx12() && np.msaa > 1) { // FSR 3 / DLSS anti-alias the picture themselves
-		log_printf("native11: MSAA %d off: FSR 3 anti-aliases the picture", np.msaa);
+		log_printf("native11: MSAA %d off: the upscaler (FSR 3 or DLSS) anti-aliases the picture", np.msaa);
 		np.msaa = 1;
 	}
 #ifdef NAT_BACKEND_12

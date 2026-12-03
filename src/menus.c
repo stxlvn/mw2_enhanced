@@ -1178,6 +1178,17 @@ static int pause_menu_main_selection_retarget(uint8_t *menu, int *has_route)
 	return replaced;
 }
 
+// A menu instance already gone through in this pause visit is not gone through again (its scripts are retargeted already): each pass took 17-18 ms (VirtualQuery
+// before every read of the scripts) and ran up to 4 times as the pause menu opened, a hitch each time (a tester's log, 2026-12-02). A new visit (menus_poll) starts afresh.
+static volatile LONG pause_scan_visit;
+static struct {
+	uint8_t *menu;
+	void *items;
+	int count, has_route;
+} pause_scanned[16];
+static int pause_scanned_n;
+static LONG pause_scanned_visit = -1;
+
 static int patch_pause_menu_main_selection_return(int *visible_route_mask)
 {
 	// Pause menus belong to the level UI zone, while main_selection belongs to the front-end
@@ -1186,13 +1197,34 @@ static int patch_pause_menu_main_selection_return(int *visible_route_mask)
 	static const char *const names[] = {"savegame_warning", "pausedmenu"};
 	uint8_t *menus[64];
 	int ready_mask = 0, visible_mask = 0;
+	const LONG visit = InterlockedCompareExchange(&pause_scan_visit, 0, 0);
+	if (visit != pause_scanned_visit) {
+		pause_scanned_visit = visit;
+		pause_scanned_n = 0;
+	}
 	for (size_t m = 0; m < sizeof(names) / sizeof(names[0]); m++) {
 		int count = ui_menu_instances(names[m], menus, 64);
 		for (int i = 0; i < count; i++) {
 			if (!menus[i])
 				continue;
-			int has_route = 0;
-			int changed = pause_menu_main_selection_retarget(menus[i], &has_route);
+			int has_route = 0, k = 0;
+			void *items = *(void **)(menus[i] + MENU_ITEMS);
+			const int nitems = *(int *)(menus[i] + MENU_ITEM_COUNT);
+			while (k < pause_scanned_n && !(pause_scanned[k].menu == menus[i] && pause_scanned[k].items == items && pause_scanned[k].count == nitems))
+				k++;
+			int changed = 0;
+			if (k < pause_scanned_n)
+				has_route = pause_scanned[k].has_route;
+			else {
+				changed = pause_menu_main_selection_retarget(menus[i], &has_route);
+				if (pause_scanned_n < 16) {
+					pause_scanned[pause_scanned_n].menu = menus[i];
+					pause_scanned[pause_scanned_n].items = items;
+					pause_scanned[pause_scanned_n].count = nitems;
+					pause_scanned[pause_scanned_n].has_route = has_route;
+					pause_scanned_n++;
+				}
+			}
 			if (changed)
 				log_printf("menus: %s: %d script target(s) now open main_selection", names[m], changed);
 			if (has_route) {
@@ -4646,6 +4678,7 @@ void menus_poll(void)
 		}
 		if (ui == 2 && !pause_routes_was_paused) {
 			// A new pause-menu visit: allow a fresh, bounded probe sequence.
+			InterlockedIncrement(&pause_scan_visit);
 			InterlockedExchange(&pause_routes_pause_attempts, 0);
 			InterlockedExchange(&pause_direct_route_ready, 0);
 			pause_routes_last_queue_at = 0;

@@ -2124,7 +2124,8 @@ static DWORD WINAPI bink_device_hooks_thread(LPVOID unused)
 		}
 		Sleep(100);
 	}
-	log_printf("native: Bink aspect fit unavailable: no D3D9 device captured");
+	if (!natboot_active()) // (the native renderers fit the films themselves, natfilm.h: the line only misled a tester's log, 2026-12-02)
+		log_printf("native: Bink aspect fit unavailable: no D3D9 device captured");
 	return 0;
 }
 
@@ -3703,14 +3704,29 @@ static void skel_note(int view)
 // frames and the split screen draws two renderer frames per engine frame, each with its own models: in No Russian's shops (dozens of bodies) both views ran out of slots for 35 s
 // ("model light cache alloc failed - not drawing model", VA 0x526563 in the 159 image, warning 4 of the renderer's table), and the models that asked last went undrawn: the
 // partner's body and the player's own weapon (a player's clip, 2026-11-30; QA nrbody with [native] skellog=1: no free slot and a failed alloc in every draw of both views, and none
-// with 2 x 1024 slots, the fewest free 870). [native] lightcache=<n> multiplies the game's own size by n (default 2, as for two views; 1 the game's own size). The set-up's read of
+// with 2 x 1024 slots, the fewest free 870). [native] lightcache=<n> multiplies the game's own size by n (see below for the default and the limit). The set-up's read of
 // the field becomes "n": patched when the DLL is loaded, before the game runs (the code is in place then in all three builds: checked by its bytes).
+// At most 2048 slots: the static models' handles come after the slots (the handles go up to twice the slots, rounded up to a power of two), and their lighting coordinates are
+// packed into two bytes (64-bit rva 0x27870, 32-bit VA 0x522905 / 0x522f85: the row as (slot >> 4) & 0xfc in a byte), which reach handle 4095 and no further. With 4096 slots
+// (the 64-bit game's 2048 doubled) the handles went to 8191, the row byte wrapped, and the static models read another slot's lighting or none: black bushes, hedges and fences
+// on every level of the 64-bit build (the owner's frames on so_download_arcadia, 2026-12-03; QA: black with lightcache=2 on DirectX 9 and 12 at any shadow map size, lit
+// with 1). So the default is 2 on the 32-bit builds (1024 slots doubled: the 2048 QA nrbody ran with) and 1 on the 64-bit one (its own 2048), and a bigger value is cut to that.
 void native_light_cache_early(void)
 {
 	char path[MAX_PATH];
 	snprintf(path, sizeof(path), "%s", settings_ini_path());
-	const int n = (int)GetPrivateProfileIntA("native", "lightcache", 2, path);
-	if (n <= 1 || n > 8)
+#ifdef _WIN64
+	const int most = 1; // (the game's own 2048 slots)
+	int n = (int)GetPrivateProfileIntA("native", "lightcache", 1, path);
+#else
+	const int most = 2; // (1024 x 2)
+	int n = (int)GetPrivateProfileIntA("native", "lightcache", 2, path);
+#endif
+	if (n > most) {
+		log_printf("native: lightcache: [native] lightcache=%d would give more than 2048 slots, which the static models' lighting coordinates cannot reach (black models): %d", n, most);
+		n = most;
+	}
+	if (n <= 1)
 		return;
 	uint8_t *img = (uint8_t *)GetModuleHandleW(NULL);
 	static const struct {

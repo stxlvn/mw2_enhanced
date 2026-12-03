@@ -122,6 +122,8 @@ nd_decl *nd_decl_create(const nd_elem *elems, int count)
 		d->nints++;
 	}
 	d->sig = d->nints ? h : 0;
+	if (d->nints) // (the warm-up compiles the vertex shaders for these inputs too: natcache.h)
+		nat_shader_note_ints(d->ints, d->nints, d->sig);
 	return d;
 }
 void nd_decl_destroy(nd_decl *d)
@@ -542,6 +544,8 @@ static nat_shader *variant(nd *d, nd_shader *s, const nd_decl *decl, unsigned sh
 		return NULL;
 	}
 	char err[160] = "";
+	if (!s->is_vs && (shadow_mask & 0xffffu)) // (the warm-up compiles the pixel shaders queued from now on for this mask too: natcache.h)
+		nat_shader_note_mask(shadow_mask);
 	nat_shader *n = nat_shader_from_sm3(d->dev, s->code, s->dwords, 1 | (s->is_vs ? 0 : (int)((shadow_mask & 0xffffu) << 8)), s->is_vs && decl ? (const void *)decl->ints : NULL, s->is_vs && decl ? decl->nints : 0, err, sizeof(err));
 	if (!n) {
 		s->failed = 1;

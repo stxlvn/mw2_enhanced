@@ -1377,6 +1377,18 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 		nat_destroy(d);
 		return 0;
 	}
+	if (getenv("MW2COOP_QA_NODRVCACHE")) { // QA: a player's first run, whose driver has none of the mod's shaders compiled yet: this process does not use the driver's or Direct3D's
+		// shader caches (Windows developer mode only; nothing is deleted, other programs keep theirs)
+		ID3D12Device9 *d9 = NULL;
+		HRESULT ch = E_NOINTERFACE;
+		if (SUCCEEDED(ID3D12Device_QueryInterface(d->dev, &IID_ID3D12Device9, (void **)&d9))) {
+			ch = ID3D12Device9_ShaderCacheControl(d9, D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_D3D_CACHE_FOR_DRIVER | D3D12_SHADER_CACHE_KIND_FLAG_IMPLICIT_DRIVER_MANAGED,
+							     D3D12_SHADER_CACHE_CONTROL_FLAG_DISABLE);
+			ID3D12Device9_Release(d9);
+		}
+		if (nat_log_hook)
+			nat_log_hook("native12: QA: the driver's shader caches are off for this run: 0x%lx (0 = done)", (unsigned long)ch);
+	}
 	D3D12_COMMAND_QUEUE_DESC qd = {D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
 	if (FAILED(ID3D12Device_CreateCommandQueue(d->dev, &qd, &IID_ID3D12CommandQueue, (void **)&d->queue)) || FAILED(ID3D12Device_CreateFence(d->dev, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&d->fence))) {
 		set_err(err, err_size, "queue / fence %lu", 0);
@@ -1947,6 +1959,9 @@ int nat_present(nat_device *d)
 {
 	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
+	// (natdraw12.c) the frame left out draws whose pipeline states worker threads were making: they are made now, and this frame is finished as any other but not shown (the
+	// picture before it stays on the screen), so that a picture with a draw missing never reaches the screen
+	const int hold = nd_pipelines_hold();
 	qa_hitch_present(d);
 	{ // QA (MW2COOP_FRAMETIME=1): every 10 s, what was done instead of waiting for the GPU in the middle of frames (the waits themselves: nat12_flush's log)
 		static int on = -1;
@@ -2028,7 +2043,7 @@ int nat_present(nat_device *d)
 	d->up_global = 0;
 	if (natfsr3_wanted())
 		natfsr3_frame_end();
-	HRESULT hr = IDXGISwapChain3_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
+	HRESULT hr = hold ? S_OK : IDXGISwapChain3_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
 	QueryPerformanceCounter(&ts2);
 	if (TS.state > 0) {
 		QueryPerformanceFrequency(&tsf);
@@ -2040,7 +2055,7 @@ int nat_present(nat_device *d)
 	}
 	LARGE_INTEGER tq0, tq1, tq2, tqf;
 	QueryPerformanceCounter(&tq0);
-	if (d->waitable) // the next frame starts when the swap chain can take it (lower input latency)
+	if (d->waitable && !hold) // the next frame starts when the swap chain can take it (lower input latency; a frame not shown gave it nothing)
 		WaitForSingleObjectEx(d->waitable, 100, TRUE);
 	QueryPerformanceCounter(&tq1);
 	d->fidx = (d->fidx + 1) % NAT12_FRAMES;
@@ -2607,12 +2622,19 @@ uint64_t nat12_shader_id(const nat_shader *s) { return s ? s->id : 0; }
 void nat12_release_later(nat_device *d, void *object) { gc_add(d, (ID3D12Resource *)object); }
 
 static struct {
-	volatile LONG64 ticks[3];
-	volatile LONG n[3];
+	volatile LONG64 ticks[4]; // [3]: the present's wait for the pipelines worker threads made (n: how many), its frame not shown
+	volatile LONG n[4];
 	LONGLONG last; // the last present's QueryPerformanceCounter
 	int ms;	       // MW2COOP_HITCHLOG (-1: not read yet, 0: off)
 	unsigned logged;
 } QAH = {{0}, {0}, 0, -1, 0};
+void nat12_qa_hitch_wait(unsigned count, long long ticks)
+{
+	if (!nat12_qa_hitch_on())
+		return;
+	InterlockedAdd64(&QAH.ticks[3], ticks);
+	InterlockedAdd(&QAH.n[3], (LONG)count);
+}
 int nat12_qa_hitch_on(void)
 {
 	if (QAH.ms < 0) {
@@ -2628,7 +2650,7 @@ void nat12_qa_hitch_add(int kind, long long ticks)
 	InterlockedAdd64(&QAH.ticks[kind], ticks);
 	InterlockedIncrement(&QAH.n[kind]);
 }
-// at each present: a frame longer than MW2COOP_HITCHLOG ms is logged with what it made that was new (up to 300 lines)
+// at each present: a frame longer than MW2COOP_HITCHLOG ms is logged with what it made that was new (up to 3000 lines: the loading screen alone, at 30 frames a second, used up 300 before a level began)
 static void qa_hitch_present(nat_device *d)
 {
 	if (!nat12_qa_hitch_on())
@@ -2638,18 +2660,20 @@ static void qa_hitch_present(nat_device *d)
 	QueryPerformanceFrequency(&f);
 	const double ms = QAH.last ? (double)(now.QuadPart - QAH.last) * 1000.0 / (double)f.QuadPart : 0.0;
 	QAH.last = now.QuadPart;
-	double t[3];
-	LONG n[3];
-	for (int k = 0; k < 3; k++) {
+	double t[4];
+	LONG n[4];
+	for (int k = 0; k < 4; k++) {
 		t[k] = (double)InterlockedExchange64(&QAH.ticks[k], 0) * 1000.0 / (double)f.QuadPart;
 		n[k] = InterlockedExchange(&QAH.n[k], 0);
 	}
-	if (ms >= (double)QAH.ms && QAH.logged < 300 && nat_log_hook) {
+	if (ms >= (double)QAH.ms && QAH.logged < 3000 && nat_log_hook) {
 		QAH.logged++;
-		nat_log_hook("native12: hitch %.1f ms at present %u: %ld new pipeline states (%.1f ms), %ld shaders from the disk cache (%.1f ms), %ld compiled (%.1f ms)", ms,
-			     d->presents, (long)n[0], t[0], (long)n[1], t[1], (long)n[2], t[2]);
+		nat_log_hook("native12: hitch %.1f ms at present %u: %ld new pipeline states (%.1f ms), %ld shaders from the disk cache (%.1f ms), %ld compiled (%.1f ms); %ld pipeline states "
+			     "made by the workers (%.1f ms of waiting)", ms, d->presents, (long)n[0], t[0], (long)n[1], t[1], (long)n[2], t[2], (long)n[3], t[3]);
 	}
 }
+
+static _Thread_local int qa_compiled_last; // (QA, MW2COOP_HITCHLOG: the last nat_shader_from_hlsl of this thread compiled, nothing in the disk cache)
 
 nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, char *err, size_t err_size)
 {
@@ -2658,6 +2682,7 @@ nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, cha
 	if (nat12_qa_hitch_on())
 		QueryPerformanceCounter(&qa_t0);
 	int qa_compiled = 0;
+	qa_compiled_last = 0;
 	if (!load_compiler()) {
 		set_err(err, err_size, "d3dcompiler_47.dll %lu", 0);
 		return NULL;
@@ -2688,6 +2713,7 @@ nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, cha
 		LARGE_INTEGER qa_t1;
 		QueryPerformanceCounter(&qa_t1);
 		nat12_qa_hitch_add(qa_compiled ? 2 : 1, qa_t1.QuadPart - qa_t0.QuadPart);
+		qa_compiled_last = qa_compiled;
 	}
 	if (FAILED(hr) || !code) {
 		if (err && err_size)
@@ -2705,12 +2731,12 @@ nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, cha
 	return s;
 }
 
-// (the worker threads of natcache.h) the common variant of a shader, compiled into the disk cache when it is not there yet
-static void warm_one(const uint32_t *code, size_t dwords)
+// (the worker threads of natcache.h) one variant of a shader, compiled into the disk cache when it is not there yet
+static void warm_variant(const uint32_t *code, size_t dwords, int flags, const sm3_int_input *ints, int nints)
 {
 	char *hlsl = NULL, why[160] = "";
 	int is_vs = 0;
-	if (!sm3_translate_vs(code, dwords, SM3_ALPHA_TEST | SM3_D3D12, NULL, 0, &hlsl, &is_vs, why, sizeof(why)))
+	if (!sm3_translate_vs(code, dwords, flags, ints, nints, &hlsl, &is_vs, why, sizeof(why)))
 		return;
 	if (nc_exists(hlsl, is_vs)) {
 		// (in the cache already)
@@ -2727,7 +2753,61 @@ static void warm_one(const uint32_t *code, size_t dwords)
 	free(hlsl);
 }
 
+// the shader's warm-up variants (the common one, one per set of integer inputs or shadow sampler mask), or the one variant of the job
+static void warm_one(const nc_job *j) { nc_warm_job(j, SM3_ALPHA_TEST | SM3_D3D12, warm_variant); }
+
 void nat_shader_prewarm(const uint32_t *code, size_t dwords) { nc_enqueue(code, dwords, warm_one); }
+
+void nat_shader_note_ints(const void *ints, int n, unsigned sig)
+{
+	if (nc_note_ints((const sm3_int_input *)ints, n, sig) && nat12_qa_hitch_on() && nat_log_hook)
+		nat_log_hook("native12: warm-up: a new set of integer vertex inputs (%d of them): the vertex shaders queued from now on are compiled for it too", n);
+}
+
+void nat_shader_note_mask(unsigned mask)
+{
+	if (nc_note_mask(mask) && nat_log_hook)
+		nat_log_hook("native12: warm-up: shadow maps in the samplers 0x%x: the pixel shaders queued from now on are compiled for them too", mask & 0xffffu);
+}
+
+// The variant from the disk cache only (the moving objects' velocity variants, natdraw12.c): when it is not compiled yet it is queued for the warm-up's workers, at the front, and NULL
+// comes back with *pending set (try again later, with *pending still set: it is not queued twice); without workers (MW2COOP_NOPREWARM) it is compiled here as before
+nat_shader *nat_shader_from_sm3_ready(nat_device *d, const uint32_t *code, size_t dwords, int alpha_test, const void *int_inputs, int nint_inputs, int *pending, char *err, size_t err_size)
+{
+	const int queued = *pending;
+	*pending = 0;
+	const int flags = (alpha_test & 1 ? SM3_ALPHA_TEST : 0) | (alpha_test & 0xffff00) | (alpha_test & 0x1000000 ? SM3_VELOCITY : 0) | (alpha_test & 0x2000000 ? SM3_VELOCITY_PREVPOS : 0) | SM3_D3D12;
+	char *hlsl = NULL, why[160] = "";
+	int is_vs = 0;
+	if (!sm3_translate_vs(code, dwords, flags, (const sm3_int_input *)int_inputs, nint_inputs, &hlsl, &is_vs, why, sizeof(why))) {
+		if (err && err_size)
+			snprintf(err, err_size, "translate: %s", why);
+		return NULL;
+	}
+	const unsigned nconst = (unsigned)sm3_last_const_count();
+	if (!nc_exists(hlsl, is_vs)) {
+		free(hlsl);
+		if (queued || nc_enqueue_variant(code, dwords, flags, (const sm3_int_input *)int_inputs, nint_inputs, warm_one)) {
+			*pending = 1;
+			return NULL;
+		}
+		return nat_shader_from_sm3(d, code, dwords, alpha_test, int_inputs, nint_inputs, err, err_size); // (no workers: MW2COOP_NOPREWARM)
+	}
+	nat_shader *s = nat_shader_from_hlsl(d, hlsl, is_vs, err, err_size); // (from the disk cache; compiled here only when the file went away)
+	free(hlsl);
+	if (s)
+		s->nconst = nconst;
+	return s;
+}
+
+long long nat_shader_wait_queued(void)
+{
+	LARGE_INTEGER t0, t1;
+	QueryPerformanceCounter(&t0);
+	nc_wait_variants(10000);
+	QueryPerformanceCounter(&t1);
+	return t1.QuadPart - t0.QuadPart;
+}
 
 nat_shader *nat_shader_from_sm3(nat_device *d, const uint32_t *code, size_t dwords, int alpha_test, const void *int_inputs, int nint_inputs, char *err, size_t err_size)
 {
@@ -2746,6 +2826,22 @@ nat_shader *nat_shader_from_sm3(nat_device *d, const uint32_t *code, size_t dwor
 	free(hlsl);
 	if (s)
 		s->nconst = nconst;
+	if (s && qa_compiled_last && nat12_qa_hitch_on()) { // QA: a shader compiled where it is drawn: which variant, and whether the warm-up's common variant of it was ready
+		static LONG told;
+		if (InterlockedIncrement(&told) <= 400 && nat_log_hook) {
+			char *common = NULL;
+			int cvs = 0, ready = -1;
+			const int is_common = (alpha_test & ~1) == 0 && nint_inputs == 0; // (it was just stored: the cache says nothing about the warm-up then)
+			if (!is_common && sm3_translate_vs(code, dwords, SM3_ALPHA_TEST | SM3_D3D12, NULL, 0, &common, &cvs, why, sizeof(why))) {
+				ready = nc_exists(common, cvs);
+				free(common);
+			}
+			nat_log_hook("native12: compiled at its draw: %s, flags 0x%x (shadow mask 0x%x%s%s), %d integer inputs; %s", is_vs ? "VS" : "PS", (unsigned)alpha_test,
+				     (unsigned)(alpha_test >> 8) & 0xffffu, alpha_test & 0x1000000 ? ", velocity" : "", alpha_test & 0x2000000 ? ", previous positions" : "", nint_inputs,
+				     is_common ? "the common variant: the warm-up had not reached it" : ready < 0 ? "the common variant does not translate"
+				     : ready ? "another variant (the common one was in the cache)" : "another variant (the common one was not in the cache yet)");
+		}
+	}
 	return s;
 }
 

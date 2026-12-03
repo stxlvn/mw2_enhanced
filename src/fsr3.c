@@ -184,7 +184,14 @@ static struct {
 
 static void dl_log(const char *m)
 {
-	log_printf("dlss: %s", m);
+	// (NGX's own lines end with a line break, and the bridge passes them on: a blank line after each one in the log; NGXLoadFromPath failing is NGX trying its places
+	// for a DLSS file one by one, 34 lines at a tester's start, 2026-12-02: left out)
+	if (strstr(m, "NGXLoadFromPath failed"))
+		return;
+	size_t n = strlen(m);
+	while (n && (m[n - 1] == '\n' || m[n - 1] == '\r'))
+		n--;
+	log_printf("dlss: %.*s", (int)n, m);
 }
 
 // the render size: what the game draws (the top left of the back buffer), or the output size when it asked for that itself (anti-aliasing only)

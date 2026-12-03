@@ -37,6 +37,17 @@ void nat12_qa_cpu_add(int part, long long ticks);
 // (natdraw12.c), 1: a shader from the disk cache, 2: a shader compiled; ticks: QueryPerformanceCounter ticks it took. nat12_qa_hitch_on: 0 when the log is off.
 int nat12_qa_hitch_on(void);
 void nat12_qa_hitch_add(int kind, long long ticks);
+// (natdraw12.c nd_pipelines_hold) the present waited `ticks` for `count` pipeline states the workers made, and its frame is not shown
+void nat12_qa_hitch_wait(unsigned count, long long ticks);
+// (natdraw12.c, called by nat_present) 1: the frame left out draws whose pipeline states worker threads were making; they are waited for, and the frame is not shown
+int nd_pipelines_hold(void);
+// (natfsr3.c) frames not shown by nd_pipelines_hold: the upscaler's next frame of each view starts a new history (the frame not shown had draws left out)
+extern unsigned natfsr3_frames_held;
+// nat_shader_from_sm3 from the disk cache only: a variant not compiled yet is queued for the warm-up's workers and NULL comes back with *pending set (natdraw12.c's velocity variants:
+// the moving object keeps the camera's vectors until it is ready, instead of a 25-60 ms compile in the frame); pass *pending back as it was, so that it is not queued twice
+nat_shader *nat_shader_from_sm3_ready(nat_device *d, const uint32_t *code, size_t dwords, int alpha_test, const void *int_inputs, int nint_inputs, int *pending, char *err, size_t err_size);
+// waits (10 s at most) until the warm-up's workers have compiled every variant queued by nat_shader_from_sm3_ready; the QueryPerformanceCounter ticks it waited
+long long nat_shader_wait_queued(void);
 // the frame's upload memory for constants and the like: 256-byte aligned, valid until the GPU is done with the frame; NULL when the frame's ring is full (nat12_flush and ask again)
 void *nat12_upload_alloc(nat_device *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS *gpu);
 // shader-visible descriptor rings of the frame (count descriptors, contiguous): NULL when full. The heaps are set on the list by nat12_set_heaps.

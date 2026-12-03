@@ -1300,12 +1300,12 @@ nat_shader *nat_shader_from_sm3(nat_device *d, const uint32_t *code, size_t dwor
 	return s;
 }
 
-// (the worker threads of natcache.h) the common variant of a shader, compiled into the disk cache when it is not there yet
-static void warm_one(const uint32_t *code, size_t dwords)
+// (the worker threads of natcache.h) one variant of a shader, compiled into the disk cache when it is not there yet
+static void warm_variant(const uint32_t *code, size_t dwords, int flags, const sm3_int_input *ints, int nints)
 {
 	char *hlsl = NULL, why[160] = "";
 	int is_vs = 0;
-	if (!sm3_translate_vs(code, dwords, SM3_ALPHA_TEST , NULL, 0, &hlsl, &is_vs, why, sizeof(why)))
+	if (!sm3_translate_vs(code, dwords, flags, ints, nints, &hlsl, &is_vs, why, sizeof(why)))
 		return;
 	if (nc_exists(hlsl, is_vs)) {
 		// (in the cache already)
@@ -1322,7 +1322,16 @@ static void warm_one(const uint32_t *code, size_t dwords)
 	free(hlsl);
 }
 
+// the shader's warm-up variants (the common one, one per set of integer inputs or shadow sampler mask)
+static void warm_one(const nc_job *j) { nc_warm_job(j, SM3_ALPHA_TEST, warm_variant); }
+
 void nat_shader_prewarm(const uint32_t *code, size_t dwords) { nc_enqueue(code, dwords, warm_one); }
+void nat_shader_note_ints(const void *ints, int n, unsigned sig) { nc_note_ints((const sm3_int_input *)ints, n, sig); }
+void nat_shader_note_mask(unsigned mask)
+{
+	if (nc_note_mask(mask) && nat_log_hook)
+		nat_log_hook("native11: warm-up: shadow maps in the samplers 0x%x: the pixel shaders queued from now on are compiled for them too", mask & 0xffffu);
+}
 
 void nat_shader_destroy(nat_shader *s)
 {

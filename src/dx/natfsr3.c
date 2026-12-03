@@ -59,6 +59,7 @@ typedef struct {
 	float jx, jy, pjx, pjy;
 	int jit_used;
 	unsigned frame; // the view's own upscale count (its jitter sequence, its first frame)
+	unsigned held_seen; // natfsr3_frames_held when the view was upscaled last
 	LARGE_INTEGER last_tick;
 	unsigned n_frames, n_mv, n_reset, n_rel;
 	int eye_told, dl_ok;
@@ -96,6 +97,8 @@ static struct {
 	unsigned frame; // presents since the upscaler was made
 	LARGE_INTEGER freq;
 } S;
+
+unsigned natfsr3_frames_held; // (natdraw12.c nd_pipelines_hold) frames not shown; a view's next upscale starts a new history (the frame left draws out)
 
 static float g_cam_a, g_cam_bw;
 extern float nd_lod_bias; // natdraw11.c: the world pass's texture LOD bias
@@ -340,7 +343,14 @@ static struct {
 
 static void dl_log(const char *m)
 {
-	log_printf("dlss: %s", m);
+	// (NGX's own lines end with a line break, and the bridge passes them on: a blank line after each one in the log; NGXLoadFromPath failing is NGX trying its places
+	// for a DLSS file one by one, 34 lines at a tester's start, 2026-12-02: left out)
+	if (strstr(m, "NGXLoadFromPath failed"))
+		return;
+	size_t n = strlen(m);
+	while (n && (m[n - 1] == '\n' || m[n - 1] == '\r'))
+		n--;
+	log_printf("dlss: %.*s", (int)n, m);
 }
 
 static int dlss_setup(void)
@@ -1635,6 +1645,9 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 		else if (!w->prev_ok) {
 			reset = 1;
 			snprintf(why, sizeof(why), "no 3D view of this player in the frame before (menu, loading screen, film)");
+		} else if (w->held_seen != natfsr3_frames_held) {
+			reset = 1;
+			snprintf(why, sizeof(why), "the frame before was not shown: draws were left out while their shaders or pipeline states were made");
 		} else if (!w->new_ok || !mv_done) {
 			reset = 1;
 			snprintf(why, sizeof(why), "no camera in this frame%s", w->rel_ok && !w->abs_ok ? " (a camera-relative matrix without the world surfaces' eye)" : "");
@@ -1646,6 +1659,7 @@ int natfsr3_upscale(nat_device *d, int view, const long rect[4], const long orec
 		static unsigned resets;
 		if (reset && w->frame && (++resets <= 20 || resets % 100 == 0))
 			log_printf("natfsr3: view %d: history reset %u at its frame %u: %s", view, resets, w->frame, why);
+		w->held_seen = natfsr3_frames_held;
 	}
 	float vfov = 1.0f, zn = 4.0f, zf = 40000.0f;
 	if (w->new_ok) {
