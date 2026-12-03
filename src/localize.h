@@ -13,6 +13,9 @@ void localize_select(const char *alias, const char *name);
 // Show <text> (Windows-1251) wherever the menus show <alias>.
 void localize_set_text(const char *alias, const char *text);
 
+// The mod's own string <name> (MW2COOP_...) in the game's language, Windows-1251, or NULL. Any thread.
+const char *localize_mod_text(const char *name);
+
 // The game's own localized string <name> (no '@'), or NULL. Main thread only: it is an asset lookup.
 const char *localize_text(const char *name);
 

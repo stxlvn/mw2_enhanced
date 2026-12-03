@@ -27,6 +27,7 @@
 #include "chat.h"
 #include "saves.h"
 #include "steamnet.h"
+#include "modver.h"
 
 typedef int(WINAPI *sendto_t)(SOCKET, const char *, int, int, const struct sockaddr *, int);
 typedef int(WINAPI *recvfrom_t)(SOCKET, char *, int, int, struct sockaddr *, int *);
@@ -494,8 +495,18 @@ static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const
 	if (len > 4 && *(const unsigned int *)buf == 0xffffffffu)
 		game_socket = s;
 	if (len > 4 && *(const unsigned int *)buf == 0xffffffffu && !game_peek(RVA_PARTY_IS_HOST, 1) &&
-	    contains(buf, len, "coopConnect"))
+	    contains(buf, len, "coopConnect")) {
 		remember_peer(s, to);
+		// the host lets the connect through only when this note says the same mod (access.c, modver.c); before each connect, the game's resends included
+		char note[128];
+		const int n = modver_packet(note, sizeof(note));
+		if (n > 0) {
+			static volatile LONG said;
+			if (!InterlockedExchange(&said, 1))
+				log_printf("net: this mod's version goes to the host before each connect: %s %s", modver_version(), modver_content());
+			send_to(s, note, n, flags, to, tolen);
+		}
+	}
 	// The host's partner is the one its game accepts (audit 2026-11-18, NET-A: a later connect let through by access.c, a Steam friend pressing Join during a
 	// mission or one forged packet in open mode, made its sender the partner, and the real partner's commands were then dropped as a stranger's).
 	if (len > 4 && *(const unsigned int *)buf == 0xffffffffu && game_peek(RVA_PARTY_IS_HOST, 1) && contains_word(buf, len, "coopAccept"))
@@ -1001,6 +1012,7 @@ void net_install(void)
 	InitializeCriticalSection(&peer_lock);
 	InitializeCriticalSection(&hold_lock);
 	InitializeCriticalSection(&hs_lock);
+	modver_start(); // (the content's fingerprint is read once, here on a thread of its own, before any join)
 	CreateThread(NULL, 0, hold_drain_thread, NULL, 0, NULL);
 	lag_install(); // (QA: MW2COOP_QALAG and the others; nothing when unset)
 	relay_install(); // (QA: MW2COOP_QARELAY; nothing when unset)

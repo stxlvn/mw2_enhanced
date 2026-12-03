@@ -10,7 +10,8 @@ https://github.com/stxlvn/mw2_enhanced
 - Windows 10/11, MW2 (2009) в Steam (appid 10180), 64-битная сборка (обновление сентября
   2026). На другой сборке мод ищет свои адреса по сигнатурам и работает, если нашёл 95%
   из них; иначе сам выключается и ничего не делает.
-- Игра у каждого из двух игроков, и ОДИНАКОВЫЕ файлы мода у обоих (иначе рассинхрон).
+- Игра у каждого из двух игроков, и ОДИНАКОВЫЕ файлы мода у обоих (иначе рассинхрон). Хост пускает только игрока
+  с той же версией мода, остальным игра покажет версию хоста.
 - Хосту: открытый UDP-порт 28960 (проброс на роутере) или общая локальная сеть / VPN
   (Radmin VPN, ZeroTier и т. п.).
 
@@ -88,7 +89,8 @@ piece is reworked for two and it is playable; known issues are in README.md on G
 Needs: Windows 10/11; MW2 (2009) on Steam (appid 10180), the 64-bit build (September 2026
 update; another build: the mod finds its addresses by signatures and runs when it finds 95%
 of them, else it switches itself off); the game and the SAME mod files on
-both PCs; for the host, UDP port 28960 reachable (port forward) or a shared LAN/VPN.
+both PCs (the host lets in only a player with the same version of the mod and shows anyone else the host's version);
+for the host, UDP port 28960 reachable (port forward) or a shared LAN/VPN.
 
 Install (both players): Steam -> Library -> Modern Warfare 2 -> Manage -> Browse local files
 (the folder with iw4sp.exe). Copy everything from this archive there: winmm.dll and the

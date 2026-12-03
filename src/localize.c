@@ -137,6 +137,16 @@ static const ModString strings[] = {
 	// Хост пускает только друзей Steam
 	{"MW2COOP_FRIENDS_ONLY", "\xd5\xee\xf1\xf2 \xef\xf3\xf1\xea\xe0\xe5\xf2 \xf2\xee\xeb\xfc\xea\xee \xe4\xf0\xf3\xe7\xe5\xe9 Steam",
 	 "The host only lets Steam friends in"},
+	// the host refuses another version of the mod (access.c, modver.c): MW2COOP_VER_REJECT shows MW2COOP_VER_DIFFERS until the host has said its version
+	// У хоста другая версия MW2 Enhanced: нужна одна и та же версия у обоих игроков
+	{"MW2COOP_VER_DIFFERS", "\xd3 \xf5\xee\xf1\xf2\xe0 \xe4\xf0\xf3\xe3\xe0\xff \xe2\xe5\xf0\xf1\xe8\xff MW2 Enhanced: \xed\xf3\xe6\xed\xe0 \xee\xe4\xed\xe0 \xe8 \xf2\xe0 \xe6\xe5 \xe2\xe5\xf0\xf1\xe8\xff \xf3 \xee\xe1\xee\xe8\xf5 \xe8\xe3\xf0\xee\xea\xee\xe2",
+	 "The host runs another version of MW2 Enhanced: both players need the same version"},
+	// У хоста MW2 Enhanced %s, у вас %s: нужна одна и та же версия у обоих игроков
+	{"MW2COOP_VER_FMT", "\xd3 \xf5\xee\xf1\xf2\xe0 MW2 Enhanced %s, \xf3 \xe2\xe0\xf1 %s: \xed\xf3\xe6\xed\xe0 \xee\xe4\xed\xe0 \xe8 \xf2\xe0 \xe6\xe5 \xe2\xe5\xf0\xf1\xe8\xff \xf3 \xee\xe1\xee\xe8\xf5 \xe8\xe3\xf0\xee\xea\xee\xe2",
+	 "The host runs MW2 Enhanced %s, you run %s: both players need the same version"},
+	// Файлы мода у вас не такие, как у хоста (MW2 Enhanced %s): установите ту же версию заново, целиком
+	{"MW2COOP_VER_FILES_FMT", "\xd4\xe0\xe9\xeb\xfb \xec\xee\xe4\xe0 \xf3 \xe2\xe0\xf1 \xed\xe5 \xf2\xe0\xea\xe8\xe5, \xea\xe0\xea \xf3 \xf5\xee\xf1\xf2\xe0 (MW2 Enhanced %s): \xf3\xf1\xf2\xe0\xed\xee\xe2\xe8\xf2\xe5 \xf2\xf3 \xe6\xe5 \xe2\xe5\xf0\xf1\xe8\xfe \xe7\xe0\xed\xee\xe2\xee, \xf6\xe5\xeb\xe8\xea\xee\xec",
+	 "Your mod's files are not the host's (MW2 Enhanced %s): install the same version again, in full"},
 	// РАЗДЕЛЕНИЕ ЭКРАНА (the console game's own wording of this button, MENU_SPLIT_SCREEN_CAPS; suggested in issue 2)
 	{"MW2COOP_SPLITSCREEN", "\xd0\xc0\xc7\xc4\xc5\xcb\xc5\xcd\xc8\xc5 \xdd\xca\xd0\xc0\xcd\xc0",
 	 "SPLIT SCREEN"},
@@ -552,6 +562,7 @@ static Alias aliases[] = {
 	{"MW2COOP_FF", "MW2COOP_FF_ON", -2, "", {NULL, NULL}},
 	{"MW2COOP_PW", "MW2COOP_PW_UNSET", -2, "", {NULL, NULL}},
 	{"MW2COOP_NICK", NULL, -1, "", {NULL, NULL}},
+	{"MW2COOP_VER_REJECT", "MW2COOP_VER_DIFFERS", -2, "", {NULL, NULL}},
 	{"MW2COOP_SKILL1", NULL, -1, "", {NULL, NULL}},
 	{"MW2COOP_SKILL2", NULL, -1, "", {NULL, NULL}},
 	{"MW2COOP_EDIT_TITLE", "MW2COOP_EDIT_PASSWORD", -2, "", {NULL, NULL}},
@@ -979,6 +990,13 @@ static void *find_header(int type, const char *name)
 	else
 		fonts_retry_later(original); // catch localization/assets that become ready after the first font lookup (run by the menu tick, outside the lookup)
 	return found;
+}
+
+// The mod's own string <name> in the game's language (Windows-1251), or NULL; from any thread (the table is fixed)
+const char *localize_mod_text(const char *name)
+{
+	int i = string_index(name);
+	return i >= 0 ? text_of(i) : NULL;
 }
 
 void localize_select(const char *alias, const char *name)

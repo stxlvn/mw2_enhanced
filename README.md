@@ -93,7 +93,7 @@ Modern Warfare 2 Enhanced grows into an improvement mod for the original game, n
 <a id="install"></a>
 ## 📦 Install
 
-> You both need **Call of Duty: Modern Warfare 2 (2009) on Steam**, the current **64-bit build**, and **the same version of the mod**. On another build of the game the mod looks its addresses up by signatures and runs when it finds 95% of them; otherwise it switches itself off.
+> You both need **Call of Duty: Modern Warfare 2 (2009) on Steam**, the current **64-bit build**, and **the same version of the mod** (the host lets in only a player whose mod is the same version and tells anyone else its version; `[network] version_check=0` lets every version in). On another build of the game the mod looks its addresses up by signatures and runs when it finds 95% of them; otherwise it switches itself off.
 
 1. Download `mw2coop-<version>.zip` from [Releases](https://github.com/stxlvn/mw2_enhanced/releases/latest).
 2. Steam → Library → Modern Warfare 2 → ⚙ Manage → **Browse local files** (the folder with `iw4sp.exe`).

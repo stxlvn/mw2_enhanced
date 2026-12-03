@@ -144,6 +144,18 @@ REFERENCE           MW2COOP_FRIENDS_ONLY
 LANG_ENGLISH        "The host only lets Steam friends in"
 LANG_RUSSIAN        "Хост пускает только друзей Steam"
 
+REFERENCE           MW2COOP_VER_DIFFERS
+LANG_ENGLISH        "The host runs another version of MW2 Enhanced: both players need the same version"
+LANG_RUSSIAN        "У хоста другая версия MW2 Enhanced: нужна одна и та же версия у обоих игроков"
+
+REFERENCE           MW2COOP_VER_FMT
+LANG_ENGLISH        "The host runs MW2 Enhanced %s, you run %s: both players need the same version"
+LANG_RUSSIAN        "У хоста MW2 Enhanced %s, у вас %s: нужна одна и та же версия у обоих игроков"
+
+REFERENCE           MW2COOP_VER_FILES_FMT
+LANG_ENGLISH        "Your mod's files are not the host's (MW2 Enhanced %s): install the same version again, in full"
+LANG_RUSSIAN        "Файлы мода у вас не такие, как у хоста (MW2 Enhanced %s): установите ту же версию заново, целиком"
+
 REFERENCE           MW2COOP_SPLITSCREEN
 LANG_ENGLISH        "SPLIT SCREEN"
 LANG_RUSSIAN        "РАЗДЕЛЕНИЕ ЭКРАНА"
@@ -256,10 +268,6 @@ REFERENCE           MW2COOP_ENH_FOV
 LANG_ENGLISH        "Field of view"
 LANG_RUSSIAN        "Угол обзора"
 
-REFERENCE           MW2COOP_ENH_MAXFPS
-LANG_ENGLISH        "Frame rate limit"
-LANG_RUSSIAN        "Ограничение частоты кадров"
-
 REFERENCE           MW2COOP_ENH_SSAO
 LANG_ENGLISH        "Ambient occlusion (SSAO, DirectX 11 / 12)"
 LANG_RUSSIAN        "Затенение углов (SSAO, DirectX 11 / 12)"
@@ -275,6 +283,10 @@ LANG_RUSSIAN        "Детализация теней солнца"
 REFERENCE           MW2COOP_ENH_CINEMA
 LANG_ENGLISH        "Cinematic look"
 LANG_RUSSIAN        "Кинематографичный вид"
+
+REFERENCE           MW2COOP_ENH_MAXFPS
+LANG_ENGLISH        "Frame rate limit"
+LANG_RUSSIAN        "Ограничение частоты кадров"
 
 REFERENCE           MW2COOP_ENH_SHARP
 LANG_ENGLISH        "FSR 3 / DLSS sharpening"
@@ -295,6 +307,30 @@ LANG_RUSSIAN        "Апскейлер"
 REFERENCE           MW2COOP_ENH_OFF
 LANG_ENGLISH        "Off"
 LANG_RUSSIAN        "Выкл"
+
+REFERENCE           MW2COOP_ENH_UPQUALITY
+LANG_ENGLISH        "Upscaling quality"
+LANG_RUSSIAN        "Качество апскейла"
+
+REFERENCE           MW2COOP_ENH_Q_GAME
+LANG_ENGLISH        "Game resolution"
+LANG_RUSSIAN        "Разрешение игры"
+
+REFERENCE           MW2COOP_ENH_Q_QUALITY
+LANG_ENGLISH        "Quality"
+LANG_RUSSIAN        "Качество"
+
+REFERENCE           MW2COOP_ENH_Q_BALANCED
+LANG_ENGLISH        "Balanced"
+LANG_RUSSIAN        "Баланс"
+
+REFERENCE           MW2COOP_ENH_Q_PERF
+LANG_ENGLISH        "Performance"
+LANG_RUSSIAN        "Производительность"
+
+REFERENCE           MW2COOP_ENH_Q_ULTRA
+LANG_ENGLISH        "Ultra Performance"
+LANG_RUSSIAN        "Сверхпроизводительность"
 
 REFERENCE           MW2COOP_SKILL_P1_TITLE
 LANG_ENGLISH        "Alpha: difficulty"

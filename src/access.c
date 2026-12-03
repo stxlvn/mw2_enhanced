@@ -12,6 +12,8 @@
 //   first; the host keeps that address for 60 s.
 // - Steam friends only: the lobby does not answer network queries and others are refused.
 // A refused coopConnect never reaches the game; the host answers "coopReject <reason>".
+// Whatever the access, the host also lets a connect through only from a PC that runs the same mod (modver.c: its version and content, sent before each
+// connect; [network] version_check=0 lets every version in).
 //
 // Host: the "Friendly fire" row under it (owner, 2026-10-22) toggles whether the players can hurt
 //   each other; on by default (the game's own co-op lets them). The setting is the dvar
@@ -35,6 +37,7 @@
 #include "steamnet.h"
 #include "menus.h"
 #include "menus_ui.h"
+#include "modver.h"
 #include "net.h"
 #include "nick.h"
 #include "upnp.h"
@@ -488,9 +491,176 @@ static void authorize(const uint8_t ip[4], uint16_t port)
 	LeaveCriticalSection(&auth_lock);
 }
 
+// ---------------------------------------------------------------- the mod's version (modver.c)
+
+// Host: what each joining address said of its mod ("mw2coop_modver"), and since when it has sent connects without saying it.
+#define MAX_VERS 8
+typedef struct {
+	uint8_t ip[4];
+	uint16_t port;
+	DWORD used, noted, asked, told; // last use; its note; its first connect without a note (0: none); the log about it
+	char version[48], content[24];
+} Ver;
+static Ver vers[MAX_VERS];
+static CRITICAL_SECTION ver_lock;
+
+// a tick that is never 0 (0 = none); never ahead of a later GetTickCount (a stamp of now | 1 was, and a note made in the same millisecond read as 49 days old)
+static DWORD ver_tick(void)
+{
+	const DWORD t = GetTickCount();
+	return t ? t : 1;
+}
+
+// a word of the partner's, kept to [A-Za-z0-9._-] (the versions and fingerprints have nothing else)
+static void ver_word(char *dst, int size, const char **src, const char *end)
+{
+	const char *s = *src;
+	while (s < end && *s == ' ')
+		s++;
+	int n = 0;
+	for (; s < end && *s && *s != ' '; s++)
+		if (n < size - 1 && ((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '.' || *s == '_' || *s == '-'))
+			dst[n++] = *s;
+	dst[n] = 0;
+	*src = s;
+}
+
+// (under ver_lock) the address's slot, else a free or the least recently used one, made its
+static Ver *ver_slot(const uint8_t ip[4], uint16_t port)
+{
+	const DWORD now = GetTickCount();
+	int slot = 0;
+	for (int i = 0; i < MAX_VERS; i++)
+		if (vers[i].port == port && memcmp(vers[i].ip, ip, 4) == 0)
+			return &vers[i];
+	for (int i = 0; i < MAX_VERS; i++) {
+		if (!vers[i].port) {
+			slot = i;
+			break;
+		}
+		if (now - vers[i].used > now - vers[slot].used)
+			slot = i;
+	}
+	Ver *v = &vers[slot];
+	memset(v, 0, sizeof(*v));
+	memcpy(v->ip, ip, 4);
+	v->port = port;
+	v->used = now;
+	return v;
+}
+
+// Host: "mw2coop_modver <protocol> <version> <content>" from a PC about to connect (net.c sends it before each of its connects)
+static void ver_note(const char *s, const char *end, const uint8_t ip[4], uint16_t port)
+{
+	char proto[8], v[48], c[24];
+	ver_word(proto, sizeof(proto), &s, end);
+	ver_word(v, sizeof(v), &s, end);
+	ver_word(c, sizeof(c), &s, end);
+	if (atoi(proto) < 1 || !v[0] || !c[0])
+		return;
+	EnterCriticalSection(&ver_lock);
+	Ver *e = ver_slot(ip, port);
+	e->noted = e->used = ver_tick();
+	lstrcpynA(e->version, v, sizeof(e->version));
+	lstrcpynA(e->content, c, sizeof(e->content));
+	LeaveCriticalSection(&ver_lock);
+}
+
+// Host: 1 when the connect from ip:port is held or refused for its mod (a refusal's reply is put into reply)
+static int ver_refused(const uint8_t ip[4], uint16_t port, char *reply, int reply_size, int *reply_len)
+{
+	if (!settings_version_check())
+		return 0;
+	const DWORD now = ver_tick();
+	char v[48] = "", c[24] = "";
+	int noted = 0, log_it = 0;
+	DWORD waited = 0;
+	EnterCriticalSection(&ver_lock);
+	Ver *e = ver_slot(ip, port);
+	e->used = now;
+	if (e->noted && now - e->noted < 60000) {
+		noted = 1;
+		lstrcpynA(v, e->version, sizeof(v));
+		lstrcpynA(c, e->content, sizeof(c));
+	} else {
+		if (!e->asked || now - e->asked > 30000)
+			e->asked = now;
+		waited = now - e->asked;
+	}
+	if (!e->told || now - e->told > 2000) {
+		e->told = now;
+		log_it = 1;
+	}
+	LeaveCriticalSection(&ver_lock);
+	if (noted && modver_same(v, c)) {
+		if (log_it)
+			log_printf("access: %u.%u.%u.%u:%u runs the same mod (%s, content %s)", ip[0], ip[1], ip[2], ip[3], port, v, c);
+		return 0;
+	}
+	if (noted) {
+		// the joining PC is told this mod's version first, so it can say which one the host has
+		char info[128];
+		snprintf(info, sizeof(info), "mw2coop_modhost %s %s", modver_version(), modver_content());
+		net_send_mod_to(ip, port, info);
+		*reply_len = snprintf(reply, reply_size, "\xff\xff\xff\xff" "coopReject MW2COOP_VER_REJECT");
+		if (log_it)
+			log_printf("access: refused %u.%u.%u.%u:%u: its mod is %s (content %s), this one %s (content %s)", ip[0], ip[1], ip[2], ip[3], port, v, c,
+				   modver_version(), modver_content());
+		return 1;
+	}
+	if (waited < 3000) { // no answer: the joining game sends its connect again every few hundred ms, with its note each time if it has one
+		if (log_it)
+			log_printf("access: a connect from %u.%u.%u.%u:%u without its mod's version: held for 3 s while it sends it", ip[0], ip[1], ip[2], ip[3], port);
+		return 1;
+	}
+	// plain text, not a string's name: the mod that sends no note has no text of this check, and the game shows the reason as it comes when it is no
+	// string's name (QA 2026-12-03: such a mod showed "MW2COOP_VER_OLD"); English, as the game draws Cyrillic only from its localized strings;
+	// in quotes: the game takes the reason as one word of the command (unquoted it showed "MW2")
+	*reply_len = snprintf(reply, reply_size, "\xff\xff\xff\xff" "coopReject \"MW2 Enhanced: the host runs a newer version of the mod, update yours\"");
+	if (log_it)
+		log_printf("access: refused %u.%u.%u.%u:%u: no version from its mod in 3 s (a mod from before 2026-12-03, or the game without it); this one is %s (content %s)",
+			   ip[0], ip[1], ip[2], ip[3], port, modver_version(), modver_content());
+	return 1;
+}
+
+// Joining PC: "mw2coop_modhost <version> <content>", the host's answer to a note that did not match its mod; the refusal's text says it
+static void ver_host(const char *s, const char *end)
+{
+	char v[48], c[24], text[256];
+	ver_word(v, sizeof(v), &s, end);
+	ver_word(c, sizeof(c), &s, end);
+	if (!v[0])
+		return;
+	const int same_version = strcmp(v, modver_version()) == 0;
+	const char *fmt = localize_mod_text(same_version ? "MW2COOP_VER_FILES_FMT" : "MW2COOP_VER_FMT");
+	if (fmt) {
+		if (same_version)
+			snprintf(text, sizeof(text), fmt, v);
+		else
+			snprintf(text, sizeof(text), fmt, v, modver_version());
+		localize_set_text("MW2COOP_VER_REJECT", text);
+	}
+	static DWORD logged;
+	if (GetTickCount() - logged > 2000) {
+		logged = GetTickCount();
+		log_printf("access: the host refuses this mod: the host runs %s (content %s), this PC %s (content %s)", v, c, modver_version(), modver_content());
+	}
+}
+
 int access_on_packet(const char *buf, int len, const uint8_t ip[4], uint16_t port, char *reply, int reply_size,
 		     int *reply_len)
 {
+	// (not "mw2coop_v...": net.c gives the partner's packets that start so to the voice, voice.c)
+	static const char ver[] = "\xff\xff\xff\xffmw2coop_modver ", verinfo[] = "\xff\xff\xff\xffmw2coop_modhost ";
+	if (len >= (int)sizeof(ver) - 1 && memcmp(buf, ver, sizeof(ver) - 1) == 0) {
+		if (game_peek(RVA_PARTY_IS_HOST, 1))
+			ver_note(buf + sizeof(ver) - 1, buf + len, ip, port);
+		return 1;
+	}
+	if (len >= (int)sizeof(verinfo) - 1 && memcmp(buf, verinfo, sizeof(verinfo) - 1) == 0) {
+		ver_host(buf + sizeof(verinfo) - 1, buf + len); // (a joining PC can still hold its own party's host flag)
+		return 1;
+	}
 	static const char auth[] = "\xff\xff\xff\xffmw2coop_auth ";
 	int al = (int)sizeof(auth) - 1;
 	if (len >= al && memcmp(buf, auth, al) == 0) {
@@ -532,15 +702,18 @@ int access_on_packet(const char *buf, int len, const uint8_t ip[4], uint16_t por
 		}
 		return 1;
 	}
-	if (!hosting || access_mode == ACCESS_OPEN)
-		return 0;
 	// "\xff\xff\xff\xff" "R" <2 bytes> "coopConnect\0" <protocol byte> <xuid, 8 bytes> ...
 	static const char connect[] = "coopConnect";
 	const char *at = NULL;
-	for (int i = 4; i + (int)sizeof(connect) + 9 <= len && i < 16; i++)
-		if (memcmp(buf + i, connect, sizeof(connect)) == 0)
-			at = buf + i + sizeof(connect);
+	if (game_peek(RVA_PARTY_IS_HOST, 1))
+		for (int i = 4; i + (int)sizeof(connect) + 9 <= len && i < 16; i++)
+			if (memcmp(buf + i, connect, sizeof(connect)) == 0)
+				at = buf + i + sizeof(connect);
 	if (!at)
+		return 0;
+	if (ver_refused(ip, port, reply, reply_size, reply_len)) // (every lobby: the campaign's and Special Ops')
+		return 1;
+	if (!hosting || access_mode == ACCESS_OPEN)
 		return 0;
 	uint64_t xuid;
 	memcpy(&xuid, at + 1, 8);
@@ -608,6 +781,7 @@ static cmd_function_t commands[] = {
 void access_install(void)
 {
 	InitializeCriticalSection(&auth_lock);
+	InitializeCriticalSection(&ver_lock);
 	base = (uint8_t *)GetModuleHandleA(NULL);
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
 		game_add_command(&commands[i]);

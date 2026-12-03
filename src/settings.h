@@ -8,6 +8,8 @@ uint16_t settings_port(void);
 // settings.ini [network] steam_relay (default 0).
 int settings_steam_relay(void);
 int settings_steam_fallback(void);
+// settings.ini [network] version_check (default 1): the host lets a PC join only when it runs the same mod (access.c, modver.c); 0 lets every version in.
+int settings_version_check(void);
 // settings.ini [display] fonts (default 1): the Russian game gets the mod's fonts (fonts.c); 0 keeps the game's own.
 int settings_fonts(void);
 // settings.ini [display] fontmip (default 1): the mod's font atlas is filtered between its mip levels (trilinear), so small text is smooth; 0 keeps the game's plain bilinear.

@@ -32,6 +32,7 @@
 static uint16_t port = DEFAULT_PORT;
 static int steam_relay;
 static int steam_fallback = 1;
+static int version_check = 1;
 static int fonts_on = 1;
 static int fontmip_on = 1;
 static int darktitle_on = 1;
@@ -172,6 +173,7 @@ void settings_load(void)
 		log_printf("settings: bad port %u in settings.ini", p);
 	steam_relay = GetPrivateProfileIntA("network", "steam_relay", 0, path) != 0;
 	steam_fallback = GetPrivateProfileIntA("network", "steam_fallback", 1, path) != 0;
+	version_check = GetPrivateProfileIntA("network", "version_check", 1, path) != 0;
 	netguard_on = GetPrivateProfileIntA("network", "guard", 1, path) != 0;
 	d3d9on12_on = GetPrivateProfileIntA("display", "d3d9on12", 0, path) != 0;
 	d3d9on12_adapter = (int)GetPrivateProfileIntA("display", "d3d9on12_adapter", -1, path);
@@ -334,8 +336,8 @@ void settings_load(void)
 			discord_id[0] = 0;
 			break;
 		}
-	log_printf("settings: %s port %u, steam_relay %d, steam_fallback %d, fonts %d, fontmip %d", path, (unsigned)port, steam_relay, steam_fallback, fonts_on,
-		   fontmip_on);
+	log_printf("settings: %s port %u, steam_relay %d, steam_fallback %d, version_check %d, fonts %d, fontmip %d", path, (unsigned)port, steam_relay, steam_fallback,
+		   version_check, fonts_on, fontmip_on);
 	voicefix_apply(path);
 	if (port != DEFAULT_PORT)
 		patch_port(port);
@@ -375,6 +377,11 @@ int settings_steam_relay(void)
 int settings_steam_fallback(void)
 {
 	return steam_fallback;
+}
+
+int settings_version_check(void)
+{
+	return version_check;
 }
 
 int settings_fonts(void)
