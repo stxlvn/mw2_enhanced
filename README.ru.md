@@ -187,7 +187,7 @@ connect <IP хоста> 8305
 Всё, что мод показывает или решает, лежит в читаемых файлах в папке игры `mw2coop`; правьте их при закрытой игре.
 
 - `settings.ini`: настройки. Мод создаёт файл при первом запуске игры и дополняет при каждом запуске (новые ключи и комментарии добавляются, ваши значения остаются; прежний файл сохраняется как `settings.ini.bak`). Все ключи, которые читает мод, с умолчаниями перечислены в [docs/settings-reference.md](docs/settings-reference.md).
-- `localizedstrings\mw2coop.str` и `console.str`: тексты мода, английские и русские, в формате `.str` движков Call of Duty.
+- `localizedstrings\mw2coop.str` и `console.str`: единственный редактируемый источник английских и русских текстов мода. Добавляйте и меняйте `REFERENCE`, `LANG_ENGLISH` и `LANG_RUSSIAN` прямо в `.str`; так же можно переопределять штатные строки игры. Для перечитывания файлов перезапустите игру; формат и правила подстановки описаны в [docs/localization.md](docs/localization.md).
 - `missions.csv`: миссии (название в Discord, зона Spec Ops, картинка лобби).
 - `menus.menu`: кнопки и окна, которые мод добавляет в главное меню, в синтаксисе `.menu` Call of Duty.
 - `addresses-x86.txt`, `addresses-x64.txt`: сигнатуры байтов для поиска адресов игры в версии, которую мод не знает ([docs/address-resolution.md](docs/address-resolution.md)).

@@ -545,7 +545,7 @@ attack_pressed()
 }
 
 // The text on the stunned player's black screen (owner, 2026-10-20: "You are stunned, wait for
-// the other player"). A localized string answered by the mod's DLL (src/localize.c): the game
+// the other player"). A localized string from mw2coop.str: the game
 // draws Cyrillic only from localized strings. Precached in maps\_mw2coop::main().
 stunned_texts_create()
 {

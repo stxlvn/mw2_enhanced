@@ -1,23 +1,20 @@
 #pragma once
 
-// Answers DB_FindXAssetHeader for the mod's own localized strings (&"MW2COOP_..." in scripts).
+// Runtime bridge for .str references: the files are the only source of translated wording.
 void localize_install(void);
 // 1 when the game's loc_language dvar is 6 (Russian).
 int localize_is_russian(void);
-// Recheck a cached non-Russian result from the asset-lookup path while localization loads.
+// Recheck an early language fallback while game assets initialize.
 int localize_retry_language(void);
 
-// Show the text of string <name> (MW2COOP_...) wherever the menus show <alias>.
+// Change a mutable menu alias to another REFERENCE from mw2coop.str.
 void localize_select(const char *alias, const char *name);
-
-// Show <text> (Windows-1251) wherever the menus show <alias>.
+// Put a run-time Windows-1251 string into a mutable menu alias.
 void localize_set_text(const char *alias, const char *text);
 
-// The mod's own string <name> (MW2COOP_...) in the game's language, Windows-1251, or NULL. Any thread.
+// A named .str value in the game's language and Windows-1251, or NULL. Safe from any thread after startup.
 const char *localize_mod_text(const char *name);
-
-// The game's own localized string <name> (no '@'), or NULL. Main thread only: it is an asset lookup.
+// A named game or mod string, or NULL. Main-thread only: performs an asset lookup.
 const char *localize_text(const char *name);
-
-// Another text for one of the game's own strings while it is shown (NULL puts the game's text back). Main thread only.
+// Temporarily replace one game's string (NULL restores the value from the game or .str file). Main thread only.
 void localize_override(const char *name, const char *text);

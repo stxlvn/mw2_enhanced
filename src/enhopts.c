@@ -74,7 +74,7 @@ enum { OPT_FOV, OPT_MAXFPS }; // positions in opts[] (the order in the page is t
 
 typedef struct {
 	const char *dvar;	   // the dvar the row is bound to
-	const char *label;	   // the row's text (a localized reference, src/localize.c)
+	const char *label;	   // the row's text (a REFERENCE in mw2coop.str)
 	int kind;
 	float lo, hi, def;
 	const char *section, *key; // settings.ini: where the value is kept; NULL: the game's config keeps the dvar (K_UPSCALER: two keys, see upscaler_write)

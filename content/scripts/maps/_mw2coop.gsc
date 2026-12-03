@@ -153,7 +153,7 @@ main()
 		level.mw2coop_own_weapons = [];	// see own_weapon_busy()
 
 	PrecacheString( &"SCRIPT_CHECKPOINT" );
-	PrecacheString( &"MW2COOP_STUNNED" );	// the mod's own, from its DLL (src/localize.c)
+	PrecacheString( &"MW2COOP_STUNNED" );	// the mod's own, from mw2coop.str
 	PrecacheString( &"MW2COOP_SWAP_SEATS" );
 
 	// maps\_coop (revive) and kill_wrapper() read this Spec Ops flag in any co-op session;
