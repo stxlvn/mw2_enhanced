@@ -329,6 +329,9 @@ main()
 		case "veil":
 			veil();
 			break;
+		case "facepair":
+			facepair();
+			break;
 		case "screrr":
 			screrr();
 			break;
@@ -929,6 +932,33 @@ screrr_b()
 	u.field = 2;	// a field of an integer: a runtime error
 }
 
+// facepair: (native split screen test, any level) player 2 is put 250 units ahead of player 1 and both keep facing each other for 40 s, each with the other's body
+// in view; 3 s in, the dvar mw2coop_qa_burst arms a burst of consecutive frames ([native] burst11=-2;burst11n=<count>) for the hunt of one-frame artifacts
+facepair()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	if ( !flag_exist( "introscreen_complete" ) || !flag( "introscreen_complete" ) )
+		level waittill_notify_or_timeout( "introscreen_complete", 30 );
+	wait 2;
+	p1 = level.player;
+	p2 = level.player2;
+	yaw = p1 GetPlayerAngles()[ 1 ] + GetDvarInt( "mw2coop_qa_yawoff" );
+	ahead = p1.origin + AnglesToForward( ( 0, yaw, 0 ) ) * 250;
+	p2 SetOrigin( PlayerPhysicsTrace( ahead + ( 0, 0, 48 ), ahead - ( 0, 0, 96 ) ) );
+	for ( t = 0; t < 800; t++ )
+	{
+		p1 SetPlayerAngles( VectorToAngles( p2 GetEye() - ( 0, 0, 20 ) - p1 GetEye() ) );
+		p2 SetPlayerAngles( VectorToAngles( p1 GetEye() - ( 0, 0, 20 ) - p2 GetEye() ) );
+		if ( t == 60 )
+		{
+			SetDvar( "mw2coop_qa_burst", "1" );
+			report( "facepair: player 1 at " + p1.origin + ", player 2 at " + p2.origin + ", the burst is armed" );
+		}
+		wait 0.05;
+	}
+}
+
 // veil: (native split screen test) both players face each other like in "armed"; the white haze around a body in the other player's half is checked against the game's
 // own effects switch: a frame with fx_draw 1, a frame with fx_draw 0, a frame with fx_draw 1 again.
 veil()
@@ -1026,7 +1056,9 @@ p1move()
 }
 
 // sunlook: (native split screen test, a sunny level, [native] sunlog=1) player 1 turns once around in 36 s from 20 s into the level (10 degrees per second), player 2 keeps his view:
-// the sun state lines show whether player 1 looking into the sun moves player 2's state too
+// the sun state lines show whether player 1 looking into the sun moves player 2's state too. With mw2coop_qa_arg set to a pitch (degrees, negative looks up: the sun
+// is above a level view) player 1 turns at that pitch, and then player 2 makes the same turn while player 1 stands: each player's flare and visible share must
+// change in his own turn only
 // Player 2 does not exist for the AI and the physics: not solid, ignored by every enemy and friend (jitter hunt: do the actors move unevenly in the split because of his body?)
 p2ghost()
 {
@@ -1050,9 +1082,25 @@ sunlook()
 	level.mw2coop_no_leash = true;
 	wait 20;
 	p = level.player GetPlayerAngles();
+	pitch = p[ 0 ];
+	both = getdvar( "mw2coop_qa_arg" ) != "";
+	if ( both )
+		pitch = GetDvarFloat( "mw2coop_qa_arg" );
 	for ( i = 0; i < 72; i++ )
 	{
-		level.player SetPlayerAngles( ( p[ 0 ], p[ 1 ] + i * 5, 0 ) );
+		level.player SetPlayerAngles( ( pitch, p[ 1 ] + i * 5, 0 ) );
+		if ( i % 4 == 0 )
+			report( "sunlook: player 1 yaw " + level.player GetPlayerAngles()[ 1 ] + ", player 2 yaw " + level.player2 GetPlayerAngles()[ 1 ] );
+		wait 0.5;
+	}
+	if ( !both )
+		return;
+	level.player SetPlayerAngles( ( p[ 0 ], p[ 1 ], 0 ) );
+	q = level.player2 GetPlayerAngles();
+	report( "sunlook: player 2's turn" );
+	for ( i = 0; i < 72; i++ )
+	{
+		level.player2 SetPlayerAngles( ( pitch, q[ 1 ] + i * 5, 0 ) );
 		if ( i % 4 == 0 )
 			report( "sunlook: player 1 yaw " + level.player GetPlayerAngles()[ 1 ] + ", player 2 yaw " + level.player2 GetPlayerAngles()[ 1 ] );
 		wait 0.5;

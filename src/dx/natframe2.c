@@ -137,6 +137,13 @@ void ngfr_453c0(ngfr_frame *x)
 		return;
 	const unsigned views = RD_U32(scene, 0x41a34);
 	const int mode = RD_I32(e, G_SCENE_MODE);
+	if (views != 0) { // (natgfx.h: a level's picture, not a loading screen, a film or the main menu)
+		void (*before)(void) = ng_before_scene;
+		if (before)
+			before();
+		const unsigned long now = GetTickCount();
+		ng_scene_tick = now ? now : 1;
+	}
 	if (views != 0 && mode != 0) {
 		uint8_t *list = RD_PTR(scene, 0x41a38);
 		if (mode == 1 || mode == 2) {

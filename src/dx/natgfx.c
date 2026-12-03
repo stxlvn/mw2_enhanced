@@ -24,6 +24,8 @@ void ng_init(ng_state *s)
 float (*ng_weapon_k)(void);
 int (*ng_clear_rect_hook)(unsigned flags, long rect[4]);
 int ng_skip_reset_2d;
+volatile unsigned long ng_scene_tick;
+void (*volatile ng_before_scene)(void);
 void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);
 int (*ng_draw_hook)(const float (*in)[4], float (*out)[4]);
 int ng_draw_view = -1;

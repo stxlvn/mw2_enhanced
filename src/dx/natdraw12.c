@@ -263,6 +263,7 @@ struct nd {
 	D3D12_CPU_DESCRIPTOR_HANDLE smp_default;
 	int smp_default_ok;
 	ID3D12PipelineState *pso_cur;
+	long long pso_ticks_in_frame; // the time the frame's new pipelines took where they were needed (get_pso: while it is small they stay there)
 	unsigned pso_new_in_frame, pso_queued_in_frame, pso_left_out; // (the frame's new pipelines, those of them the workers make, the draws left out for them: nd_pipelines_hold)
 	unsigned shader_new_in_frame, shader_left_out, frame_no; // (the same for the shaders' variants: variant())
 	const void *decls_seen[64]; // statistics: distinct vertex declarations drawn with
@@ -748,12 +749,16 @@ typedef struct pso_job {
 	ID3D12PipelineState *o;
 	HRESULT hr;
 	long long ticks;
+	int warm; // a recipe's pipeline, made before a level's first picture (nd_pipelines_prewarm): kept for the draw that asks for it
+	unsigned recipe;
 } pso_job;
+static void recipe_made(unsigned recipe, ID3D12PipelineState *o);
 static struct {
 	CRITICAL_SECTION lock;
 	CONDITION_VARIABLE work, done;
 	pso_job *todo, *todo_tail, *finished;
 	LONG queued; // queued or being made
+	LONG warm_queued; // those of them that are recipes' (nd_pipelines_prewarm): a held frame does not wait for them
 	int threads;
 } PJ;
 
@@ -778,6 +783,8 @@ static DWORD WINAPI pso_thread(void *unused)
 		j->next = PJ.finished;
 		PJ.finished = j;
 		PJ.queued--;
+		if (j->warm)
+			PJ.warm_queued--;
 		LeaveCriticalSection(&PJ.lock);
 		WakeAllConditionVariable(&PJ.done);
 	}
@@ -824,6 +831,15 @@ static void pso_drain(nd *d)
 	LeaveCriticalSection(&PJ.lock);
 	while (j) {
 		pso_job *next = j->next;
+		if (j->warm) {
+			if (SUCCEEDED(j->hr) && j->o)
+				recipe_made(j->recipe, j->o);
+			free(j->code[0]);
+			free(j->code[1]);
+			free(j);
+			j = next;
+			continue;
+		}
 		kc_entry *e = kc_find(&d->pso, j->key);
 		if (FAILED(j->hr) || !j->o) {
 			if (e && e->val == PSO_PENDING)
@@ -851,7 +867,7 @@ static long long pso_wait_all(void)
 	LARGE_INTEGER t0, t1;
 	QueryPerformanceCounter(&t0);
 	EnterCriticalSection(&PJ.lock);
-	while (PJ.queued > 0)
+	while (PJ.queued - PJ.warm_queued > 0)
 		SleepConditionVariableCS(&PJ.done, &PJ.lock, INFINITE);
 	LeaveCriticalSection(&PJ.lock);
 	QueryPerformanceCounter(&t1);
@@ -888,16 +904,264 @@ static int pso_queue(nd *d, const uint32_t *key, const D3D12_GRAPHICS_PIPELINE_S
 	j->decl = decl;
 	kc_put(&d->pso, key, PSO_PENDING);
 	EnterCriticalSection(&PJ.lock);
-	if (PJ.todo_tail)
-		PJ.todo_tail->next = j;
-	else
+	if (PJ.warm_queued > 0) { // (a frame waits for this one: ahead of the recipes still queued)
+		j->next = PJ.todo;
 		PJ.todo = j;
-	PJ.todo_tail = j;
+		if (!PJ.todo_tail)
+			PJ.todo_tail = j;
+	} else {
+		if (PJ.todo_tail)
+			PJ.todo_tail->next = j;
+		else
+			PJ.todo = j;
+		PJ.todo_tail = j;
+	}
 	PJ.queued++;
 	LeaveCriticalSection(&PJ.lock);
 	WakeConditionVariable(&PJ.work);
 	return 1;
 }
+
+// ---- pipeline recipes ----
+// The driver links a pipeline state when it is first made, 10 to 46 ms each when it has not met its shaders (a level's first run on a PC, or after a driver update),
+// and a level meets them one by one as the player looks around (QA 2026-12-03, the airport's split screen with both players turning, the mod's shader cache full and
+// the driver's off: 19 to 29 frames over 25 ms in a minute, every one a new pipeline). A recipe is what a pipeline was made of, in a form that is the same in every
+// run: the two shaders' disk cache keys, the vertex layout and the state. Each new pipeline's recipe goes to mw2coop\shadercache\pipelines.bin; before a level's
+// first picture (after the shader warm-up: natcache.h nc_before_scene) the workers make the recipes whose shaders this run has met, one of them at least in the
+// load that has just ended, and the pipelines are kept: the draw that asks for one takes it (get_pso), with no creation in play at all. (Made and released at
+// once, the first try, they helped only where the driver keeps its own cache on disk: with that off it linked each one again, 10 ms.) What no draw took is
+// released before the next level's are made.
+typedef struct {
+	uint64_t vs_key, ps_key;
+	uint32_t nel, sample_mask, topology, nrt, samples;
+	struct {
+		uint8_t usage, index, slot, pad;
+		uint32_t format, offset;
+	} el[32];
+	D3D12_BLEND_DESC blend;
+	D3D12_RASTERIZER_DESC raster;
+	D3D12_DEPTH_STENCIL_DESC depth;
+	uint32_t rtv[8], dsv;
+} pso_recipe;
+#define RECIPE_MAGIC 0x3152504eu // "NPR1"
+#define RECIPE_MAX 24000
+static struct {
+	pso_recipe *r;
+	ID3D12PipelineState **obj; // made before the first picture and not asked for yet
+	unsigned *mark; // the generation (nat12_cache_gen) a draw last asked for it in: its pipeline is in the cache then
+	uint64_t *hash;
+	unsigned n;
+	int loaded;
+} RC;
+static uint64_t recipe_hash(const pso_recipe *r)
+{
+	uint64_t h = 0xcbf29ce484222325ull;
+	const uint8_t *p = (const uint8_t *)r;
+	for (size_t i = 0; i < sizeof(*r); i++)
+		h = (h ^ p[i]) * 0x100000001b3ull;
+	return h ? h : 1;
+}
+static void recipes_load(void)
+{
+	if (RC.loaded)
+		return;
+	RC.loaded = 1;
+	RC.r = calloc(RECIPE_MAX, sizeof(*RC.r));
+	RC.obj = calloc(RECIPE_MAX, sizeof(*RC.obj));
+	RC.hash = calloc(RECIPE_MAX, sizeof(*RC.hash));
+	RC.mark = calloc(RECIPE_MAX, sizeof(*RC.mark));
+	if (!RC.r || !RC.obj || !RC.hash || !RC.mark)
+		return;
+	FILE *f = fopen("mw2coop\\shadercache\\pipelines.bin", "rb");
+	if (!f)
+		return;
+	uint32_t head[2] = {0, 0};
+	if (fread(head, sizeof(head), 1, f) == 1 && head[0] == RECIPE_MAGIC && head[1] == sizeof(pso_recipe))
+		while (RC.n < RECIPE_MAX && fread(&RC.r[RC.n], sizeof(pso_recipe), 1, f) == 1) {
+			RC.hash[RC.n] = recipe_hash(&RC.r[RC.n]);
+			RC.n++;
+		}
+	fclose(f);
+}
+static void recipe_made(unsigned recipe, ID3D12PipelineState *o) // (render thread, pso_drain)
+{
+	if (recipe < RC.n && RC.obj && !RC.obj[recipe])
+		RC.obj[recipe] = o;
+	else
+		ID3D12PipelineState_Release(o);
+}
+// (render thread, get_pso) a pipeline that is new in this run: its recipe is kept, and when it was made before the first picture that pipeline is the answer
+static ID3D12PipelineState *recipe_note(const D3D12_GRAPHICS_PIPELINE_STATE_DESC *pd, nat_shader *vs, nat_shader *ps)
+{
+	recipes_load();
+	if (!RC.r || !RC.obj || !RC.hash || !RC.mark || !vs || !nat12_shader_cache_key(vs) || (ps && !nat12_shader_cache_key(ps)) || pd->InputLayout.NumElements > 32)
+		return NULL;
+	pso_recipe r;
+	memset(&r, 0, sizeof(r));
+	r.vs_key = nat12_shader_cache_key(vs);
+	r.ps_key = ps ? nat12_shader_cache_key(ps) : 0;
+	r.nel = pd->InputLayout.NumElements;
+	for (unsigned i = 0; i < r.nel; i++) {
+		const D3D12_INPUT_ELEMENT_DESC *e = &pd->InputLayout.pInputElementDescs[i];
+		unsigned u = 0;
+		while (u < 14 && SEMANTICS[u] != e->SemanticName)
+			u++;
+		if (u == 14)
+			return NULL;
+		r.el[i].usage = (uint8_t)u;
+		r.el[i].index = (uint8_t)e->SemanticIndex;
+		r.el[i].slot = (uint8_t)e->InputSlot;
+		r.el[i].format = (uint32_t)e->Format;
+		r.el[i].offset = e->AlignedByteOffset;
+	}
+	r.blend = pd->BlendState;
+	r.sample_mask = pd->SampleMask;
+	r.raster = pd->RasterizerState;
+	r.depth = pd->DepthStencilState;
+	r.topology = (uint32_t)pd->PrimitiveTopologyType;
+	r.nrt = pd->NumRenderTargets;
+	for (int i = 0; i < 8; i++)
+		r.rtv[i] = (uint32_t)pd->RTVFormats[i];
+	r.dsv = (uint32_t)pd->DSVFormat;
+	r.samples = pd->SampleDesc.Count;
+	const uint64_t h = recipe_hash(&r);
+	for (unsigned i = 0; i < RC.n; i++)
+		if (RC.hash[i] == h) {
+			ID3D12PipelineState *o = RC.obj[i];
+			RC.obj[i] = NULL;
+			RC.mark[i] = nat12_cache_gen(0);
+			return o;
+		}
+	if (RC.n >= RECIPE_MAX)
+		return NULL;
+	RC.r[RC.n] = r;
+	RC.hash[RC.n] = h;
+	RC.mark[RC.n] = nat12_cache_gen(0);
+	RC.n++;
+	FILE *f = fopen("mw2coop\\shadercache\\pipelines.bin", "ab");
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		if (_ftelli64(f) == 0) {
+			const uint32_t head[2] = {RECIPE_MAGIC, (uint32_t)sizeof(pso_recipe)};
+			fwrite(head, sizeof(head), 1, f);
+		}
+		fwrite(&r, sizeof(r), 1, f);
+		fclose(f);
+	}
+	return NULL;
+}
+// wait 1: before a level's first picture (render thread, natcache.h nc_before_scene); 0: while the level's load waits (render thread, nc_frame_tick): queued only,
+// the load waits for nd_pipelines_warm_left and the frames of the loading screen take the finished ones in (pso_drain)
+static void pipelines_prewarm(int wait)
+{
+	nd *d = g_nd;
+	if (!d || getenv("MW2COOP_NORECIPES") || !pso_workers())
+		return;
+	recipes_load();
+	if (!RC.r || !RC.obj || !RC.mark)
+		return;
+	LARGE_INTEGER t0, t1, f;
+	QueryPerformanceCounter(&t0);
+	const unsigned gen = nat12_cache_gen(0);
+	unsigned queued = 0, dropped = 0;
+	for (unsigned i = 0; i < RC.n; i++) {
+		const pso_recipe *r = &RC.r[i];
+		const unsigned a = nat12_cache_key_seen(r->vs_key), b = r->ps_key ? nat12_cache_key_seen(r->ps_key) : gen;
+		const int fresh = a && b && (a == gen || (r->ps_key && b == gen)); // (one of its shaders came with the load that has just ended)
+		if (RC.obj[i]) { // made before an earlier picture and never asked for
+			if (fresh || gen - RC.mark[i] < 2)
+				continue; // (still good: the same shaders, or made for the level before this one: kept one level more)
+			nat12_release_later(d->dev, RC.obj[i]);
+			RC.obj[i] = NULL;
+			dropped++;
+			continue;
+		}
+		// (not fresh but never made in this run: its shaders stay loaded from level to level, and a pipeline made of them stays in the cache, so it is made here
+		// once in a run. RC.mark == gen: a draw of this generation made it already, a menu's or the loading screen's pipeline.)
+		if ((!fresh && !(a && b && !RC.mark[i])) || RC.mark[i] == gen)
+			continue;
+		RC.mark[i] = gen;
+		pso_job *j = calloc(1, sizeof(*j));
+		if (!j)
+			break;
+		size_t vsz = 0, psz = 0;
+		j->code[0] = nat12_cache_blob(r->vs_key, &vsz);
+		j->code[1] = r->ps_key ? nat12_cache_blob(r->ps_key, &psz) : NULL;
+		if (!j->code[0] || (r->ps_key && !j->code[1]) || r->nel > 32) {
+			free(j->code[0]);
+			free(j->code[1]);
+			free(j);
+			continue;
+		}
+		j->warm = 1;
+		j->recipe = i;
+		j->d3d = d->d3d;
+		j->pd.pRootSignature = d->root;
+		j->pd.VS.pShaderBytecode = j->code[0];
+		j->pd.VS.BytecodeLength = vsz;
+		if (j->code[1]) {
+			j->pd.PS.pShaderBytecode = j->code[1];
+			j->pd.PS.BytecodeLength = psz;
+		}
+		for (unsigned k = 0; k < r->nel; k++) {
+			j->ed[k].SemanticName = SEMANTICS[r->el[k].usage < 14 ? r->el[k].usage : 0];
+			j->ed[k].SemanticIndex = r->el[k].index;
+			j->ed[k].Format = (DXGI_FORMAT)r->el[k].format;
+			j->ed[k].InputSlot = r->el[k].slot;
+			j->ed[k].AlignedByteOffset = r->el[k].offset;
+			j->ed[k].InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+		}
+		j->pd.InputLayout.pInputElementDescs = j->ed;
+		j->pd.InputLayout.NumElements = r->nel;
+		j->pd.BlendState = r->blend;
+		j->pd.SampleMask = r->sample_mask;
+		j->pd.RasterizerState = r->raster;
+		j->pd.DepthStencilState = r->depth;
+		j->pd.PrimitiveTopologyType = (D3D12_PRIMITIVE_TOPOLOGY_TYPE)r->topology;
+		j->pd.NumRenderTargets = r->nrt;
+		for (int k = 0; k < 8; k++)
+			j->pd.RTVFormats[k] = (DXGI_FORMAT)r->rtv[k];
+		j->pd.DSVFormat = (DXGI_FORMAT)r->dsv;
+		j->pd.SampleDesc.Count = r->samples ? r->samples : 1;
+		EnterCriticalSection(&PJ.lock);
+		if (PJ.todo_tail)
+			PJ.todo_tail->next = j;
+		else
+			PJ.todo = j;
+		PJ.todo_tail = j;
+		PJ.queued++;
+		PJ.warm_queued++;
+		LeaveCriticalSection(&PJ.lock);
+		WakeConditionVariable(&PJ.work);
+		queued++;
+	}
+	nat12_cache_gen(1); // (the shaders met from now on belong to the next load)
+	if (!queued)
+		return;
+	if (!wait) {
+		if (nat_log_hook)
+			nat_log_hook("natdraw12: %u pipeline states of earlier runs queued while the level's load waits (%u recipes known, %u of the load before dropped)", queued, RC.n, dropped);
+		return;
+	}
+	const DWORD limit = nat12_hold_limit_ms() < 60000 ? nat12_hold_limit_ms() : 60000; // (what the workers have not made by then comes in when it is done: pso_drain)
+	const ULONGLONG end = GetTickCount64() + limit;
+	EnterCriticalSection(&PJ.lock);
+	while (PJ.queued > 0) {
+		const ULONGLONG now = GetTickCount64();
+		if (now >= end || !SleepConditionVariableCS(&PJ.done, &PJ.lock, (DWORD)(end - now)))
+			break;
+	}
+	LeaveCriticalSection(&PJ.lock);
+	pso_drain(d);
+	QueryPerformanceCounter(&t1);
+	QueryPerformanceFrequency(&f);
+	if (nat_log_hook)
+		nat_log_hook("natdraw12: %u pipeline states of earlier runs made before the level's first picture, %.2f s (%u recipes known, %u of the load before dropped)", queued,
+			     (double)(t1.QuadPart - t0.QuadPart) / (double)f.QuadPart, RC.n, dropped);
+}
+void nd_pipelines_prewarm(void) { pipelines_prewarm(1); }
+void nd_pipelines_prewarm_queue(void) { pipelines_prewarm(0); }
+long nd_pipelines_warm_left(void) { return PJ.threads ? (long)PJ.warm_queued : 0; } // (any thread: a count only)
 
 // (nat_present, render thread) 1 when the frame left out draws whose pipelines the workers were making: they are waited for (so the next frame has them) and the frame is not shown
 int nd_pipelines_hold(void)
@@ -906,6 +1170,7 @@ int nd_pipelines_hold(void)
 	if (!d)
 		return 0;
 	d->pso_new_in_frame = d->shader_new_in_frame = 0;
+	d->pso_ticks_in_frame = 0;
 	d->frame_no++;
 	if (!d->pso_left_out && !d->shader_left_out)
 		return 0;
@@ -1023,21 +1288,38 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 			d->decls_seen[d->ndecls++] = decl;
 		d->n_layouts = d->ndecls;
 	}
-	if (d->pso_new_in_frame++ > 0 && pso_workers() && pso_queue(d, key, &pd, a, b, c)) { // (the frame's first new pipeline is made here, the others by the workers)
+	// The frame's first new pipeline is made here, and so are the next ones while the frame has spent little on them: a pipeline whose shaders the driver has in its
+	// cache (any run after a level's first on this PC) takes it 0.1 ms, and sending those to the workers held a frame for each of them. Once the frame's pipelines
+	// have taken 2 ms (the driver compiles: a first run), the others go to the workers and the frame is held, as before.
+	static long long budget;
+	if (!budget) {
+		LARGE_INTEGER f;
+		QueryPerformanceFrequency(&f);
+		budget = f.QuadPart / 500;
+	}
+	{
+		ID3D12PipelineState *made = recipe_note(&pd, vs, ps); // (made before the level's first picture: nd_pipelines_prewarm)
+		if (made) {
+			kc_put(&d->pso, key, made);
+			d->n_states++;
+			return made;
+		}
+	}
+	if (d->pso_new_in_frame++ > 0 && d->pso_ticks_in_frame > budget && pso_workers() && pso_queue(d, key, &pd, a, b, c)) {
 		d->pso_queued_in_frame++;
 		d->pso_left_out++;
 		return NULL;
 	}
 	LARGE_INTEGER qa_t0, qa_t1;
-	if (nat12_qa_hitch_on())
-		QueryPerformanceCounter(&qa_t0);
+	QueryPerformanceCounter(&qa_t0);
 	if (FAILED(ID3D12Device_CreateGraphicsPipelineState(d->d3d, &pd, &IID_ID3D12PipelineState, (void **)&o))) {
 		snprintf(d->err, sizeof(d->err), "pipeline state (%d elements)", n);
 		kc_put(&d->pso, key, (void *)1);
 		return NULL;
 	}
+	QueryPerformanceCounter(&qa_t1);
+	d->pso_ticks_in_frame += qa_t1.QuadPart - qa_t0.QuadPart;
 	if (nat12_qa_hitch_on()) {
-		QueryPerformanceCounter(&qa_t1);
 		nat12_qa_hitch_add(0, qa_t1.QuadPart - qa_t0.QuadPart);
 		qa_pso_note(a, b, c, qa_t1.QuadPart - qa_t0.QuadPart);
 	}

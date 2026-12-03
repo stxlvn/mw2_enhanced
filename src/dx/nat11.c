@@ -14,6 +14,7 @@
 
 #include "sm3.h"
 #include "natcache.h"
+#include "../fpslog.h"
 
 #ifndef D3DCOMPILE_ENABLE_STRICTNESS
 #define D3DCOMPILE_ENABLE_STRICTNESS (1 << 11)
@@ -533,6 +534,7 @@ static void dump_back(nat_device *d, unsigned n)
 
 int nat_present(nat_device *d)
 {
+	nc_frame_tick(); // (natcache.h: a level's load that waits for the shaders)
 	if (d->hdr_on && final_passes(d)) {
 		static unsigned n_present;
 		if (getenv("MW2COOP_DUMPBACK") && ns_dump_wanted(++n_present))
@@ -542,6 +544,7 @@ int nat_present(nat_device *d)
 		ID3D11DeviceContext_ResolveSubresource(d->ctx, (ID3D11Resource *)d->backbuffer, 0, (ID3D11Resource *)d->scene, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 	else
 		ID3D11DeviceContext_CopyResource(d->ctx, (ID3D11Resource *)d->backbuffer, (ID3D11Resource *)d->scene);
+	fpslog_tick(1); // (QA: MW2COOP_FPSLOG)
 	HRESULT hr = IDXGISwapChain_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
 	if (d->waitable) // the next frame starts when the swap chain can take it (at most the set number of frames are queued: lower input latency)
 		WaitForSingleObjectEx(d->waitable, 100, TRUE);

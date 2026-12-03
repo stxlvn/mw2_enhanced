@@ -7,6 +7,7 @@
 #ifdef _WIN32
 #include "nat12x.h"
 #include "../log.h"
+#include "../fpslog.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1959,6 +1960,7 @@ int nat_present(nat_device *d)
 {
 	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
+	nc_frame_tick(); // (natcache.h: a level's load that waits for the shaders, then for the pipelines queued here)
 	// (natdraw12.c) the frame left out draws whose pipeline states worker threads were making: they are made now, and this frame is finished as any other but not shown (the
 	// picture before it stays on the screen), so that a picture with a draw missing never reaches the screen
 	const int hold = nd_pipelines_hold();
@@ -2043,6 +2045,8 @@ int nat_present(nat_device *d)
 	d->up_global = 0;
 	if (natfsr3_wanted())
 		natfsr3_frame_end();
+	if (!hold)
+		fpslog_tick(1); // (QA: MW2COOP_FPSLOG)
 	HRESULT hr = hold ? S_OK : IDXGISwapChain3_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
 	QueryPerformanceCounter(&ts2);
 	if (TS.state > 0) {
@@ -2612,11 +2616,17 @@ struct nat_shader {
 	int is_vs;
 	unsigned nconst;
 	uint64_t id; // unique for the run (nat12_new_id): the pipeline cache's key, never an address a later shader can have
+	uint64_t cache_key; // the disk cache's key of its HLSL (natcache.h nc_key): the same in every run, for the pipeline recipes
 };
 
 static volatile LONG64 next_object_id;
 uint64_t nat12_new_id(void) { return (uint64_t)InterlockedIncrement64(&next_object_id); }
 uint64_t nat12_shader_id(const nat_shader *s) { return s ? s->id : 0; }
+uint64_t nat12_shader_cache_key(const nat_shader *s) { return s ? s->cache_key : 0; }
+unsigned nat12_cache_key_seen(uint64_t key) { return nc_seen_has(key); }
+unsigned nat12_cache_gen(int next) { return next ? (unsigned)InterlockedIncrement(&nc_seen_gen) : (unsigned)nc_seen_gen; }
+unsigned nat12_hold_limit_ms(void) { return nc_hold_limit(); }
+void *nat12_cache_blob(uint64_t key, size_t *size) { return nc_load_key(key, size); }
 // any object (a pipeline state) released once the GPU is past what is recorded now: the garbage list releases through IUnknown's Release, the
 // third slot of every COM object's table
 void nat12_release_later(nat_device *d, void *object) { gc_add(d, (ID3D12Resource *)object); }
@@ -2728,6 +2738,8 @@ nat_shader *nat_shader_from_hlsl(nat_device *d, const char *hlsl, int is_vs, cha
 	s->is_vs = is_vs;
 	s->blob = code;
 	s->id = nat12_new_id();
+	s->cache_key = nc_key(hlsl, is_vs);
+	nc_seen_add(s->cache_key);
 	return s;
 }
 
@@ -2738,6 +2750,7 @@ static void warm_variant(const uint32_t *code, size_t dwords, int flags, const s
 	int is_vs = 0;
 	if (!sm3_translate_vs(code, dwords, flags, ints, nints, &hlsl, &is_vs, why, sizeof(why)))
 		return;
+	nc_seen_add(nc_key(hlsl, is_vs));
 	if (nc_exists(hlsl, is_vs)) {
 		// (in the cache already)
 	} else if (load_compiler()) {
@@ -2756,7 +2769,13 @@ static void warm_variant(const uint32_t *code, size_t dwords, int flags, const s
 // the shader's warm-up variants (the common one, one per set of integer inputs or shadow sampler mask), or the one variant of the job
 static void warm_one(const nc_job *j) { nc_warm_job(j, SM3_ALPHA_TEST | SM3_D3D12, warm_variant); }
 
-void nat_shader_prewarm(const uint32_t *code, size_t dwords) { nc_enqueue(code, dwords, warm_one); }
+void nat_shader_prewarm(const uint32_t *code, size_t dwords)
+{
+	nc_after_warm = nd_pipelines_prewarm; // (natdraw12.c: before a level's first picture, after the shaders)
+	nc_pipes_start = nd_pipelines_prewarm_queue; // (the same while the level's load waits: natcache.h nc_frame_tick)
+	nc_pipes_left = nd_pipelines_warm_left;
+	nc_enqueue(code, dwords, warm_one);
+}
 
 void nat_shader_note_ints(const void *ints, int n, unsigned sig)
 {
@@ -2804,7 +2823,7 @@ long long nat_shader_wait_queued(void)
 {
 	LARGE_INTEGER t0, t1;
 	QueryPerformanceCounter(&t0);
-	nc_wait_variants(10000);
+	nc_wait_variants(2000); // (a worker is free within one compile: natcache.h; what is not made by then is compiled in the frame that needs it, natdraw12.c variant())
 	QueryPerformanceCounter(&t1);
 	return t1.QuadPart - t0.QuadPart;
 }

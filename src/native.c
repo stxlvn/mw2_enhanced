@@ -2437,10 +2437,274 @@ static int rt_frames_done(void) // the render thread has no frame in hand (rva 0
 }
 // Waits until the predicate holds: on 64 bits the engine's own wait, which helps the front end's workers meanwhile (M11_RT_WAIT). The 32-bit one (VA 0x52afc0) takes the
 // predicate in ESI and has another shape in the iw4x-sp exe: the predicate is polled here instead, as render_wait_idle does (200 ms at most; the workers are threads of their own).
+#ifdef _WIN64
+// The engine's wait loop (M11_RT_WAIT) runs the workers' queued jobs on the waiting thread, and when none is queued while the predicate does not hold yet (a job in a
+// worker's hands, the render thread still drawing) it sleeps: WaitForSingleObject on its event with a timeout of 1 ms (rva 0x2041a0), which Windows rounds up to its timer's
+// tick. The single picture waits there once or twice a frame; the split screen waits at every hand-over of the client state between the players, about nine times a frame,
+// and a sleep costs 1 to 3 ms. This wait does the same work (the queued jobs of every type, rva 0x2fd50) but does not sleep: between two looks it spins a few hundred
+// cycles, then gives its time slice to a thread that is ready, and only after [native] spinms (3) ms without the predicate holding it hands over to the engine's own
+// wait. QA 2026-12-03, Trainer's start in a 1600x900 window, 8 cores / 16 threads, with the wake-up of the sleepers below: the split screen with the players looking at
+// each other 90 fps with the engine's wait and 141 with this one; with both looking at the squad (the skinning is the cost there, see the helper threads) 63.9 and
+// 67.6. Without the wake-up it gained nothing (62.7), and the system timer at 0.5 ms ([native] timerres=1) nothing on top (67.9). [native] spinwait=0: the engine's
+// wait as before.
+#define RVA_JOB_QUEUED XR(0x48b9990) // int per worker command type (0x80 bytes apart): commands queued (the engine's wait loop tests it before it runs one)
+#define RVA_JOB_FLIGHT XR(0x48b998c) // int per type: commands queued or in a thread's hands (the engine's "wait for a type" tests it, rva 0x300a0)
+#define RVA_JOB_RUN XR(0x2fd50)	     // int (int type): runs one queued command of the type on the calling thread; 0 when there was none
+// The logical processors this process may run on (a launcher or the player may have left it fewer than the PC has).
+static int process_cpus(void)
+{
+	static int cpus;
+	if (!cpus) {
+		DWORD_PTR proc = 0, sys = 0;
+		if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys))
+			for (; proc; proc &= proc - 1)
+				cpus++;
+		if (!cpus)
+			cpus = 1;
+	}
+	return cpus;
+}
+// [native] spinwait: 1 on, 0 off, not set = by the processor: on with six logical processors or more. A waiting thread that does not sleep needs a processor of its
+// own: QA 2026-12-03, the split screen's heavy scene (Trainer's start, both players looking at the squad) with the game held on fewer processors (after its start):
+// on 2 cores 37.2 fps with it against 39.7 with the engine's sleeping wait, on 2 cores / 4 threads 54.8 against 57.0, on 4 cores without second threads 58.5 against
+// 57.1, and on 4 cores / 8 threads (with two skinning helpers) 78.0 against 66.2. So a PC with four logical processors or fewer keeps the engine's wait untouched.
+static int spin_wait_on(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const int want = cfg("spinwait", -1);
+		on = (want < 0 ? process_cpus() >= 6 : want != 0) && addr_resolved(0x48b9990) && addr_resolved(0x48b998c) && addr_resolved(0x2fd50);
+	}
+	return on;
+}
+static int workers_done_pred(void);
+static void engine_wait(int (*pred)(void)) // the engine's own wait loop, with its sleeps
+{
+	((void (*)(int (*)(void)))(base + M11_RT_WAIT))(pred);
+}
+// QA ([native] spinlog=1): the waits by what they wait for (their predicate), every 5 s: how many did wait, their time in total and the longest, how many of them went
+// on to the engine's sleeping wait, the jobs this thread ran meanwhile, and for the workers' wait the command types that were in a thread's hands when it began to idle.
+static struct {
+	int (*pred)(void);
+	unsigned n, slept, jobs;
+	unsigned long long cycles, longest;
+	unsigned types[21];
+} spin_stat[6];
+static unsigned long long spin_cycles_per_ms(void)
+{
+	static unsigned long long per_ms;
+	if (!per_ms) {
+		LARGE_INTEGER f, a, b;
+		QueryPerformanceFrequency(&f);
+		QueryPerformanceCounter(&a);
+		const unsigned long long c0 = __rdtsc();
+		do
+			QueryPerformanceCounter(&b);
+		while (b.QuadPart - a.QuadPart < f.QuadPart / 500); // 2 ms
+		per_ms = (__rdtsc() - c0) * (unsigned long long)f.QuadPart / (unsigned long long)(b.QuadPart - a.QuadPart) / 1000;
+		if (!per_ms)
+			per_ms = 3000000;
+	}
+	return per_ms;
+}
+static void spin_note(int (*pred)(void), unsigned long long cycles, int slept, unsigned jobs, int type)
+{
+	static DWORD at;
+	for (int i = 0; i < 6; i++) {
+		if (!spin_stat[i].pred)
+			spin_stat[i].pred = pred;
+		if (spin_stat[i].pred != pred)
+			continue;
+		spin_stat[i].n++, spin_stat[i].slept += (unsigned)slept, spin_stat[i].jobs += jobs, spin_stat[i].cycles += cycles;
+		if (cycles > spin_stat[i].longest)
+			spin_stat[i].longest = cycles;
+		if (type >= 0 && type <= 20)
+			spin_stat[i].types[type]++;
+		break;
+	}
+	const DWORD now = GetTickCount();
+	if (!at)
+		at = now;
+	if (now - at < 5000)
+		return;
+	at = now;
+	const double per_ms = (double)spin_cycles_per_ms();
+	for (int i = 0; i < 6 && spin_stat[i].pred; i++) {
+		char types[160] = "";
+		int tl = 0;
+		for (int t = 0; t <= 20 && tl < 140; t++)
+			if (spin_stat[i].types[t])
+				tl += snprintf(types + tl, sizeof(types) - (size_t)tl, " %d:%u", t, spin_stat[i].types[t]);
+		log_printf("native: spinlog 5 s: wait %s: %u waits, %.1f ms in total (%.3f each), longest %.2f ms, %u slept in the engine's wait, %u jobs run meanwhile%s%s",
+			   spin_stat[i].pred == workers_done_pred ? "for the workers" : spin_stat[i].pred == rt_frames_done ? "for the render thread (frames done)" : "for the render thread (idle / other)",
+			   spin_stat[i].n, (double)spin_stat[i].cycles / per_ms, spin_stat[i].n ? (double)spin_stat[i].cycles / per_ms / spin_stat[i].n : 0.0, (double)spin_stat[i].longest / per_ms,
+			   spin_stat[i].slept, spin_stat[i].jobs, types[0] ? "; types in hand:" : "", types);
+		int (*keep)(void) = spin_stat[i].pred;
+		memset(&spin_stat[i], 0, sizeof(spin_stat[i]));
+		spin_stat[i].pred = keep;
+	}
+}
+static void spin_wait(int (*pred)(void))
+{
+	if (pred())
+		return;
+	if (!spin_wait_on()) {
+		engine_wait(pred);
+		return;
+	}
+	static int log_on = -1, budget_ms = -1;
+	if (log_on < 0)
+		log_on = cfg("spinlog", 0), budget_ms = cfg("spinms", 3);
+	int (*run_one)(int) = (int (*)(int))(base + RVA_JOB_RUN);
+	const volatile int *queued = (const volatile int *)(base + RVA_JOB_QUEUED);
+	const unsigned long long begin = __rdtsc(), budget = (unsigned long long)budget_ms * spin_cycles_per_ms();
+	unsigned jobs = 0;
+	int slept = 0, type = -1;
+	// The engine's workers and its render thread sleep on one event with a 1 ms time-out when they find nothing to do (rva 0x2041a0), and a thread that queues a job sets
+	// the event only if the count of sleepers (rva 0x489a818) was not 0 at that moment: a sleeper that had looked just before the job came sleeps on until the timer's
+	// next tick, and this thread does the jobs alone meanwhile. So the sleepers are woken as this wait begins and whenever it finds more jobs queued than it has run
+	// ([native] spinwake=0 off).
+	static int wake_on = -1;
+	if (wake_on < 0)
+		wake_on = cfg("spinwake", 1) && addr_resolved(0x489a818) && addr_resolved(0x1429c48);
+	const HANDLE wake = wake_on ? *(HANDLE *)(base + XR(0x1429c48)) : NULL;
+	const volatile int *sleepers = (const volatile int *)(base + XR(0x489a818));
+	if (wake && *sleepers > 0)
+		SetEvent(wake);
+	for (unsigned idle = 0;;) {
+		int ran = 0;
+		for (int t = 0; t <= 20; t++)
+			while (queued[t * 0x20] > 0 && run_one(t)) {
+				ran = 1, jobs++;
+				if (pred())
+					goto done;
+				if (wake && queued[t * 0x20] > 0 && *sleepers > 0) // (more of them queued: the others can take some)
+					SetEvent(wake);
+			}
+		if (pred())
+			break;
+		if (ran) {
+			idle = 0;
+			continue;
+		}
+		if (log_on && type < 0 && pred == workers_done_pred) { // which type is in a thread's hands
+			const volatile int *n = (const volatile int *)(base + RVA_JOB_FLIGHT);
+			for (int t = 0; t <= 18 && type < 0; t++)
+				if (n[t * 0x20] > 0)
+					type = t;
+		}
+		if (++idle <= 16) { // a job in another thread's hands is usually done within microseconds
+			for (int k = 0; k < 32; k++)
+				YieldProcessor();
+			continue;
+		}
+		SwitchToThread(); // (a ready thread on this core gets it: the worker or the render thread this wait is for, on a PC with few cores)
+		if (!(idle & 15) && __rdtsc() - begin > budget) { // something long (a level's load, a present held by vertical sync): sleep as the engine does
+			slept = 1;
+			engine_wait(pred);
+			break;
+		}
+	}
+done:
+	if (log_on)
+		spin_note(pred, __rdtsc() - begin, slept, jobs, type);
+}
+static int workers_done_pred(void) // no worker command of the front end's types (0-18; 19 and 20 are physics) queued or in a thread's hands
+{
+	const volatile int *n = (const volatile int *)(base + RVA_JOB_FLIGHT);
+	for (int t = 0; t <= 18; t++)
+		if (n[t * 0x20] > 0)
+			return 0;
+	return 1;
+}
+#endif
+#ifdef _WIN64
+// More threads for the skinning of the models. The game skins every animated model on the processor, as "skin model" worker commands (type 18 of the list at rva
+// 0x370340), and has two worker threads for all its worker commands whatever the processor (the dvars r_smp_worker_thread0 / 1); the thread that waits for them helps.
+// A crowd costs most of a frame there: QA 2026-12-03, Trainer's start with both players of the split screen looking at the squad: 130 skin commands and 1900 surfaces a
+// frame, 29 ms of processor time (15 us a surface) on three threads, of a 15 ms frame.
+// The helper threads here do what the game's workers do for that one type: they run queued skin commands through the game's own "run one command" (rva 0x2fd50, as the
+// waiting main thread and the idle render thread do), and when there is none they sleep on the game's event with its count of sleepers, as its worker loop does (rva
+// 0x30360: reset, look again, count, wait 1 ms). A skin command works on its own record and its own piece of the frame's vertex buffer, so more of them at once is what
+// the game does with four threads already. Each helper has the per-thread values the game's threads get from its thread start (rva 0x203fb0: four pointers at the TLS
+// block + 8: va() buffers, the error jmp_buf, trace info), as private zeroed memory.
+// [native] skinthreads=<n>: the number of helpers; not set: by the processor, (logical processors - 4) / 2, at most 4 (12 threads and more: 4; 8: 2; 6: 1; 4 and
+// fewer: none). QA, the split screen's heavy scene on 8 cores / 16 threads: 63.5 fps without, 81.1 with two, 83.4 with four, 90.4 with six; the single picture of the
+// same crowd 179 without and 227 with four (the game without the mod: 181).
+#define SKIN_TYPE 18
+static volatile LONG skin_helper_jobs;
+static DWORD WINAPI skin_helper(LPVOID arg)
+{
+	(void)arg;
+	uint8_t *mem = VirtualAlloc(NULL, 0x44000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	if (!mem)
+		return 0;
+	void **values = (void **)mem;
+	for (int i = 0; i < 4; i++)
+		values[i] = mem + 0x1000 + (size_t)i * 0x10000;
+	uint8_t *tls = ((uint8_t **)__readgsqword(0x58))[*(const unsigned *)(base + XR(0x4070494))];
+	*(void **)(tls + 8) = values;
+	int (*run_one)(int) = (int (*)(int))(base + RVA_JOB_RUN);
+	const volatile int *queued = (const volatile int *)(base + RVA_JOB_QUEUED) + SKIN_TYPE * 0x20;
+	HANDLE wake = *(HANDLE *)(base + XR(0x1429c48));
+	volatile LONG *sleepers = (volatile LONG *)(base + XR(0x489a818));
+	for (;;) {
+		if (!wake) { // (the game has not made its event yet)
+			Sleep(100);
+			wake = *(HANDLE *)(base + XR(0x1429c48));
+			continue;
+		}
+		unsigned ran = 0;
+		while (*queued > 0 && run_one(SKIN_TYPE))
+			ran++;
+		if (ran) {
+			InterlockedExchangeAdd(&skin_helper_jobs, (LONG)ran);
+			continue;
+		}
+		int again = 0;
+		for (int k = 0; k < 200 && !again; k++) { // (the commands come in bursts while a view's models are added: a short look before the sleep)
+			YieldProcessor();
+			again = *queued > 0;
+		}
+		if (again)
+			continue;
+		ResetEvent(wake);
+		if (*queued > 0)
+			continue;
+		InterlockedIncrement(sleepers);
+		WaitForSingleObject(wake, 1);
+		InterlockedDecrement(sleepers);
+	}
+	return 0;
+}
+static void skin_helpers_install(void)
+{
+	int n = cfg("skinthreads", -1);
+	if (n < 0) { // (six logical processors: one helper; eight: two; twelve and more: four. Four or fewer: none, a helper there took time from the game's own threads:
+		     // 2 cores / 4 threads with one helper 52.2 fps against 57.0 without)
+		n = (process_cpus() - 4) / 2;
+		if (n > 4)
+			n = 4;
+	}
+	if (n <= 0 || !addr_resolved(0x48b9990) || !addr_resolved(0x2fd50) || !addr_resolved(0x4070494) || !addr_resolved(0x1429c48) || !addr_resolved(0x489a818))
+		return;
+	if (n > 8)
+		n = 8;
+	int made = 0;
+	for (int i = 0; i < n; i++) {
+		HANDLE h = CreateThread(NULL, 0, skin_helper, NULL, 0, NULL);
+		if (h) {
+			made++;
+			CloseHandle(h);
+		}
+	}
+	log_printf("native: skinthreads: %d more threads skin the models (the game has two workers for it)", made);
+}
+#endif
 static void m11_rt_wait(int (*pred)(void))
 {
 #ifdef _WIN64
-	((void (*)(int (*)(void)))(base + M11_RT_WAIT))(pred);
+	spin_wait(pred);
 #else
 	// The engine's own wait, as on 64 bits: it runs the workers' jobs on this thread meanwhile, so the render thread's frame ends sooner. Polling the counter instead
 	// (until 2026-11-17) left 13 % of these waits at 8 ms or more and up to 47 ms, the frames up to 60 ms (Second Sun, owner: "the sound lagged at the mission's start").
@@ -2830,6 +3094,19 @@ static int ctx1_clc_synced; // ctx1_deliver_commands: the ring of context 1 has 
 static void ctx_swap(int to);
 static void ctx_swap_after_p2_draw(void);
 static int sun_range_owner(void);
+static int sun_rt_on(void);
+static const float *sun_state_for_log(int ctx);
+// [native] exp11rtwait: mode 11 waits until the render thread has finished player 1's frame before player 2's frame begins: 1 waits, 0 does not, not set = only when
+// the sun state still moves with the contexts (no sunrt). See the wait's place in the cgame draw for what it was for.
+static int m11_rtwait_on(void)
+{
+	static int on = -1;
+	if (on < 0) {
+		const int want = cfg("exp11rtwait", -1);
+		on = want < 0 ? !sun_rt_on() : want != 0;
+	}
+	return on;
+}
 #ifdef _WIN64
 static void flip_watch(int ending); // (QA, see below)
 #endif
@@ -3903,12 +4180,8 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 	if (CFG_ONCE("sunlog", 0) && ctx_on && split_on && ctx1_ready) { // diagnostics: the sun blind/glare state of the context that is live (RANGE_SUN), about every half second per context
 		static unsigned sn[2];
 		if (++sn[ctx_current] % 30 == 0) {
-			#ifdef _WIN64
-			const float *s = (const float *)(base + XR(0x45851b0)); // (the RANGE_SUN range, defined further down)
-#else
-			const float *s = (const float *)(base + XR(0x204a260));
-#endif
-			log_printf("native: sunlog ctx %d state %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f cg.time %d", sun_range_owner(), (double)s[0], (double)s[1], (double)s[2], (double)s[3], (double)s[4], (double)s[5],
+			const float *s = sun_state_for_log(ctx_current);
+			log_printf("native: sunlog ctx %d state %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f cg.time %d", sun_rt_on() ? ctx_current : sun_range_owner(), (double)s[0], (double)s[1], (double)s[2], (double)s[3], (double)s[4], (double)s[5],
 				   (double)s[6], (double)s[7], (double)s[8], (double)s[9], *(int *)(base + XR64(0x422434)));
 		}
 	}
@@ -4106,16 +4379,23 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 			if (CFG_ONCE("exp11clear", 1)) {
 				if (CFG_ONCE("exp11wait", 1))
 					ctx_wait_workers();
-				// The render thread draws player 1's frame meanwhile, and the back end reads these records too (0x46cc0): clearing them under it skinned the
-				// bodies of both players into shards. Wait until it has finished the frame: the engine's own count of frames handed over and not done
-				// (rva 0x1429b5c; begin-frame waits for <= 1 through 0x2039f0), with its own wait that helps the workers (0x301e0).
-				if (CFG_ONCE("exp11rtwait", 1))
+				// The wait until the render thread has finished player 1's frame (the engine's own count of frames handed over and not done, rva 0x1429b5c;
+				// begin-frame waits for <= 1 through 0x2039f0; with its own wait that helps the workers, 0x301e0). It came in on 2026-11-15 against the players'
+				// bodies skinned into shards, explained then by "the back end reads these records too (0x46cc0)": that function is the front end's (the spot
+				// shadows' set-up, called from 0x1d188 only), and the game itself clears the records of its next frame while the render thread draws the last
+				// one. What the wait did protect is the sun state, which moved with the contexts under the render thread (see sun_rt_select). With that kept
+				// on the render thread's side (sunrt) the wait is off (m11_rtwait_on): QA 2026-12-03, bursts of 240 consecutive frames of both players
+				// looking at each other's body on four levels (three on 32 bits) without it: no shards. (The tour of all levels without it: not run yet.)
+				if (m11_rtwait_on())
 					m11_rt_wait(rt_frames_done);
 				((void (*)(void))(base + M11_MODEL_CLEAR))();
 			}
 			p2_frame = 1;
 #ifdef _WIN64
-			if (CFG_ONCE("exp11reset", 1)) // the mod's reset_2d runs once per engine frame, as the game's own state reset does (natframe2.c)
+			// (exp11reset, an experiment of 2026-11-15 that changes nothing: the flag is set here and cleared at player 2's end-frame, before his frame is
+			// handed over, so with the wait above the render thread never draws while it is set. Without the wait it would skip the 2D reset of player 1's
+			// frame at random, so it is set only with the wait.)
+			if (CFG_ONCE("exp11reset", 1) && m11_rtwait_on())
 				ng_skip_reset_2d = 1;
 #endif
 		} else if (p2draw) {
@@ -4188,11 +4468,7 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 			if (CFG_ONCE("sunlog", 0) && ctx_current == 1) { // QA: player 2's sun state right after his draw (the frame hook logs context 0 only in mode 11)
 				static unsigned sn1;
 				if (++sn1 % 30 == 0) {
-#ifdef _WIN64
-					const float *sv = (const float *)(base + XR(0x45851b0)); // (RANGE_SUN, defined further down)
-#else
-					const float *sv = (const float *)(base + XR(0x204a260));
-#endif
+					const float *sv = sun_state_for_log(1);
 					log_printf("native: sunlog ctx 1 state %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f cg.time %d", (double)sv[0], (double)sv[1], (double)sv[2], (double)sv[3], (double)sv[4],
 						   (double)sv[5], (double)sv[6], (double)sv[7], (double)sv[8], (double)sv[9], *(int *)(base + RVA_CG_TIME));
 				}
@@ -4464,7 +4740,7 @@ static int render_idle_pred(void)
 static void render_wait_idle(void)
 {
 #ifdef _WIN64
-	((void (*)(int (*)(void)))(base + XR(0x301e0)))(render_idle_pred);
+	spin_wait(render_idle_pred); // (the engine's wait without its 1 ms sleeps, see spin_wait)
 #else
 	// 32 bits: the engine's own wait (m11_rt_wait: VA 0x52afc0, the iw4x-sp exe's shape handled there), which runs the workers' jobs meanwhile, as the 64-bit build does. It
 	// polled the counter with Sleep(0) for up to 50 ms before: the first context swap of every mode-11 frame waits here for the render thread (the sun range), and on
@@ -4476,6 +4752,113 @@ static void render_wait_idle(void)
 	} else
 		m11_rt_wait(rt_frames_done);
 #endif
+}
+// Mode 11: the sun's blind and glare state is kept per player on the render thread's side ([native] sunrt, default 1; 0 = the range moves with the contexts again,
+// after a wait for the render thread). Only the back end touches the engine's slot (64-bit rva 0x45851b0: the 3D pass 0x5c620 calls 0x4df70, the sun's query and
+// its angle to the view, and 0x4e030, the flare and the lerped blind and glare amounts, with the frame's scene number, always 0; the main thread has no reader. 32
+// bits: VA 0x244a260, the same two functions VA 0x543520 and 0x543570 with the scene number in EAX, called from the 3D pass at VA 0x553025, 0x553667 and 0x55371e).
+// So the two players' states are told apart where the slot is used: at each of those calls its values (the flare, blind and glare amounts, their clock, the sun's
+// visible share and its angle to the view: the first 0x18 bytes in both builds) are exchanged for those of the player whose frame the render thread draws (the back
+// end's frame data against player 2's, p2_fd, as the clears tell the halves apart). The queries and their flags (+0x18 on) stay in place: the engine alternates two
+// queries by the renderer frame's parity (64-bit rva 0x411375c, raised at each frame's begin 0x44d00), and mode 11 has two renderer frames per engine frame, so each
+// player has his own already. Before, the main thread moved the whole range with the contexts and had to wait until the render thread had no frame in hand, twice a
+// frame (exp11rtwait before player 2's frame, sunwait at the next frame's first swap): QA 2026-12-03, the 64-bit split's heavy scene, 1.9 and 1.4 ms of an 11.9 ms
+// frame.
+#ifdef _WIN64
+#define SUN_SLOT XR(0x45851b0)
+#else
+#define SUN_SLOT XR(0x204a260)
+#endif
+#define SUN_RT_BYTES 0x18
+static uint8_t sun_rt_store[2][0x28]; // (0x28: the QA log prints ten floats of a state)
+static int sun_rt_live, sun_rt_installed; // (sun_rt_live: the render thread's only)
+static volatile LONG sun_rt_seed = 1;     // set when context 1 starts: player 2's state begins as player 1's (as the context's seed copied the range)
+static int sun_rt_on(void)
+{
+	return sun_rt_installed && mode == 11;
+}
+static void sun_rt_select(void)
+{
+	if (!sun_rt_installed)
+		return;
+	const int p = split_on && p2_fd && *(void *volatile *)(base + M11_BE_FD) == p2_fd;
+	uint8_t *slot = base + SUN_SLOT;
+	if (p == sun_rt_live)
+		return;
+	memcpy(sun_rt_store[sun_rt_live], slot, SUN_RT_BYTES);
+	if (!(p == 1 && InterlockedExchange(&sun_rt_seed, 0)))
+		memcpy(slot, sun_rt_store[p], SUN_RT_BYTES);
+	sun_rt_live = p;
+}
+#ifdef _WIN64
+static void (*sun_blind_original)(int scene), (*sun_flare_original)(int scene);
+static void sun_blind_hook(int scene)
+{
+	sun_rt_select();
+	sun_blind_original(scene);
+}
+static void sun_flare_hook(int scene)
+{
+	sun_rt_select();
+	sun_flare_original(scene);
+}
+#define SUN_BLIND_HOOK sun_blind_hook
+#define SUN_FLARE_HOOK sun_flare_hook
+#define SUN_BLIND_SITE_A XR(0x5c4de)
+#define SUN_BLIND_SITE_B XR(0x5c831)
+#define SUN_FLARE_SITE XR(0x5c5d9)
+#define SUN_BLIND_FN XR(0x4df70)
+#define SUN_FLARE_FN XR(0x4e030)
+#else
+// 32 bits: both functions take the scene number in EAX and nothing on the stack; the stubs keep the registers a C call may change and go on to the game's function.
+void *sun_blind_original, *sun_flare_original;
+void sun_rt_select32(void)
+{
+	sun_rt_select();
+}
+extern char sun_blind_stub32[], sun_flare_stub32[];
+__asm__(".text\n.globl _sun_blind_stub32\n_sun_blind_stub32:\n"
+	"\tpushl %eax\n\tpushl %ecx\n\tpushl %edx\n"
+	"\tcall _sun_rt_select32\n"
+	"\tpopl %edx\n\tpopl %ecx\n\tpopl %eax\n"
+	"\tjmp *_sun_blind_original\n"
+	".globl _sun_flare_stub32\n_sun_flare_stub32:\n"
+	"\tpushl %eax\n\tpushl %ecx\n\tpushl %edx\n"
+	"\tcall _sun_rt_select32\n"
+	"\tpopl %edx\n\tpopl %ecx\n\tpopl %eax\n"
+	"\tjmp *_sun_flare_original\n");
+#define SUN_BLIND_HOOK sun_blind_stub32
+#define SUN_FLARE_HOOK sun_flare_stub32
+#define SUN_BLIND_SITE_A XR(0x153025)
+#define SUN_BLIND_SITE_B XR(0x153667)
+#define SUN_FLARE_SITE XR(0x15371e)
+#define SUN_BLIND_FN XR(0x143520)
+#define SUN_FLARE_FN XR(0x143570)
+#endif
+static void sun_rt_install(void)
+{
+	if (mode != 11 || !cfg("sunrt", 1) || !cfg("sunsplit", SUNSPLIT_DEFAULT))
+		return;
+#ifdef _WIN64
+	if (!addr_resolved(0x5c4de) || !addr_resolved(0x5c831) || !addr_resolved(0x5c5d9) || !addr_resolved(0x4df70) || !addr_resolved(0x4e030) || !addr_resolved(0x45851b0))
+		return;
+#endif
+	uint8_t *const blind_sites[2] = {base + SUN_BLIND_SITE_A, base + SUN_BLIND_SITE_B};
+	uint8_t *const flare_site = base + SUN_FLARE_SITE;
+	int ok = flare_site[0] == 0xe8 && flare_site + 5 + *(const int32_t *)(flare_site + 1) == base + SUN_FLARE_FN;
+	for (int i = 0; i < 2; i++)
+		ok = ok && blind_sites[i][0] == 0xe8 && blind_sites[i] + 5 + *(const int32_t *)(blind_sites[i] + 1) == base + SUN_BLIND_FN;
+	if (!ok) {
+		log_printf("native: unexpected code at the 3D pass's sun calls: the sun state moves with the contexts, after a wait for the render thread (sunrt)");
+		return;
+	}
+	// (one hook that fails leaves the others in: they only run the game's own function then, sun_rt_select does nothing while sun_rt_installed is 0)
+	if (jhook_call(blind_sites[0], (void *)SUN_BLIND_HOOK, (void **)&sun_blind_original) && jhook_call(blind_sites[1], (void *)SUN_BLIND_HOOK, (void **)&sun_blind_original) &&
+	    jhook_call(flare_site, (void *)SUN_FLARE_HOOK, (void **)&sun_flare_original)) {
+		sun_rt_installed = 1;
+		log_printf("native: sunrt: the sun state is kept per player on the render thread's side (no wait for the render thread at the context swaps)");
+	} else
+		log_printf("native: sunrt: the 3D pass's sun calls could not be hooked: the sun state moves with the contexts, after a wait for the render thread");
 }
 #define RANGE_RVA(i) XR(ranges[i].rva) // (iw4x-sp: the range's start in the 159 image, the same length)
 static uint8_t *ctx_store[2][NRANGES];
@@ -4569,8 +4952,13 @@ static void ctx_wait_workers(void)
 	void (*wait_type)(int) = (void (*)(int))(base + RVA_WAIT_TYPE);
 	int perf_on = CFG_ONCE("perflog", 0);
 	LONGLONG t0 = perf_on ? perf_now() : 0;
-	for (int t = 0; t <= 18; t++)
-		wait_type(t);
+#ifdef _WIN64
+	if (spin_wait_on()) // (the same wait without the engine's 1 ms sleeps: see spin_wait)
+		spin_wait(workers_done_pred);
+	else
+#endif
+		for (int t = 0; t <= 18; t++)
+			wait_type(t);
 	if (perf_on)
 		perf_wait += perf_now() - t0;
 }
@@ -4877,7 +5265,7 @@ static void ctx_swap_mask(int to, unsigned mask)
 #if defined(RANGE_SUN)
 	// The sun state is written by the render thread while it draws a view's frame ([native] sunwait=0 does not wait for it; QA 2026-11-02: player 1 turning moved player
 	// 2's state). In mode 11 player 2's frame is drawn after his draw has swapped back: the range now stays with him until the next swap that takes it (ctx_swap_after_p2_draw).
-	if ((need & (1u << RANGE_SUN)) && CFG_ONCE("sunwait", 1) && CFG_ONCE("sunsplit", SUNSPLIT_DEFAULT)) {
+	if ((need & (1u << RANGE_SUN)) && !sun_rt_on() && CFG_ONCE("sunwait", 1) && CFG_ONCE("sunsplit", SUNSPLIT_DEFAULT)) { // (sunrt: the range does not move at all)
 		const LONGLONG sw0 = perf_on ? perf_now() : 0;
 		render_wait_idle();
 		if (perf_on) { // (QA perflog: the wait for the render thread is counted on its own, it was part of the "copies" before)
@@ -4906,7 +5294,7 @@ static void ctx_swap_mask(int to, unsigned mask)
 			continue;
 #endif
 #ifdef RANGE_SUN
-		if (i == RANGE_SUN && !CFG_ONCE("sunsplit", SUNSPLIT_DEFAULT))
+		if (i == RANGE_SUN && (!CFG_ONCE("sunsplit", SUNSPLIT_DEFAULT) || sun_rt_on()))
 			continue;
 #endif
 		if (i == RANGE_BLUR && !CFG_ONCE("blursplit", 1))
@@ -5037,6 +5425,12 @@ static void ctx_swap(int to)
 // sun direction) held player 1's state at player 2's value through the whole turn, in both builds (2026-11-19). The range stays with context 1 now, and the next swap
 // that takes it to context 0 (player 2's client logic at the next frame's start) waits for the render thread first. Then player 1's went from -0.906 to 0.906 and
 // player 2's stayed put. [native] sunkeep=0 swaps it back at once again.
+static const float *sun_state_for_log(int ctx) // (QA sunlog: with sunrt a player's state, the slot while it is his and his stored copy else; without, the live range, whose owner the line names)
+{
+	if (sun_rt_on() && (ctx ? 1 : 0) != sun_rt_live)
+		return (const float *)sun_rt_store[ctx ? 1 : 0];
+	return (const float *)(base + SUN_SLOT);
+}
 static int sun_range_owner(void) // (QA: whose sun state the live range holds, for the sunlog lines)
 {
 #ifdef RANGE_SUN
@@ -5703,6 +6097,7 @@ static void ctx_after_draw(void)
 	if (ctx1_ready || !cg_init_done || ++draws_after_init < 5 + CFG_ONCE("ctx1delay", 0)) // (QA: ctx1delay=<draws> starts context 1 that much later)
 		return;
 	log_printf("native: starting context 1");
+	InterlockedExchange(&sun_rt_seed, 1);
 	ctx_seed_cgame();
 #ifdef _WIN64
 	memset(ctx_store[1][0] + (0x440730 - ranges[0].rva), 0, 0x40); // (an offset inside range 0) // context 1 makes its own view model (see viewmodel_setup_hook)
@@ -11217,6 +11612,7 @@ static int m11_call32(uint8_t *site, uint8_t *target, void *hook, void **origina
 static void hooks_apply32_mode11(void)
 {
 	int ok = 0;
+	sun_rt_install();
 	ok += m11_call32(base + XR(0x17ae8a), base + M11_END_FRAME, (void *)end_frame_hook, (void **)&end_frame_original, "screen update's end-frame");
 	ok += m11_call32(base + XR(0x17adff), base + XR(0x4a530), (void *)cg_time_hook, (void **)&cg_time_original, "screen update's client time");
 	ok += m11_call32(base + XR(0x17ae05), base + XR(0x4a1b0), (void *)cg_step_hook, (void **)&cg_step_original, "screen update's cgame step");
@@ -11362,6 +11758,7 @@ static int hooks_apply(void)
 		else
 			log_printf("native: unexpected code at the back end's frame end call (0x45757): player 1's frame keeps flags 1, no HUD for him (exp11p1show)");
 	}
+	sun_rt_install();
 	if (mode == 11 && (*(base + XR(0xd58dc)) != 0xe8 || *(int32_t *)(base + XR(0xd58dd)) + (intptr_t)(base + XR(0xd58e1)) != (intptr_t)(base + XR(0xbc1a0)) ||
 			   !jhook_call(base + XR(0xd58dc), (void *)cg_time_hook, (void **)&cg_time_original)))
 		log_printf("native: unexpected code at the screen update's client time call (0xd58dc): player 2's cl.serverTime is not kept (p2time)");
@@ -11814,12 +12211,17 @@ void native_poll_players(void)
 // native renderers spent about six times the CPU skinning per frame that Direct3D 9 did).
 static void (*skin_cmd_original)(void *);
 static volatile LONG skin_cmds, skin_surfs, skin_mxcsr_seen;
+static volatile LONG skin_uncached_n, skin_uncached_verts; // (skin_uncached_hook below)
+static volatile LONG skin_view_cmds[2], skin_view_surfs[2]; // by the split screen's view (the context that is live while the command runs: each view's commands are
+							    // waited for before the contexts are swapped)
 static volatile LONG64 skin_qpc;
 static volatile LONG skin_log_at;
 static void skin_cmd_hook(void *cmd)
 {
 	InterlockedIncrement(&skin_cmds);
 	InterlockedAdd(&skin_surfs, (LONG)*(const uint16_t *)((const uint8_t *)cmd + 0x28));
+	InterlockedIncrement(&skin_view_cmds[ctx_current & 1]);
+	InterlockedAdd(&skin_view_surfs[ctx_current & 1], (LONG)*(const uint16_t *)((const uint8_t *)cmd + 0x28));
 	{ // the memory a command reads and writes, for the first few: the page protection tells write-combined (0x400) and uncached (0x200) memory
 		static volatile LONG told;
 		const uint8_t *rec = *(const uint8_t *const *)cmd;
@@ -11863,6 +12265,10 @@ static void skin_cmd_hook(void *cmd)
 		const double ms = (double)q * 1000.0 / (double)f.QuadPart;
 		log_printf("native: skincount: %ld skin commands, %ld surfaces in %.1f s; %.1f ms of worker time (%.2f us a surface); MXCSR control bits seen %04lx%s", (long)c, (long)n,
 			   (double)(now - at) / 1000.0, ms, n ? ms * 1000.0 / n : 0.0, (long)skin_mxcsr_seen, ftz ? " (skinftz: FTZ and DAZ set around each command)" : "");
+		log_printf("native: skincount: by view: player 1's %ld commands %ld surfaces, player 2's %ld commands %ld surfaces", (long)InterlockedExchange(&skin_view_cmds[0], 0),
+			   (long)InterlockedExchange(&skin_view_surfs[0], 0), (long)InterlockedExchange(&skin_view_cmds[1], 0), (long)InterlockedExchange(&skin_view_surfs[1], 0));
+		log_printf("native: skincount: skinned on the render thread at their draw (no place in the frame's ring): %ld surfaces, %ld vertices", (long)InterlockedExchange(&skin_uncached_n, 0),
+			   (long)InterlockedExchange(&skin_uncached_verts, 0));
 	}
 }
 // The game's skinning writes each 32-byte vertex as a non-temporal store of its first 16 bytes (movntps) and plain stores of the other 16 into the same cache line
@@ -11916,10 +12322,26 @@ int native_skin_stores_plain(void)
 	log_printf("native: skinplain: the game's %d skinning stores are plain ones (movntps -> movups): the skinned-vertex rings can be cached memory", N);
 	return done = 1;
 }
+// The back end's other way to draw a skinned surface (rva 0x5dd00, from the draw 0x5dde0 when the surface has no place in the frame's buffer of skinned vertices:
+// its record's offset is negative, -2): the worker skinned it into system memory (the pointer at the record's +0x28) and the render thread copies those vertices
+// into a small dynamic buffer (0x41165d8, through 0x54b30) at the draw. Counted here with their vertices (QA 2026-12-03: none in the split screen's runs, with the
+// players' bodies in view or the squad: every skinned surface had its place in the frame's buffer).
+static void (*skin_uncached_original)(void *, const uint8_t *, void *);
+static void skin_uncached_hook(void *ctx, const uint8_t *surf, void *info)
+{
+	InterlockedIncrement(&skin_uncached_n);
+	InterlockedAdd(&skin_uncached_verts, (LONG)*(const uint16_t *)(surf + 2));
+	skin_uncached_original(ctx, surf, info);
+}
 static void skin_count_install(void)
 {
 	if (!cfg("skincount", 0) || !addr_resolved(0x2fa9f))
 		return;
+	{
+		static const uint8_t want[20] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x48, 0x89, 0x7c, 0x24, 0x20};
+		if (!addr_resolved(0x5dd00) || !jhook_function(base + XR(0x5dd00), want, sizeof(want), (void *)skin_uncached_hook, (void **)&skin_uncached_original))
+			log_printf("native: skincount: the uncached skinned draw is not where it was expected, not counted");
+	}
 	uint8_t *site = base + XR(0x2fa9f);
 	if (site[0] != 0xe8 || site + 5 + *(const int32_t *)(site + 1) != base + XR(0x58020) || !jhook_call(site, (void *)skin_cmd_hook, (void **)&skin_cmd_original))
 		log_printf("native: skincount: the skin command's call is not where it was expected");
@@ -11979,11 +12401,14 @@ void native_install(void)
 #ifdef _WIN64
 	rawinput_install();
 	if (cfg("loadprof", 0) > 0)
-		loadprof_start((unsigned)cfg("loadprof", 0), (unsigned)cfg("loadprofat", 0));
+		loadprof_wall(cfg("loadprofwall", 0)), loadprof_start((unsigned)cfg("loadprof", 0), (unsigned)cfg("loadprofat", 0));
 	if (cfg("aspectlog", 0))
 		aspectlog_start();
 	if (cfg("readlog", 0))
 		readlog_start();
+	if (cfg("sleeplog", 0))
+		sleeplog_start();
+	skin_helpers_install();
 	vid_restart_install();
 	if (cfg("treelog", 0) && cfg("players", 0) < 2 && !jhook_function(base + XR(0x2bb0), dobj_add_bytes, sizeof(dobj_add_bytes), dobj_add_hook, (void **)&dobj_add_original))
 		log_printf("native: dobj add bytes differ (treelog in the plain game)");

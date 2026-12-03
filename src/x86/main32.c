@@ -46,6 +46,7 @@
 #include "native.h"
 #include "rumble.h"
 #include "shot.h"
+#include "fpslog.h"
 #include "party.h"
 #include "shadowq.h"
 #include "cinema.h"
@@ -299,6 +300,7 @@ static void install_all(void)
 	update_install(); // (asks GitHub for a newer release: [update] check)
 	ping_install();   // (the co-op markers' key: [input] ping_key)
 	shot_install();
+	fpslog_install(); // (QA: MW2COOP_FPSLOG)
 	addr_scratch_check("after shot_install");
 	fov_install();
 	cinema_install(); // (the cinematic look: the hook on the game's film constants, src/cinema.c)

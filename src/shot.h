@@ -7,3 +7,4 @@ void shot_save_now(void *dev, const char *name);
 void shot_request(const char *name);
 void shot_request_present(const char *name);  // QA: the frame as presented (src/native.c calls shot_present_tick from its Present hooks)
 void shot_present_tick(void *dev);
+void shot_hook_now(void); // fpslog.c: hooks the game's EndScene once its Direct3D 9 device is there

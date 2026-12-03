@@ -53,6 +53,12 @@ extern int (*ng_clear_rect_hook)(unsigned flags, long rect[4]);
 // mode 11's second renderer frame of an engine frame: the mod's reset of the 2D state (natframe2.c reset_2d) runs once per engine frame, as the game's own does; set by native.c. Here (natgfx.c
 // is built once) so that the Direct3D 11 and the Direct3D 12 copies of natframe2.c read the same flag (a flag defined in natframe2.c gets the b12_ prefix in the second copy).
 extern int ng_skip_reset_2d;
+// GetTickCount() of the last renderer frame that drew a 3D scene (natframe2.c ngfr_453c0), 0 before the first: a level is being played while it is fresh
+// (natcache.h nc_in_play: the shader warm-up's workers stand still then). Here for the same reason as the flag above.
+extern volatile unsigned long ng_scene_tick;
+// Called by natframe2.c on the render thread before a renderer frame with a 3D scene is drawn (set by natcache.h: the first picture after a loading screen waits
+// until the warm-up has made the level's shaders).
+extern void (*volatile ng_before_scene)(void);
 // FSR 3 on the native renderer (natfsr3.c): ng_vp_hook is told every viewport / depth range change of the engine (render pixels), ng_const_hook sees every write of the vertex constants c0.. before the
 // engine's copy is stored and may change them (the jitter in the world view-projection); both NULL unless FSR 3 is on
 extern void (*ng_vp_hook)(float x, float y, float w, float h, float minz, float maxz);

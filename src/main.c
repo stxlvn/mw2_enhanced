@@ -8,6 +8,7 @@
 #include "access.h"
 #include "enhopts.h"
 #include "netwatch.h"
+#include "shadergate.h"
 #include "control.h"
 #include "crash.h"
 #include "d3dcap.h"
@@ -41,6 +42,7 @@
 #include "cinema.h"
 #include "settings.h"
 #include "shot.h"
+#include "fpslog.h"
 #include "fov.h"
 #include "steamnet.h"
 #include "transplant.h"
@@ -115,6 +117,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		access_install();
 		enhopts_install();
 		netwatch_install();
+		shadergate_install();
 		addr_scratch_check("after access_install");
 		upnp_install();
 		addr_scratch_check("after upnp_install");
@@ -143,6 +146,29 @@ static DWORD WINAPI watcher(LPVOID unused)
 		addr_scratch_check("after console_install");
 		control_start();
 	}
+	return 0;
+}
+
+// QA (MW2COOP_QA_BARE=1): the one thing done to the game besides the frame meter: MW2COOP_QA_BARE_CMD, a console command line queued 6 s after the game's window shows
+// (the game takes no "+devmap" from its command line once its profile menu is up), e.g. "devmap trainer". No hook, no patch.
+static DWORD WINAPI bare_commands(LPVOID unused)
+{
+	(void)unused;
+	static char cmd[256];
+	const DWORD got = GetEnvironmentVariableA("MW2COOP_QA_BARE_CMD", cmd, sizeof(cmd) - 2);
+	if (!got || got >= sizeof(cmd) - 2)
+		return 0;
+	HWND game = NULL;
+	for (DWORD start = GetTickCount(); !game && GetTickCount() - start < 120000;) {
+		Sleep(100);
+		EnumWindows(find_game_window, (LPARAM)&game);
+	}
+	if (!game || !game_init())
+		return 0;
+	Sleep(6000);
+	log_printf("main: MW2COOP_QA_BARE_CMD queued: %s", cmd);
+	lstrcatA(cmd, "\n");
+	game_cbuf_addtext(cmd);
 	return 0;
 }
 
@@ -175,6 +201,18 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	if (!proxy_host_is_game()) // not the single-player game (the multiplayer iw4mp.exe, a tool): only the system's winmm calls passed through (proxy.c)
 		return proxy_init() ? TRUE : FALSE;
 	log_open();
+	{ // QA: MW2COOP_QA_BARE=1: the game as it is without the mod (no hook, no patch, no setting read), with only the frame meter (fpslog.c): the baseline a
+	  // measurement of the mod's own cost is taken against
+		char bare[4];
+		if (GetEnvironmentVariableA("MW2COOP_QA_BARE", bare, sizeof(bare)) == 1 && bare[0] == '1') {
+			log_printf("main: MW2COOP_QA_BARE: the mod is off, only the frame meter runs");
+			shot_install();
+			fpslog_install();
+			CloseHandle(CreateThread(NULL, 0, bare_commands, NULL, 0, NULL));
+			return proxy_init() ? TRUE : FALSE;
+		}
+	}
+	fpslog_install(); // (QA: MW2COOP_FPSLOG)
 	console_com_maxfps_capture_config(); // snapshot before the engine can rewrite config.cfg
 	settings_load(); // before the game registers net_port
 

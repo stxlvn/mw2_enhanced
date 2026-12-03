@@ -41,6 +41,17 @@ void nat12_qa_hitch_add(int kind, long long ticks);
 void nat12_qa_hitch_wait(unsigned count, long long ticks);
 // (natdraw12.c, called by nat_present) 1: the frame left out draws whose pipeline states worker threads were making; they are waited for, and the frame is not shown
 int nd_pipelines_hold(void);
+// (natdraw12.c, render thread) before a level's first picture: the pipeline states that earlier runs made of this run's shaders are made by the driver now
+void nd_pipelines_prewarm(void);
+void nd_pipelines_prewarm_queue(void); // the same without waiting for them (render thread, while a level's load waits: natcache.h)
+long nd_pipelines_warm_left(void);     // those of them the workers have not made yet
+// a shader's disk cache key (the same in every run), the generation this run last met a key in (0: never; nat12_cache_gen(0) the current one, (1) begins the next:
+// after a level's pipelines have been made), and the compiled code of a key (malloc, or NULL)
+uint64_t nat12_shader_cache_key(const nat_shader *s);
+unsigned nat12_cache_key_seen(uint64_t key);
+unsigned nat12_cache_gen(int next);
+unsigned nat12_hold_limit_ms(void); // how long a level's first picture may wait (natcache.h nc_hold_limit: short in a network game)
+void *nat12_cache_blob(uint64_t key, size_t *size);
 // (natfsr3.c) frames not shown by nd_pipelines_hold: the upscaler's next frame of each view starts a new history (the frame not shown had draws left out)
 extern unsigned natfsr3_frames_held;
 // nat_shader_from_sm3 from the disk cache only: a variant not compiled yet is queued for the warm-up's workers and NULL comes back with *pending set (natdraw12.c's velocity variants:

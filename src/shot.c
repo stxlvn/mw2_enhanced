@@ -14,6 +14,7 @@
 
 #include "d3dcap.h"
 #include "dx/natboot.h"
+#include "fpslog.h"
 #include "log.h"
 #include "shot.h"
 #include "game.h"
@@ -109,6 +110,7 @@ void shot_save_now(void *dev, const char *name)
 
 static HRESULT STDMETHODCALLTYPE end_scene_hook(IDirect3DDevice9 *dev)
 {
+	fpslog_scene_end(__builtin_return_address(0));
 	if (pending[0]) {
 		char name[sizeof(pending)];
 		EnterCriticalSection(&lock);
@@ -139,6 +141,13 @@ static int hook(void)
 	VirtualProtect(&vt[VT_END_SCENE], sizeof(void *), old, &old);
 	log_printf("shot: EndScene hooked");
 	return 1;
+}
+
+// fpslog.c: the hook as soon as the game has its device (the frame meter counts the scene ends)
+void shot_hook_now(void)
+{
+	if (!natboot_active())
+		hook();
 }
 
 void shot_request(const char *name)
@@ -186,6 +195,7 @@ void shot_request_present(const char *name)
 
 void shot_present_tick(void *dev)
 {
+	fpslog_tick(1);
 	if (!present_pending[0])
 		return;
 	char name[sizeof(present_pending)];

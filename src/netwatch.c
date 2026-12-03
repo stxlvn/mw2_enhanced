@@ -469,9 +469,28 @@ static int level_runs(void)
 	return *(volatile int *)(base + NW_CLS_STATE) >= 6;
 }
 
+// The game drops a co-op session when a PC has waited coop_maxServerLoadWaitTime (90 s) for the other one to finish loading the level (the host: 64-bit rva
+// 0x22eb41, "COOP_CLIENTDROP"; the client the same at 0x22e98a). A PC whose DirectX 11 / 12 renderer compiles the level's shaders on a first run stays on its
+// loading screen until they are made (shadergate.c), so the PC that waits for it, on any renderer and in either build, gets more patience. The dvar has no flags
+// and no upper limit; only its int is written here.
+#define LOAD_WAIT_MS 240000
+static void load_wait_patience(void)
+{
+	static dvar_t *d;
+	if (!d && !(d = game_find_dvar("coop_maxServerLoadWaitTime")))
+		return; // (not registered yet)
+	if (d->type != DVAR_TYPE_INT || d->current.integer >= LOAD_WAIT_MS)
+		return;
+	static int logged;
+	if (logged++ < 3)
+		log_printf("netwatch: coop_maxServerLoadWaitTime %d -> %d ms (a partner whose renderer compiles the level's shaders is waited for)", d->current.integer, LOAD_WAIT_MS);
+	d->current.integer = d->latched.integer = LOAD_WAIT_MS;
+}
+
 // Every 250 ms (control.c): decides the notices; the main thread shows them (netnotice_f).
 void netwatch_poll(void)
 {
+	load_wait_patience();
 	if (enabled <= 0)
 		return;
 	static int silent_said, silent_secs;

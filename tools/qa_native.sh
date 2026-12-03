@@ -13,6 +13,7 @@ export MW2COOP_NOUPNP=${MW2COOP_NOUPNP-1}
 #   MW2COOP_LOBBY_AFTER console commands (";"-separated) right after Start (the answer to a popup Start opens: the role of a two-role op, mw2coop_split_role <1|2>)
 #   MW2COOP_R_FULLSCREEN=1 the game in exclusive full screen (default 0: windowed, which the QA runs need)
 #   MW2COOP_PLAIN=1 no native split screen at all: the game as it is (to see what the original draws)
+#   MW2COOP_GAMEARGS the game's command line (e.g. "+devmap trainer" with MW2COOP_QA_BARE=1, the mod off: commands.txt is not run then)
 #   MW2COOP_MENU=1  the session is started the way the menu does it (console command mw2coop_native_launch), not by settings.ini; MW2COOP_PAD the second player's pad
 # Writes the copy's settings.ini and commands.txt, runs it, prints the native/split/crash lines and puts the composed frame in local/scratch/native-last.png.
 LEVEL_S=${1:-200}
@@ -95,7 +96,7 @@ sed -i 's/^seta r_displayMode .*/seta r_displayMode "'"${MW2COOP_DISPLAYMODE:-wi
 rm -f "$A/mw2coop/mw2coop.log" "$A/mw2coop"/shots/m11-*.bmp
 # the QA fake pads (a stick value stays until it is changed: an old fakepad0.txt made player 1 walk forward in every run with p0pad=0): both stand still unless the caller set them
 [ -n "${MW2COOP_KEEP_FAKEPAD:-}" ] || { echo "0 0 0 0 0 0 0" > "$A/mw2coop/fakepad0.txt"; echo "0 0 0 0 0 0 0" > "$A/mw2coop/fakepad.txt"; }
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/run_test.ps1" -Tag native -Timeout ${MW2COOP_TIMEOUT:-$((LEVEL_S + 50))} -TestRoot "$(cygpath -w "$ROOT")" -Dirs "$(cygpath -w "$A")" | tail -2
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/run_test.ps1" -Tag native -Timeout ${MW2COOP_TIMEOUT:-$((LEVEL_S + 50))} -TestRoot "$(cygpath -w "$ROOT")" -Dirs "$(cygpath -w "$A")" ${MW2COOP_GAMEARGS:+-GameArgs "$MW2COOP_GAMEARGS"} | tail -2
 grep -a -E "CRASH: exc|split view|device reset|split screen session on" "$A/mw2coop/mw2coop.log" | sed 's/^\([0-9:.]*\) \[[ 0-9]*\] /\1 /' | cut -c1-120
 LAST=$(ls -t "$A"/mw2coop/shots/m11-*.bmp 2>/dev/null | head -1)
 if [ -n "$LAST" ]; then
