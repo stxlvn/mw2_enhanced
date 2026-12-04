@@ -83,6 +83,8 @@ void *nat_scene_srv(nat_device *d); // the scene color as a texture (single samp
 // starts: `view` (0, or 1 for the split screen's second player) and `rect`, its rectangle of the picture (left, top, right, bottom in the game's pixels). View -1: the frame's
 // global 2D list (the menus; rect NULL): the picture the views' 2D drew into, or with no view's 2D in the frame the whole picture upscaled then.
 nat_image *nat_upscale_now(nat_device *d, int view, const long rect[4]);
+// the picture this frame's present will show when it is not the scene: the upscaled output-size picture the frame's 2D went into (FSR 3 / DLSS, Direct3D 12); NULL: the scene
+nat_image *nat_frame_picture(nat_device *d);
 // around the scene's late 3D effects (natboot.c, rva 0x63680): after = 0 before them, 1 after; FSR 3 makes its reactive mask from the two pictures (Direct3D 12 only). 1 when done.
 int nat_fx_mark(nat_device *d, int view, const long rect[4], int after);
 int nat_hdr_active(const nat_device *d); // the swap chain is HDR (scRGB)

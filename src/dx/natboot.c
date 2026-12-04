@@ -211,9 +211,46 @@ static void *w_24df0(void **out, uint64_t size)
 }
 static unsigned w_4f380(void *dev, unsigned slot, unsigned word, unsigned old) { InterlockedIncrement(&hits[45]); (void)dev; (void)slot; (void)old; return word; }
 static void w_39420(void) { InterlockedIncrement(&hits[46]); if (N.created) nbr_targets(&N); }
-// the mod's console panel (src/console.c) over the finished frame: one image, made again when the bitmap's size changes
-static nat_image *overlay_image;
+// the mod's console panel (src/console.c) over the finished frame: one image, made again when the bitmap's size changes. It goes on the picture the present shows
+// (overlay_target): with FSR 3 / DLSS the upscaled output-size picture, which the frame's 2D went into; until 2026-12-04 it went on the scene, which was upscaled before, and
+// the console was not seen with an upscaler (owner: "with the upscaler on the console itself is not seen")
+static nat_image *overlay_image, *overlay_target;
 static unsigned overlay_w, overlay_h;
+// the console's own pointer (the system cursor is hidden while the game holds the mouse), as console.c's sprite on Direct3D 9: until 2026-12-04 the native renderers had none
+// and left the system cursor, which the game hides (owner: "on dx11 / dx12 the cursor is not seen"). r: the pointer's rectangle in fractions of the picture.
+static nat_image *cursor_image;
+static unsigned cursor_w, cursor_h, cursor_kind_sent = ~0u;
+static const uint32_t *cursor_pixels_sent;
+static void cursor_show(const uint32_t *pixels, int w, int h, unsigned kind, const float r[4])
+{
+	if (!cursor_image || cursor_w != (unsigned)w || cursor_h != (unsigned)h) {
+		nat_image_destroy(cursor_image);
+		nat_image_desc d = {NAT_IMAGE_2D, (unsigned)w, (unsigned)h, 1, 1, 21 /* A8R8G8B8 */, 0, 0};
+		cursor_image = nat_image_create(N.dev, &d);
+		cursor_w = (unsigned)w;
+		cursor_h = (unsigned)h;
+		cursor_pixels_sent = NULL;
+	}
+	if (!cursor_image)
+		return;
+	if (pixels != cursor_pixels_sent || kind != cursor_kind_sent) {
+		nat_image_upload(cursor_image, 0, 0, pixels, (unsigned)w * 4, 0);
+		cursor_pixels_sent = pixels;
+		cursor_kind_sent = kind;
+	}
+	unsigned tw, th, ts;
+	if (overlay_target)
+		nat_image_size(overlay_target, &tw, &th, &ts);
+	else
+		nat_get_size(N.dev, &tw, &th);
+	const nd_rect dr = {(int)(r[0] * (float)tw + 0.5f), (int)(r[1] * (float)th + 0.5f), (int)(r[2] * (float)tw + 0.5f), (int)(r[3] * (float)th + 0.5f)};
+	if (dr.right > dr.left && dr.bottom > dr.top) {
+		const int ok = nd_overlay(N.d, cursor_image, overlay_target, &dr);
+		static int told;
+		if (!told++)
+			log_printf("console: the native renderer draws the console's pointer (%dx%d) at %d,%d of a %ux%u picture%s: %d", w, h, dr.left, dr.top, tw, th, overlay_target ? " (upscaled)" : "", ok);
+	}
+}
 static void overlay_show(const uint32_t *bits, int w, int h, int repainted)
 {
 	if (!overlay_image || overlay_w != (unsigned)w || overlay_h != (unsigned)h) {
@@ -228,7 +265,7 @@ static void overlay_show(const uint32_t *bits, int w, int h, int repainted)
 		return;
 	if (repainted)
 		nat_image_upload(overlay_image, 0, 0, bits, (unsigned)w * 4, 0);
-	nd_overlay(N.d, overlay_image);
+	nd_overlay(N.d, overlay_image, overlay_target, NULL);
 }
 // QA switches of the native renderer: the environment variable (MW2COOP_FRAMETIME, MW2COOP_FRAMETIME_AB, MW2COOP_PROFILE), or the same in settings.ini [debug] (frametime=1,
 // frametime_ab=1, profile=1) for a player who starts the game through Steam and sends the log. Read once (they were read with getenv at every frame).
@@ -427,14 +464,16 @@ static void w_45060(unsigned flags)
 		if (tf == from)
 			nat_log_hook("trace: ---- frame %d ----", tf);
 	}
-	if (getenv("MW2COOP_NATCON")) { // QA: the console is opened at frame 5000 of the run and closed at 5500
-		static int f;
+	if (getenv("MW2COOP_NATCON")) { // QA: MW2COOP_NATCON=<frame> (1: 5000): the console is opened at that frame of the run, saved 100 frames later ("natcon"), closed 500 later
+		static int f, at;
+		if (!at)
+			at = atoi(getenv("MW2COOP_NATCON")) > 1 ? atoi(getenv("MW2COOP_NATCON")) : 5000;
 		f++;
-		if (f == 5000)
+		if (f == at)
 			console_qa_open(1);
-		if (f == 5100)
+		if (f == at + 100)
 			natboot_shot("natcon");
-		if (f == 5500)
+		if (f == at + 500)
 			console_qa_open(0);
 	}
 	if (qa_switch(&qs_frametime, "MW2COOP_FRAMETIME", "frametime")) { // QA: frame times, logged every 5 s: frames, worst, how many took over 25 ms and over 50 ms
@@ -473,10 +512,15 @@ static void w_45060(unsigned flags)
 			win = now;
 		}
 	}
-	{ // the console panel, when it is open
-		unsigned bw, bh;
-		nat_get_size(N.dev, &bw, &bh);
-		console_native_frame(bw, bh, overlay_show);
+	{ // the console panel, when it is open, painted at the size of the picture it goes on (the output size when upscaled: sharp text, and the mouse maps 1:1)
+		unsigned bw, bh, bs;
+		overlay_target = nat_frame_picture(N.dev);
+		if (overlay_target)
+			nat_image_size(overlay_target, &bw, &bh, &bs);
+		else
+			nat_get_size(N.dev, &bw, &bh);
+		console_native_frame(bw, bh, overlay_show, cursor_show);
+		overlay_target = NULL;
 	}
 	if (getenv("MW2COOP_FLASHWATCH")) { // QA: a frame that is (nearly) one colour is saved: the full-screen flashes reported with the native renderers
 		static int skip, saved;

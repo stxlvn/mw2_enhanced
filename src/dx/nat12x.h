@@ -112,6 +112,7 @@ unsigned nat12_shader_nconst(const nat_shader *s); // constant registers (float4
 int nat12_sampler_create(nat_device *d, const D3D12_SAMPLER_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE *cpu);
 // returns 0 when the table cache is full: the caller calls nat12_sampler_full (the next sampler heap, or the commands finished as a last resort) and starts again (its bindings are reset)
 int nat12_sampler_table(nat_device *d, const D3D12_CPU_DESCRIPTOR_HANDLE cpu[16], D3D12_GPU_DESCRIPTOR_HANDLE *gpu);
+unsigned nat12_sampler_generation(const nat_device *d); // changes when the sampler tables are made again (a heap switch): a table's GPU handle got before is not good after
 void nat12_sampler_reset(nat_device *d);
 void nat12_sampler_full(nat_device *d);
 // the commands recorded so far to the GPU without waiting (the render thread only; the list's bindings are reset); nat12_kick_if_wanted: when another thread waits for them

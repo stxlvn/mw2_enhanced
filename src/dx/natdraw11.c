@@ -1329,10 +1329,10 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	return 1;
 }
 
-int nd_overlay(nd *d, nat_image *src)
+int nd_overlay(nd *d, nat_image *src, nat_image *dst, const nd_rect *dst_rect)
 {
 	d->blit_alpha = 1;
-	const int ok = nd_stretch(d, src, NULL, NULL, NULL, 1);
+	const int ok = nd_stretch(d, src, NULL, dst, dst_rect, 1);
 	d->blit_alpha = 0;
 	return ok;
 }

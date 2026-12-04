@@ -263,6 +263,27 @@ struct nd {
 	D3D12_CPU_DESCRIPTOR_HANDLE smp_default;
 	int smp_default_ok;
 	ID3D12PipelineState *pso_cur;
+	// the last draw's lookups, reused by the next draw that asks the same (most draws in a row share them): its pipeline state by its key, each texture slot's sampler
+	// descriptor by its sampler word, and the sampler table of the 16 (with the table generation it was got in)
+	uint32_t pl_key[KW];
+	ID3D12PipelineState *pl_pso;
+	uint32_t sl_word[16];
+	float sl_bias[16];
+	unsigned char sl_cmp[16], sl_ok[16];
+	SIZE_T sl_h[16];
+	SIZE_T st_key[16];
+	UINT64 st_gpu;
+	unsigned st_gen;
+	int st_ok;
+	// what the draw path set on the list last (bind_cache_reset: a new list, check_list; a pass of this file that sets its own); the same again is not set (QA
+	// MW2COOP_NOBINDCACHE=1: everything at every draw). Direct3D 12 has no runtime that leaves out a call that changes nothing, as Direct3D 11's does.
+	int bc_valid;
+	SIZE_T bc_rtv, bc_dsv;
+	D3D12_VIEWPORT bc_vp;
+	D3D12_RECT bc_sc;
+	unsigned bc_sref;
+	D3D12_VERTEX_BUFFER_VIEW bc_vbv[4];
+	D3D12_INDEX_BUFFER_VIEW bc_ibv;
 	long long pso_ticks_in_frame; // the time the frame's new pipelines took where they were needed (get_pso: while it is small they stay there)
 	unsigned pso_new_in_frame, pso_queued_in_frame, pso_left_out; // (the frame's new pipelines, those of them the workers make, the draws left out for them: nd_pipelines_hold)
 	unsigned shader_new_in_frame, shader_left_out, frame_no; // (the same for the shaders' variants: variant())
@@ -453,6 +474,15 @@ void nd_stats(const nd *d, unsigned *states, unsigned *layouts, unsigned *shader
 }
 
 // the list got reset (a new frame or a flush): the descriptor heaps and the root bindings are gone
+static void bind_cache_reset(nd *d) { d->bc_valid = 0; }
+static int bind_cache_on(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = getenv("MW2COOP_NOBINDCACHE") == NULL;
+	return on;
+}
+
 static void check_list(nd *d)
 {
 	const unsigned gen = nat12_list_generation(d->dev);
@@ -460,6 +490,7 @@ static void check_list(nd *d)
 	if (d->list_gen == gen)
 		return;
 	d->list_gen = gen;
+	bind_cache_reset(d);
 	d->cb_vs_va = d->cb_ps_va = d->cb_ints_va = d->cb_alpha_va = 0;
 	d->cb_vs_n = d->cb_ps_n = 0;
 	d->srv_table_valid = 0;
@@ -499,7 +530,19 @@ static void set_targets(nd *d, nat_image *rt, nat_image *ds, int srgb)
 		nat12_image_transition(d->dev, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 		dsv = nat12_image_dsv(ds);
 	}
+	if (d->bc_valid && d->bc_rtv == rtv.ptr && d->bc_dsv == dsv.ptr)
+		return;
 	ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, rtv.ptr ? 1 : 0, rtv.ptr ? &rtv : NULL, FALSE, dsv.ptr ? &dsv : NULL);
+	if (!d->bc_valid && bind_cache_on()) { // (the first draw of a list, or after a pass of its own: everything below is set once again)
+		memset(&d->bc_vp, 0xff, sizeof(d->bc_vp));
+		memset(&d->bc_sc, 0xff, sizeof(d->bc_sc));
+		d->bc_sref = ~0u;
+		memset(d->bc_vbv, 0xff, sizeof(d->bc_vbv));
+		memset(&d->bc_ibv, 0xff, sizeof(d->bc_ibv));
+		d->bc_valid = 2; // (2: the targets are set, the rest is not: set on this draw)
+	}
+	d->bc_rtv = rtv.ptr;
+	d->bc_dsv = dsv.ptr;
 }
 
 void nd_clear(nd *d, unsigned flags, const float rgba[4], float depth, unsigned stencil)
@@ -663,6 +706,7 @@ static void sweep_dead(nd *d)
 	if (!ids)
 		return;
 	qsort(ids, n, sizeof(*ids), cmp_u64);
+	d->pl_pso = NULL; // (it may be one of those released)
 	kc old = d->pso;
 	memset(&d->pso, 0, sizeof(d->pso));
 	unsigned dropped = 0;
@@ -1208,7 +1252,13 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	key[17] = samples;
 	int found;
 	pso_drain(d);
+	if (d->pl_pso && !memcmp(key, d->pl_key, sizeof(key)))
+		return d->pl_pso;
 	ID3D12PipelineState *o = kc_get(&d->pso, key, &found);
+	if (found && o != PSO_PENDING && o != (ID3D12PipelineState *)1) {
+		memcpy(d->pl_key, key, sizeof(key));
+		d->pl_pso = o;
+	}
 	if (found) {
 		if (o == PSO_PENDING) { // (a worker is making it: this draw is left out, and the frame is not shown)
 			d->pso_left_out++;
@@ -1326,6 +1376,25 @@ static ID3D12PipelineState *get_pso(nd *d, nat_shader *vs, nat_shader *ps, const
 	kc_put(&d->pso, key, o);
 	d->n_states++;
 	return o;
+}
+
+static int sampler_cpu(nd *d, uint32_t word, int compare, D3D12_CPU_DESCRIPTOR_HANDLE *out);
+// the same for texture slot i, reused while the slot's sampler word stays (the samplers are never released: a descriptor got once stays good)
+static int sampler_cpu_slot(nd *d, int i, uint32_t word, int compare, D3D12_CPU_DESCRIPTOR_HANDLE *out)
+{
+	const float bias = (nd_lod_bias != 0.0f && !(nd_hud_scale[0] > 0) && !compare) ? nd_lod_bias : 0.0f; // (as sampler_cpu's)
+	if (d->sl_ok[i] && d->sl_word[i] == word && d->sl_cmp[i] == (unsigned char)compare && d->sl_bias[i] == bias) {
+		out->ptr = d->sl_h[i];
+		return 1;
+	}
+	if (!sampler_cpu(d, word, compare, out))
+		return 0;
+	d->sl_ok[i] = 1;
+	d->sl_word[i] = word;
+	d->sl_cmp[i] = (unsigned char)compare;
+	d->sl_bias[i] = bias;
+	d->sl_h[i] = out->ptr;
+	return 1;
 }
 
 // the CPU sampler descriptor of a sampler word (cached)
@@ -1478,7 +1547,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		if (im && im != rt && im != ds && nat12_image_has_srv(im)) {
 			nat12_image_transition(d->dev, im, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 			src_h[i] = nat12_image_srv(im, (g->sampler_word[i] >> 26) & 1);
-			if (!sampler_cpu(d, g->sampler_word[i], (shadow_mask >> i) & 1, &smp_h[i]))
+			if (!sampler_cpu_slot(d, i, g->sampler_word[i], (shadow_mask >> i) & 1, &smp_h[i]))
 				smp_h[i] = d->smp_default;
 		} else {
 			src_h[i] = nat12_null_srv(d->dev);
@@ -1507,9 +1576,21 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	}
 	{
 		D3D12_GPU_DESCRIPTOR_HANDLE smp_gpu;
-		if (!nat12_sampler_table(d->dev, smp_h, &smp_gpu)) { // the table cache is full: the next sampler heap, draw again
+		int same = d->st_ok && d->st_gen == nat12_sampler_generation(d->dev);
+		for (int i = 0; same && i < 16; i++)
+			same = smp_h[i].ptr == d->st_key[i];
+		if (same)
+			smp_gpu.ptr = d->st_gpu;
+		else if (!nat12_sampler_table(d->dev, smp_h, &smp_gpu)) { // the table cache is full: the next sampler heap, draw again
 			nat12_sampler_full(d->dev);
+			d->st_ok = 0;
 			return nd_draw_indexed(d, g, base_vertex, start_index, prim_count);
+		} else {
+			for (int i = 0; i < 16; i++)
+				d->st_key[i] = smp_h[i].ptr;
+			d->st_gpu = smp_gpu.ptr;
+			d->st_gen = nat12_sampler_generation(d->dev);
+			d->st_ok = 1;
 		}
 		if (smp_gpu.ptr != d->smp_last_key) {
 			ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SMP, smp_gpu);
@@ -1597,7 +1678,11 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	// in the last row and column (a line of the previous picture at the bottom and right edges). The viewport is moved half a pixel to give the Direct3D 9 coverage and texel alignment back.
 	const float hx = nd_hud_scale[0] > 0 ? nd_hud_scale[0] : 1.0f, hy = nd_hud_scale[1] > 0 ? nd_hud_scale[1] : 1.0f;
 	D3D12_VIEWPORT vp = {d->vp[0] * hx + 0.5f, d->vp[1] * hy + 0.5f, d->vp[2] * hx, d->vp[3] * hy, d->vp[4], d->vp[5]};
-	ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &vp);
+	const int bc = d->bc_valid != 0;
+	if (!bc || memcmp(&vp, &d->bc_vp, sizeof(vp))) {
+		ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &vp);
+		d->bc_vp = vp;
+	}
 	unsigned tw, th, ts;
 	nat_image *size_img = rt ? rt : ds;
 	nat_image_size(size_img, &tw, &th, &ts);
@@ -1609,9 +1694,16 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		sc.right = r > (LONG)tw ? (LONG)tw : r;
 		sc.bottom = b > (LONG)th ? (LONG)th : b;
 	}
-	ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
-	ID3D12GraphicsCommandList_OMSetStencilRef(d->list, d->stencil_ref);
-	ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	if (!bc || memcmp(&sc, &d->bc_sc, sizeof(sc))) {
+		ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
+		d->bc_sc = sc;
+	}
+	if (!bc || d->stencil_ref != d->bc_sref) {
+		ID3D12GraphicsCommandList_OMSetStencilRef(d->list, d->stencil_ref);
+		d->bc_sref = d->stencil_ref;
+	}
+	if (d->bc_valid != 1) // (the same for every draw: set once a list, and after a pass of its own)
+		ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	D3D12_VERTEX_BUFFER_VIEW vbv[4];
 	for (int i = 0; i < 4; i++) {
 		memset(&vbv[i], 0, sizeof(vbv[i]));
@@ -1625,10 +1717,18 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 			nat12_buffer_used(d->dev, d->vb[i]);
 		}
 	}
-	ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, vbv);
+	if (!bc || memcmp(vbv, d->bc_vbv, sizeof(vbv))) {
+		ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, vbv);
+		memcpy(d->bc_vbv, vbv, sizeof(vbv));
+	}
 	D3D12_INDEX_BUFFER_VIEW ibv = {nat12_buffer_address(d->ib), nat12_buffer_size(d->ib), d->ib32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
-	ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &ibv);
+	if (!bc || memcmp(&ibv, &d->bc_ibv, sizeof(ibv))) {
+		ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &ibv);
+		d->bc_ibv = ibv;
+	}
 	nat12_buffer_used(d->dev, d->ib);
+	if (bind_cache_on())
+		d->bc_valid = 1;
 	// (alpha tested ones too: near, the escalators' steps are, with their grooves cut out; the velocity pass covers the cut-outs as well, where what shows is mostly the same object)
 	if (nd_mv_on && ng_draw_view >= 0 && vs_mod && !st.blend_enable && st.z_enable && ts <= 1 && rt == nat12_scene_image(d->dev) &&
 	    ds == nat12_scene_depth_image(d->dev))
@@ -1932,13 +2032,14 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
 	ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D12GraphicsCommandList_DrawInstanced(d->list, 3, 1, 0, 0);
+	bind_cache_reset(d);
 	return 1;
 }
 
-int nd_overlay(nd *d, nat_image *src)
+int nd_overlay(nd *d, nat_image *src, nat_image *dst, const nd_rect *dst_rect)
 {
 	d->blit_alpha = 1;
-	const int ok = nd_stretch(d, src, NULL, NULL, NULL, 1);
+	const int ok = nd_stretch(d, src, NULL, dst, dst_rect, 1);
 	d->blit_alpha = 0;
 	return ok;
 }
@@ -2086,6 +2187,7 @@ static int ssao_pass12(nd *d, int pass, int ms, nat_image *target, const nd_rect
 	ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
 	ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D12GraphicsCommandList_DrawInstanced(d->list, 3, 1, 0, 0);
+	bind_cache_reset(d);
 	return 1;
 }
 
@@ -2538,6 +2640,7 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 		nat12_invalidate_state(dev); // (the draws after it bind their own targets, root signature and state again)
 		d->pso_cur = NULL;
 	}
+	bind_cache_reset(d);
 	MV.drawn += (unsigned)drawn;
 	{ // QA (MW2COOP_OBJMVLOG=<n>): every n-th pass of view 0, its draws by geometry: how many of each, what became of them (moved, still, no earlier draw of that geometry, too far)
 		static int every = -1;

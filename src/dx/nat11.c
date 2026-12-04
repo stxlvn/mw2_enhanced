@@ -1124,6 +1124,7 @@ static long buffer_release(void *self)
 }
 
 void (*nat_log_hook)(const char *fmt, ...); // diagnostics (set by natboot.c)
+nat_image *nat_frame_picture(nat_device *d) { (void)d; return NULL; } // (no upscaler on Direct3D 11: the scene is the picture)
 int (*nat_skin_plain_hook)(void);           // (set by natboot.c)
 static long buffer_lock(void *self, unsigned off, unsigned size, void **out, unsigned flags)
 {

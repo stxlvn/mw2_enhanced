@@ -115,9 +115,11 @@ typedef struct {
 	UINT64 value;
 } garbage_t;
 
-// static vertex / index buffers are cut from big upload buffers (a committed buffer costs a 64 KB heap each, and a level has tens of thousands of them)
+// static vertex / index buffers are cut from big buffers (a committed buffer costs a 64 KB heap each, and a level has tens of thousands of them): in video memory
+// (buffer_to_vram), or in upload heaps where video memory refused one; dynamic buffers and the constants ring are in upload heaps
 typedef struct chunk {
 	ID3D12Resource *res;
+	D3D12_GPU_VIRTUAL_ADDRESS va;
 	uint8_t *map;
 	UINT64 size, used;
 	int live, full;
@@ -194,9 +196,12 @@ struct nat_device {
 		UINT idx;
 	} stbl[128];
 	UINT n_stbl;
+	unsigned char stbl_slot[256]; // the tables by the hash of their key (index + 1; 0 empty)
+	unsigned stbl_gen; // one more at each reset of the tables (natdraw12.c keeps the last table it got while this stays)
 	// constants ring
 	ID3D12Resource *ring;
 	uint8_t *ring_map;
+	D3D12_GPU_VIRTUAL_ADDRESS ring_va; // (read once: GetGPUVirtualAddress is a call into the runtime and the driver, and nat12_upload_alloc runs for every draw)
 	UINT64 ring_size, ring_seg, ring_off;
 	// scene
 	nat_image *scene, *depth, *resolved;
@@ -206,6 +211,11 @@ struct nat_device {
 	garbage_t *gc;
 	size_t gc_n, gc_cap;
 	chunk_t *cur_chunk;
+	chunk_t *cur_vchunk; // the same in video memory: the static vertex / index buffers (buffer_to_vram)
+	volatile LONG64 vram_bytes; // QA: static buffer bytes in video memory, buffers there, buffers left in upload heaps (video memory full)
+	volatile LONG vram_buffers, vram_refused;
+	int gpu_upload; // the device has GPU upload heaps (D3D12_FEATURE_D3D12_OPTIONS16)
+	unsigned gpu_upload_use; // what goes into them (QA, MW2COOP_GPUUPLOAD): 1 the constants ring, 2 the skinned vertex rings, 4 the other dynamic buffers
 	// occlusion queries
 	ID3D12QueryHeap *qheap;
 	ID3D12Resource *qread;
@@ -570,7 +580,7 @@ void *nat12_upload_alloc(nat_device *d, unsigned size, D3D12_GPU_VIRTUAL_ADDRESS
 	if (d->ring_off + need > seg)
 		return NULL;
 	void *p = d->ring_map + d->ring_seg + d->ring_off;
-	*gpu = ID3D12Resource_GetGPUVirtualAddress(d->ring) + d->ring_seg + d->ring_off;
+	*gpu = d->ring_va + d->ring_seg + d->ring_off;
 	d->ring_off += need;
 	return p;
 }
@@ -603,6 +613,16 @@ void nat12_sampler_reset(nat_device *d)
 {
 	d->n_stbl = 0;
 	d->gsmp_next = 0;
+	memset(d->stbl_slot, 0, sizeof(d->stbl_slot));
+	d->stbl_gen++;
+}
+unsigned nat12_sampler_generation(const nat_device *d) { return d->stbl_gen; }
+static unsigned stbl_hash(const UINT64 *k)
+{
+	UINT64 h = 1469598103934665603ull;
+	for (int i = 0; i < 16; i++)
+		h = (h ^ k[i] ^ k[i] >> 29) * 1099511628211ull;
+	return (unsigned)(h ^ h >> 32) & 255u;
 }
 
 // The current heap's tables are used up (128 sets of 16 samplers: a busy level makes new sets every few frames). The next heap is bound and the commands go on in the same list: the
@@ -632,13 +652,17 @@ int nat12_sampler_table(nat_device *d, const D3D12_CPU_DESCRIPTOR_HANDLE cpu[16]
 	UINT64 key[16];
 	for (int i = 0; i < 16; i++)
 		key[i] = cpu[i].ptr;
-	for (UINT t = 0; t < d->n_stbl; t++)
+	unsigned s = stbl_hash(key);
+	for (; d->stbl_slot[s]; s = (s + 1) & 255u) {
+		const UINT t = d->stbl_slot[s] - 1u;
 		if (!memcmp(d->stbl[t].key, key, sizeof(key))) {
 			gpu->ptr = d->gsmp.gbase.ptr + (UINT64)d->stbl[t].idx * d->gsmp.inc;
 			return 1;
 		}
+	}
 	if (d->n_stbl >= sizeof(d->stbl) / sizeof(d->stbl[0]) || d->gsmp_next + 16 > d->gsmp.cap)
 		return 0;
+	d->stbl_slot[s] = (unsigned char)(d->n_stbl + 1); // (128 tables in 256 slots: an empty one is always found)
 	D3D12_CPU_DESCRIPTOR_HANDLE dst = {d->gsmp.base.ptr + (SIZE_T)d->gsmp_next * d->gsmp.inc};
 	for (int i = 0; i < 16; i++) {
 		D3D12_CPU_DESCRIPTOR_HANDLE one = {dst.ptr + (SIZE_T)i * d->gsmp.inc};
@@ -964,6 +988,26 @@ static void upload_gpu_wait(nat_device *d)
 	LeaveCriticalSection(&d->ccs);
 }
 
+// (ccs held) need bytes in the current upload buffer and an open copy list: the offset to write at (the caller adds need to up_off)
+static UINT64 upload_reserve(nat_device *d, UINT64 need)
+{
+	if (d->up_off + need > UP_ARENA) { // this buffer is full: submit what is recorded and go on in the other one (when its copies are done)
+		upload_submit(d);
+		d->up_cur ^= 1;
+		d->up_off = 0;
+		cpu_wait_copy(d, d->up_fv[d->up_cur]);
+	}
+	if (!d->ca_open) { // a command allocator whose copies are done
+		const unsigned idx = d->ca_next++ & 7;
+		cpu_wait_copy(d, d->ca_val[idx]);
+		ID3D12CommandAllocator_Reset(d->ca_ring[idx]);
+		ID3D12GraphicsCommandList_Reset(d->clist, d->ca_ring[idx], NULL);
+		d->ca_cur = idx;
+		d->ca_open = 1;
+	}
+	return d->up_off;
+}
+
 static int nat_image_upload_sync(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch);
 static int nat_image_upload_impl(nat_image *i, unsigned face, unsigned level, const void *data, unsigned row_pitch, unsigned slice_pitch)
 {
@@ -1000,21 +1044,7 @@ static int nat_image_upload_impl(nat_image *i, unsigned face, unsigned level, co
 		slice_pitch = w * h * 4;
 	}
 	EnterCriticalSection(&d->ccs);
-	if (d->up_off + need > UP_ARENA) { // this buffer is full: submit what is recorded and go on in the other one (when its copies are done)
-		upload_submit(d);
-		d->up_cur ^= 1;
-		d->up_off = 0;
-		cpu_wait_copy(d, d->up_fv[d->up_cur]);
-	}
-	if (!d->ca_open) { // a command allocator whose copies are done
-		const unsigned idx = d->ca_next++ & 7;
-		cpu_wait_copy(d, d->ca_val[idx]);
-		ID3D12CommandAllocator_Reset(d->ca_ring[idx]);
-		ID3D12GraphicsCommandList_Reset(d->clist, d->ca_ring[idx], NULL);
-		d->ca_cur = idx;
-		d->ca_open = 1;
-	}
-	const UINT64 off = d->up_off;
+	const UINT64 off = upload_reserve(d, need);
 	ID3D12Device_GetCopyableFootprints(d->dev, &rd, sub, 1, off, &fp, &rows, &rowsize, &total);
 	uint8_t *map = d->up_map[d->up_cur] + off;
 	const uint8_t *src = data;
@@ -1398,6 +1428,20 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 	}
 	d->fevent = CreateEventA(NULL, FALSE, FALSE, NULL);
 	d->pending = 1;
+	{ // GPU upload heaps (video memory the CPU writes through the PCIe BAR: Resizable BAR on, a recent runtime and driver)
+		D3D12_FEATURE_DATA_D3D12_OPTIONS16 o16;
+		memset(&o16, 0, sizeof(o16));
+		d->gpu_upload = SUCCEEDED(ID3D12Device_CheckFeatureSupport(d->dev, D3D12_FEATURE_D3D12_OPTIONS16, &o16, sizeof(o16))) && o16.GPUUploadHeapSupported;
+		// The data the CPU writes for each frame (the draws' constants, the skinned vertices, the other dynamic vertices and indices) goes there when the device has them, else
+		// to upload heaps, which are system memory the GPU reads over the PCIe bus. Trainer's heavy split screen scene, RTX 3060 Laptop, static buffers already in video memory:
+		// 65 fps with all in upload heaps, GPU busy 92% of the frame; 71-72 fps with the skinned or the other dynamic buffers in video memory (the processor is then the
+		// limit), GPU busy 30% with all three (2026-12-04). QA MW2COOP_GPUUPLOAD=<mask>: 1 the constants, 2 the skinned vertex rings, 4 the other dynamic buffers (0: none).
+		const char *e = getenv("MW2COOP_GPUUPLOAD");
+		d->gpu_upload_use = d->gpu_upload ? (e ? (unsigned)atoi(e) : 7u) : 0;
+		if (nat_log_hook)
+			nat_log_hook("native12: GPU upload heaps (CPU-written data in video memory, Resizable BAR): %s; used for: %u (1 the constants, 2 the skinned vertices, 4 the other dynamic buffers)",
+				     d->gpu_upload ? "supported" : "not supported", d->gpu_upload_use);
+	}
 	for (int i = 0; i < NAT12_FRAMES; i++)
 		if (FAILED(ID3D12Device_CreateCommandAllocator(d->dev, D3D12_COMMAND_LIST_TYPE_DIRECT, &IID_ID3D12CommandAllocator, (void **)&d->alloc[i]))) {
 			set_err(err, err_size, "command allocator %lu", 0);
@@ -1424,7 +1468,9 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 	d->gsmp = d->gsmp_h[0];
 	// the constants ring: 96 MB in three frame segments
 	d->ring_size = 96ull << 20;
-	d->ring = make_buffer(d, d->ring_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+	d->ring = (d->gpu_upload_use & 1) ? make_buffer(d, d->ring_size, (D3D12_HEAP_TYPE)5 /* D3D12_HEAP_TYPE_GPU_UPLOAD */, D3D12_RESOURCE_STATE_COMMON) : NULL;
+	if (!d->ring)
+		d->ring = make_buffer(d, d->ring_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
 	if (!d->ring) {
 		set_err(err, err_size, "constants ring %lu", 0);
 		nat_destroy(d);
@@ -1433,6 +1479,7 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 	{
 		D3D12_RANGE none = {0, 0};
 		ID3D12Resource_Map(d->ring, 0, &none, (void **)&d->ring_map);
+		d->ring_va = ID3D12Resource_GetGPUVirtualAddress(d->ring);
 	}
 	// occlusion queries: a heap of 4096 and a readback buffer
 	{
@@ -1975,8 +2022,9 @@ int nat_present(nat_device *d)
 			t0 = now;
 		QAC.presents++;
 		if (on && now - t0 >= 10000 && nat_log_hook) {
-			nat_log_hook("native12: in %.0f s: %u submissions without a wait (polls from another thread: %ld), %u sampler heap switches, %u sampler heap flushes", (double)(now - t0) / 1000.0,
-						 QAC.kicks, (long)QAC.offthread_polls, QAC.heap_switches, QAC.heap_flushes);
+			nat_log_hook("native12: in %.0f s: %u submissions without a wait (polls from another thread: %ld), %u sampler heap switches, %u sampler heap flushes; static buffers put in "
+				     "video memory since the start: %ld (%lld MB), left in system memory: %ld", (double)(now - t0) / 1000.0, QAC.kicks, (long)QAC.offthread_polls, QAC.heap_switches, QAC.heap_flushes,
+				     (long)d->vram_buffers, (long long)(d->vram_bytes >> 20), (long)d->vram_refused);
 			if (d->up_on && QAC.presents) {
 				LARGE_INTEGER f;
 				QueryPerformanceFrequency(&f);
@@ -2286,50 +2334,60 @@ typedef struct {
 	UINT64 value; // the last submission that read this version
 	UINT64 off;   // the offset in res (a piece of a chunk), 0 for an own resource
 	chunk_t *chunk;
+	D3D12_GPU_VIRTUAL_ADDRESS va; // res's GPU address + off (read once: nat12_buffer_address runs for every stream of every draw)
 } bver_t;
 
 #define CHUNK_SIZE (32ull << 20)
 
-static int sub_alloc(nat_device *d, UINT64 size, bver_t *v)
+// a piece of the current chunk: an upload chunk (mapped), or with vram a video memory chunk (not mapped: written by the copy queue, buffer_to_vram)
+static int sub_alloc_in(nat_device *d, UINT64 size, bver_t *v, int vram)
 {
 	size = (size + 255) & ~255ull;
 	if (size > CHUNK_SIZE / 4)
 		return 0;
 	EnterCriticalSection(&d->lock);
-	chunk_t *c = d->cur_chunk;
+	chunk_t **cur = vram ? &d->cur_vchunk : &d->cur_chunk;
+	chunk_t *c = *cur;
 	if (!c || c->used + size > c->size) {
 		if (c)
 			c->full = 1;
 		chunk_t *n = calloc(1, sizeof(*n));
 		n->size = CHUNK_SIZE;
-		n->res = make_buffer(d, CHUNK_SIZE, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+		// (a video memory buffer stays in COMMON: the copy queue's copy promotes it to COPY_DEST and the draws to the vertex / index buffer states, and a buffer
+		// decays to COMMON again at the end of each ExecuteCommandLists, so no barrier is needed on either queue)
+		n->res = make_buffer(d, CHUNK_SIZE, vram ? D3D12_HEAP_TYPE_DEFAULT : D3D12_HEAP_TYPE_UPLOAD, vram ? D3D12_RESOURCE_STATE_COMMON : D3D12_RESOURCE_STATE_GENERIC_READ);
 		if (!n->res) {
 			free(n);
 			if (c && c->live == 0) {
 				gc_add(d, c->res);
 				free(c);
 			}
-			d->cur_chunk = NULL;
+			*cur = NULL;
 			LeaveCriticalSection(&d->lock);
 			return 0;
 		}
-		D3D12_RANGE none = {0, 0};
-		ID3D12Resource_Map(n->res, 0, &none, (void **)&n->map);
+		if (!vram) {
+			D3D12_RANGE none = {0, 0};
+			ID3D12Resource_Map(n->res, 0, &none, (void **)&n->map);
+		}
+		n->va = ID3D12Resource_GetGPUVirtualAddress(n->res);
 		if (c && c->live == 0) {
 			gc_add(d, c->res);
 			free(c);
 		}
-		d->cur_chunk = c = n;
+		*cur = c = n;
 	}
 	v->res = c->res;
-	v->map = c->map + c->used;
+	v->map = c->map ? c->map + c->used : NULL;
 	v->off = c->used;
+	v->va = c->va + c->used;
 	v->chunk = c;
 	c->used += size;
 	c->live++;
 	LeaveCriticalSection(&d->lock);
 	return 1;
 }
+static int sub_alloc(nat_device *d, UINT64 size, bver_t *v) { return sub_alloc_in(d, size, v, 0); }
 
 static void version_free(nat_device *d, bver_t *v)
 {
@@ -2363,6 +2421,7 @@ struct nat_buffer {
 	const volatile int *used;
 	int direct; // a staged ring written straight into its current upload version (no stage copy)
 	unsigned written_at; // the device's present count at its last lock or map
+	unsigned kind; // 2 a skinned vertex ring, 4 another dynamic buffer: the bit of gpu_upload_use that puts its versions into a GPU upload heap
 };
 
 static long buffer_nop(void *self)
@@ -2401,12 +2460,61 @@ static int add_version(nat_buffer *b, int piece)
 	memset(v, 0, sizeof(*v));
 	if (piece && sub_alloc(b->dev, b->size, v))
 		return b->nver++;
-	v->res = make_buffer(b->dev, b->size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+	// (video memory the CPU writes through the BAR; not the skinned vertices while FSR 3 / DLSS runs: their motion vector pass reads three vertices of every skinned draw
+	// back on the CPU (natdraw12.c mv_record), and a read through the BAR crosses the bus: the split screen with FSR 3 ran 52 fps that way against 67 from system memory)
+	if (!piece && (b->dev->gpu_upload_use & b->kind) && !(b->kind == 2 && b->dev->up_on))
+		v->res = make_buffer(b->dev, b->size, (D3D12_HEAP_TYPE)5 /* D3D12_HEAP_TYPE_GPU_UPLOAD */, D3D12_RESOURCE_STATE_COMMON);
+	if (!v->res)
+		v->res = make_buffer(b->dev, b->size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
 	if (!v->res)
 		return -1;
 	D3D12_RANGE none = {0, 0};
 	ID3D12Resource_Map(v->res, 0, &none, (void **)&v->map);
+	v->va = ID3D12Resource_GetGPUVirtualAddress(v->res);
 	return b->nver++;
+}
+
+// A static buffer's data (the level's and the models' vertices and indices, written once by the asset loader) goes to video memory, through the upload buffers and the copy
+// queue the images use: the direct queue waits for those copies on the GPU before its next list (upload_gpu_wait). Until 2026-12-04 it stayed in an upload heap, which is
+// system memory, and the GPU read the geometry over the PCIe bus at every draw: Trainer's heavy split screen scene took 23 ms of GPU time a frame on Direct3D 12 (42 fps)
+// against 73 fps on Direct3D 11, whose static buffers are in video memory (MW2COOP_GPUTIME, RTX 3060 Laptop). 0: not done (no video memory left, no copy queue, the QA
+// switch MW2COOP_STATIC_UPLOAD=1): the caller keeps the upload heap way.
+static int buffer_to_vram(nat_buffer *b, const uint8_t *data)
+{
+	static int off = -1;
+	if (off < 0)
+		off = getenv("MW2COOP_STATIC_UPLOAD") != NULL;
+	nat_device *d = b->dev;
+	if (off || !data || !b->size || b->nver >= 8 || !d->up_map[0] || !d->up_map[1] || !d->clist)
+		return 0;
+	bver_t *v = &b->ver[b->nver];
+	memset(v, 0, sizeof(*v));
+	if (!sub_alloc_in(d, b->size, v, 1)) {
+		if (b->size <= CHUNK_SIZE / 4 || !(v->res = make_buffer(d, b->size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON))) {
+			memset(v, 0, sizeof(*v));
+			if (InterlockedIncrement(&d->vram_refused) <= 3 && nat_log_hook)
+				nat_log_hook("native12: a static buffer of %u bytes stays in system memory (no video memory for it)", b->size);
+			return 0;
+		}
+		v->va = ID3D12Resource_GetGPUVirtualAddress(v->res);
+	}
+	EnterCriticalSection(&d->ccs);
+	for (UINT64 done = 0; done < b->size;) {
+		UINT64 piece = b->size - done;
+		if (piece > UP_ARENA / 2)
+			piece = UP_ARENA / 2;
+		const UINT64 need = (piece + 511) & ~(UINT64)511, at = upload_reserve(d, need);
+		memcpy(d->up_map[d->up_cur] + at, data + done, (size_t)piece);
+		ID3D12GraphicsCommandList_CopyBufferRegion(d->clist, v->res, v->off + done, d->up_buf[d->up_cur], at, piece);
+		d->up_off = at + need;
+		done += piece;
+	}
+	LeaveCriticalSection(&d->ccs);
+	InterlockedAdd64(&d->vram_bytes, b->size);
+	if (InterlockedIncrement(&d->vram_buffers) == 1 && nat_log_hook)
+		nat_log_hook("native12: static vertex and index buffers go to video memory through the copy queue (QA: MW2COOP_STATIC_UPLOAD=1 keeps them in system memory)");
+	b->cur = b->nver++;
+	return 1;
 }
 
 void nat_perf_take(char *out, unsigned out_size) // (Direct3D 11's counters only)
@@ -2442,15 +2550,18 @@ static uint8_t *next_version(nat_buffer *b)
 	return b->ver[b->cur].map;
 }
 
-nat_buffer *nat_buffer_create(nat_device *d, unsigned size, int is_index, int dynamic, const void *initial)
+static nat_buffer *buffer_create_kind(nat_device *d, unsigned size, int is_index, int dynamic, const void *initial, unsigned kind)
 {
 	nat_buffer *b = calloc(1, sizeof(*b));
 	buffer_vt_init();
 	b->vt = buffer_vt;
 	b->dev = d;
 	b->dynamic = dynamic;
+	b->kind = kind;
 	b->is_index = is_index;
 	b->size = size;
+	if (!dynamic && initial && buffer_to_vram(b, initial)) // (the particles' fixed buffers, natres2.c)
+		return b;
 	if (add_version(b, !dynamic) < 0) {
 		free(b);
 		return NULL;
@@ -2459,6 +2570,7 @@ nat_buffer *nat_buffer_create(nat_device *d, unsigned size, int is_index, int dy
 		memcpy(b->ver[0].map, initial, size);
 	return b;
 }
+nat_buffer *nat_buffer_create(nat_device *d, unsigned size, int is_index, int dynamic, const void *initial) { return buffer_create_kind(d, size, is_index, dynamic, initial, dynamic ? 4 : 0); }
 
 void nat_buffer_destroy(nat_buffer *b)
 {
@@ -2490,7 +2602,7 @@ nat_buffer *nat_buffer_create_static(nat_device *d, unsigned size, int is_index,
 
 nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatile int *used)
 {
-	nat_buffer *b = nat_buffer_create(d, size, 0, 1, NULL); // (own upload resources, rotated by Lock: the ring is big and rewritten every frame)
+	nat_buffer *b = buffer_create_kind(d, size, 0, 1, NULL, 2); // (own upload resources, rotated by Lock: the ring is big and rewritten every frame)
 	if (!b)
 		return NULL;
 	b->dynamic = 0;
@@ -2543,7 +2655,7 @@ D3D12_GPU_VIRTUAL_ADDRESS nat12_buffer_address(nat_buffer *b)
 {
 	if (!b || b->nver < 1)
 		return 0;
-	return ID3D12Resource_GetGPUVirtualAddress(b->ver[b->cur].res) + b->ver[b->cur].off;
+	return b->ver[b->cur].va;
 }
 unsigned nat12_buffer_size(const nat_buffer *b) { return b ? b->size : 0; }
 ID3D12Resource *nat12_buffer_version(nat_buffer *b, UINT64 *offset, int *dynamic, const uint8_t **cpu)
@@ -2601,7 +2713,9 @@ static long buffer_unlock(void *self)
 	nat_buffer *b = (nat_buffer *)self;
 	if (b->dynamic || b->stage || !b->cpu)
 		return 0;
-	if (add_version(b, 1) >= 0) {
+	if (buffer_to_vram(b, b->cpu)) {
+		// (in video memory)
+	} else if (add_version(b, 1) >= 0) {
 		b->cur = b->nver - 1;
 		memcpy(b->ver[b->cur].map, b->cpu, b->size);
 	}
@@ -3148,6 +3262,8 @@ int nat_sample_scene(nat_device *d, unsigned cols, unsigned rows, uint32_t *out)
 				return 0;
 	return 1;
 }
+
+nat_image *nat_frame_picture(nat_device *d) { return d->up_on && d->up_done && d->up_img[1] ? d->up_img[1] : NULL; }
 
 int nat_save_scene_bmp(nat_device *d, const char *path)
 {

@@ -4216,8 +4216,7 @@ static void console_apply_native_cursor_state(HWND h, int hidden)
 static void console_set_native_cursor_hidden(HWND h, int hidden)
 {
 	DWORD window_thread;
-	if (natboot_active()) // the native renderer has no sprite for the console's own cursor: the system cursor stays
-		hidden = 0;
+	// (the native renderers draw the console's own pointer too, console_native_frame; until 2026-12-04 they had none and the system cursor was left, which the game hides)
 	InterlockedExchange(&console_native_cursor_hidden, hidden != 0);
 	if (!h || !IsWindow(h))
 		return;
@@ -9077,7 +9076,8 @@ static void draw_panel(IDirect3DDevice9 *dev, int trace)
 	if (trace) log_printf("console: panel draw complete");
 }
 
-int console_native_frame(unsigned back_width, unsigned back_height, void (*show)(const uint32_t *bits, int w, int h, int repainted))
+int console_native_frame(unsigned back_width, unsigned back_height, void (*show)(const uint32_t *bits, int w, int h, int repainted),
+			 void (*cursor)(const uint32_t *pixels, int w, int h, unsigned kind, const float rect[4]))
 {
 	if (!is_open || !show)
 		return 0;
@@ -9143,6 +9143,28 @@ int console_native_frame(unsigned back_width, unsigned back_height, void (*show)
 	}
 	show(dib_bits, w, dib_h, repaint);
 	drawn = 1;
+	// the console's own pointer while the game holds the mouse (the system cursor is hidden then), as draw_panel's sprite on Direct3D 9: its rectangle in fractions of the picture
+	static int qa_pointer = -1; // QA (MW2COOP_QA_CONPOINTER=1): drawn even when the game does not hold the mouse (a test window without the focus)
+	if (qa_pointer < 0)
+		qa_pointer = getenv("MW2COOP_QA_CONPOINTER") != NULL;
+	if (cursor && game_window && (qa_pointer || (console_window_active && InterlockedCompareExchange(&console_native_cursor_hidden, 0, 0)))) {
+		const LONG kind = InterlockedCompareExchange(&console_cursor_kind, 0, 0);
+		if (console_cursor_bitmap_kind != kind) {
+			HCURSOR hc = LoadCursorA(NULL, console_cursor_resource(kind));
+			if (hc) {
+				console_load_cursor_bitmap(hc);
+				console_cursor_bitmap_kind = kind;
+			}
+		}
+		RECT client;
+		int mx, my;
+		console_virtual_mouse_position(game_window, &mx, &my);
+		if (console_cursor_pixels && GetClientRect(game_window, &client) && client.right > 0 && client.bottom > 0 && mx >= 0 && my >= 0 && mx < client.right && my < client.bottom) {
+			const float cw = (float)client.right, ch = (float)client.bottom, l = (float)(mx - console_cursor_hotspot_x), t = (float)(my - console_cursor_hotspot_y);
+			const float r[4] = {l / cw, t / ch, (l + (float)console_cursor_width) / cw, (t + (float)console_cursor_height) / ch};
+			cursor(console_cursor_pixels, console_cursor_width, console_cursor_height, (unsigned)console_cursor_bitmap_kind, r);
+		}
+	}
 out:
 	InterlockedExchange(&panel_draw_busy, 0);
 	return drawn;

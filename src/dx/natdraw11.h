@@ -65,8 +65,9 @@ int nd_draw_indexed(nd *d, ng_state *g, int base_vertex, unsigned start_index, u
 typedef struct {
 	int left, top, right, bottom;
 } nd_rect;
-// draws `src` (a whole image, premultiplication not assumed: SRCALPHA / INVSRCALPHA) over the whole scene target: the mod's console panel
-int nd_overlay(nd *d, nat_image *src);
+// draws `src` (a whole image, premultiplication not assumed: SRCALPHA / INVSRCALPHA) over `dst` (NULL: the scene target), on `dst_rect` (pixels; NULL: the whole of it): the mod's
+// console panel and its pointer
+int nd_overlay(nd *d, nat_image *src, nat_image *dst, const nd_rect *dst_rect);
 // FSR 3 / DLSS with a crisp HUD: while the 2D passes draw into the upscaled image, the engine's viewport and scissor (in render pixels) are multiplied by these (output / render size); 0 = off
 extern float nd_hud_scale[2];
 // MSAA: alpha tested draws into a multisampled target use alpha to coverage (soft edges on foliage, fences, hair) instead of a hard cut ([display] atoc, default 1)
