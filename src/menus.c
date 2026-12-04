@@ -112,6 +112,8 @@ typedef struct {
 
 static void campaign_loading_begin(void);
 static void briefskip_f(void);
+static void findtext_f(void);
+static void pregame_line_f(void);
 static uint8_t *base;
 #define FN_SLOT_USED(lobby, i) ((char (*)(void *, int))(base + RVA_LOBBY_SLOT_USED))(lobby, i)
 
@@ -4069,6 +4071,8 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_start", NULL, NULL, start_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_menukey", NULL, NULL, menukey_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_briefskip", NULL, NULL, briefskip_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_qa_findtext", NULL, NULL, findtext_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_pregame_line", NULL, NULL, pregame_line_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_ready", NULL, NULL, ready_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_partner_yes", NULL, NULL, partner_yes_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_member_yes", NULL, NULL, member_yes_f CMD_NODE_FLAG},
@@ -4278,7 +4282,7 @@ static int brief_addresses_ok(void)
 	return ok;
 }
 #define BRIEF_MAX_MS 240000
-static DWORD brief_started, brief_last_call, brief_last_sent;
+static DWORD brief_started, brief_last_call, brief_last_sent, brief_release_tick;
 static int brief_released;
 
 static int film_over(void)
@@ -4336,6 +4340,7 @@ static int brief_wait(void)
 	if (!why)
 		return 1;
 	brief_released = 1;
+	brief_release_tick = now;
 	log_printf("menus: briefing released (%s, %u ms)", why == 1 ? "the film is over or was skipped here" : why == 2 ? "the partner's film is over or skipped" : "time", (unsigned)(now - brief_started));
 	net_send_mod("mw2coop_briefdone");
 	return 0;
@@ -4345,6 +4350,60 @@ static int brief_wait(void)
 int menus_briefing_holds(void)
 {
 	return campaign_session && !brief_released && GetTickCount() - brief_last_call < 1500 && brief_last_call != 0;
+}
+
+// The pregame menu's "waiting for the other player" line. The menu shows it (an item with the text "@COOP_WAITINGFORPLAYER", by the menu's own expression) in
+// every co-op pregame, so it pulsed over the whole briefing film on both PCs of a network pair, each with its partner connected and loaded (owner, 2026-12-04:
+// "in a plain network pair it is always shown, even when the connection between the PCs is there and nobody has to be waited for"), and over the briefing of a
+// split screen session that the menu did not start (the session's blank text for the line is set by the menu's start: native.c). A campaign's briefing waits
+// for the film (brief_wait), not for a player: the line is blanked while that wait holds and for a moment after it lets go. When the pregame stays up after
+// that, the level cannot start because the partner has not loaded yet (a slower PC, or his renderer still compiles the level's shaders: shadergate.c), and the
+// line says so. Split screen: never. Special Ops and single player: the menu's own way. The game's line over a level that already runs (the cgame's, its
+// alpha from rva 0x22eb70) is another draw and is not touched.
+#define PREGAME_LINE_AFTER_MS 700
+static const char pregame_line_text[] = "@COOP_WAITINGFORPLAYER", pregame_line_none[] = " ";
+static volatile LONG pregame_line_queued;
+static int pregame_line_blank(void)
+{
+	if (native_split_active())
+		return 1;
+	if (!campaign_session || !brief_addresses_ok() || !base[RVA_COOP_BYTE_E])
+		return 0;
+	const DWORD now = GetTickCount();
+	if (!brief_last_call || now - brief_last_call > 1500) // (the wait is not being asked: the level still loads, or a QA run without the film's wait)
+		return 1;
+	return !brief_released || now - brief_release_tick < PREGAME_LINE_AFTER_MS;
+}
+// "mw2coop_pregame_line": the main thread, queued by menus_poll while the loading screen or the pregame is up
+static void pregame_line_f(void)
+{
+	InterlockedExchange(&pregame_line_queued, 0);
+	if (!base)
+		return;
+	const int blank = pregame_line_blank();
+	const char *want = blank ? pregame_line_none : pregame_line_text;
+	uint8_t *inst[8];
+	const int n = ui_menu_instances("pregame", inst, 8);
+	for (int m = 0; m < n; m++) {
+		const int count = *(int *)(inst[m] + MENU_ITEM_COUNT);
+		uint8_t **items = *(uint8_t ***)(inst[m] + MENU_ITEMS);
+		for (int i = 0; items && i < count && i < 2000; i++) {
+			if (!items[i])
+				continue;
+			const char *text = *(const char **)(items[i] + ITEM_TEXT);
+			if (!text || text == want)
+				continue;
+			if (text != pregame_line_none && text != pregame_line_text && (IsBadStringPtrA(text, 32) || strcmp(text, pregame_line_text) != 0))
+				continue; // (another item)
+			*(const char **)(items[i] + ITEM_TEXT) = want;
+			float *text_rect = (float *)(items[i] + ITEM_TEXT_RECT);
+			text_rect[0] = text_rect[1] = text_rect[2] = text_rect[3] = 0.0f; // (the text's place is worked out again)
+			static int logged;
+			if (logged++ < 8)
+				log_printf("menus: the pregame's \"waiting for the other player\" line is %s (menu instance %d, item %d)",
+					   blank ? "blank: nobody is waited for" : "shown: the level waits for the other player", m, i);
+		}
+	}
 }
 
 static unsigned char coop_wait_hook(void)
@@ -4367,6 +4426,38 @@ static void briefskip_f(void)
 	*(volatile int *)(base + RVA_FILM_A) = *(volatile int *)(base + RVA_FILM_B) + 2;
 	log_printf("menus: QA: the briefing film is made to look over");
 }
+// QA: mw2coop_qa_findtext <text>: every item of the UI's loaded menus whose text holds <text> (case as written; "@NAME" for a localized reference): which menu shows a line
+static void findtext_f(void)
+{
+	const char *want = game_cmd_argv(1);
+	if (!want || !want[0])
+		return;
+	uint8_t *ui = base + RVA_UI_CONTEXT;
+	const int count = *(int *)(ui + UI_MENU_COUNT);
+	uint8_t **menus = (uint8_t **)(ui + UI_MENUS);
+	int found = 0;
+	for (int m = 0; m < count && m < UI_MAX_MENUS; m++) {
+		if (!menus[m])
+			continue;
+		const char *mname = *(const char **)menus[m];
+		const int n = *(int *)(menus[m] + MENU_ITEM_COUNT);
+		uint8_t **items = *(uint8_t ***)(menus[m] + MENU_ITEMS);
+		for (int i = 0; items && i < n && i < 2000; i++) {
+			if (!items[i])
+				continue;
+			const char *text = *(const char **)(items[i] + ITEM_TEXT), *iname = *(const char **)items[i];
+			if (!text || IsBadStringPtrA(text, 200) || !strstr(text, want))
+				continue;
+			const float *r = (const float *)(items[i] + ITEM_RECT);
+			log_printf("menus: findtext: menu %d '%s' (flags 0x%x) item %d '%s' text '%s' rect %.0f %.0f %.0f %.0f flags 0x%x%s%s", m, mname ? mname : "",
+				   *(const uint32_t *)(menus[m] + ITEM_DYNAMIC_FLAGS), i, iname ? iname : "", text, r[0], r[1], r[2], r[3], *(const uint32_t *)(items[i] + ITEM_DYNAMIC_FLAGS),
+				   *(void **)(items[i] + ITEM_DISABLED_EXP - (int)sizeof(void *)) ? ", shown by an expression" : "", *(void **)(items[i] + ITEM_TEXT_EXP) ? ", text by an expression" : "");
+			found++;
+		}
+	}
+	log_printf("menus: findtext '%s': %d items in %d menus", want, found, count);
+}
+
 // "coopLaunch" (the host's launch, whoever types it: the Start button, a saved game, QA): the loading screen is the campaign's before the engine launches
 static void (*coop_launch_original)(void);
 static void coop_launch_wrapper(void)
@@ -4481,6 +4572,14 @@ void menus_poll(void)
 	{ // QA: the UI state of local client 0 (1 main menu, 2 paused, 3 pregame, 6 briefing = the loading screen, 7 victory) and the client state: when does the briefing end?
 		static int last_ui = -99, last_cls = -99;
 		int ui = ui_state, cls = *(volatile int *)(base + RVA_CLIENT_STATE);
+		if (ui == 3 || ui == 6) { // (the pregame's "waiting for the other player" line: pregame_line_f, on the main thread)
+			static DWORD queued_at;
+			if (!InterlockedCompareExchange(&pregame_line_queued, 0, 0) || GetTickCount() - queued_at > 3000) { // (a map load clears the queue: asked again then)
+				queued_at = GetTickCount();
+				InterlockedExchange(&pregame_line_queued, 1);
+				game_cbuf_addtext("mw2coop_pregame_line\n");
+			}
+		}
 		if (ui == 3) { // QA: the film state in the pregame (the single player wait reads it)
 			static int la = -1, lb = -1, lon = -1;
 			int a = *(volatile int *)(base + RVA_FILM_A), b = *(volatile int *)(base + RVA_FILM_B), on = base[RVA_FILM_ON];
