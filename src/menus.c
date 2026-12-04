@@ -114,6 +114,8 @@ static void campaign_loading_begin(void);
 static void briefskip_f(void);
 static void findtext_f(void);
 static void pregame_line_f(void);
+static void hudexp_f(void);
+static void hud_subs_f(void);
 static uint8_t *base;
 #define FN_SLOT_USED(lobby, i) ((char (*)(void *, int))(base + RVA_LOBBY_SLOT_USED))(lobby, i)
 
@@ -4073,6 +4075,8 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_briefskip", NULL, NULL, briefskip_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_qa_findtext", NULL, NULL, findtext_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_pregame_line", NULL, NULL, pregame_line_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_qa_hudexp", NULL, NULL, hudexp_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_hud_subs", NULL, NULL, hud_subs_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_ready", NULL, NULL, ready_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_partner_yes", NULL, NULL, partner_yes_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_member_yes", NULL, NULL, member_yes_f CMD_NODE_FLAG},
@@ -4458,6 +4462,118 @@ static void findtext_f(void)
 	log_printf("menus: findtext '%s': %d items in %d menus", want, found, count);
 }
 
+// The HUD stays while a subtitle shows (owner, 2026-12-04: "remove subtitle_active from the item definitions, then the subtitles will not hide the whole HUD every
+// time; that was made for the consoles and their text sizes, on a PC everything fits"). The HUD menus weaponinfo (weapon and ammunition), stance, dpad (the
+// action slots) and mantlehint have `!( gameMsgWndActive( 2 ) )` in their "visible when" expression: operator 84 with the game message window 2, the subtitles'
+// (QA: mw2coop_qa_hudexp 84). The tokens `gameMsgWndActive( 2 )` are rewritten in place to `( 0 )` where a NOT stands before them, so that term is always true
+// and the rest of the expression (mission failed, the UI open, a flashbang ...) works as before. The menus are the level zone's, new with every level: the
+// console command mw2coop_hud_subs does it on the main thread, queued by menus_poll when a level begins and every 2 s while one runs (nothing matches the second
+// time). The minimap's window 0 (the notices) is not touched. [display] hud_with_subtitles=0: the game's own way.
+#ifdef _WIN64
+#define REF_CG_DC 0x51e330 // the cgame's UI context of local client 0: its menus (the HUD's) at +0x38, their count at +0x1438 (native.c CG_DC_RVA)
+#define MENU_VISIBLE_EXP 0x108
+#else
+#define REF_CG_DC 0x354d28
+#define MENU_VISIBLE_EXP 0xe0
+#endif
+#define OP_NOT 7
+#define OP_LEFTPAREN 16
+#define OP_GAMEMSGWNDACTIVE 84
+#define MSGWND_SUBTITLE 2
+static int hud_subs_statement(uint8_t *st)
+{
+	if (!st || IsBadReadPtr(st, STATEMENT_SIZE))
+		return 0;
+	const int n = *(const int *)st;
+	uint8_t *ent = *(uint8_t **)(st + STATEMENT_ENTRIES);
+	if (!ent || n < 3 || n > 256 || IsBadWritePtr(ent, (size_t)n * EXP_ENTRY_SIZE))
+		return 0;
+	int changed = 0;
+	for (int k = 1; k + 1 < n; k++) {
+		uint8_t *f = ent + (size_t)k * EXP_ENTRY_SIZE;
+		if (!exp_op(f, OP_GAMEMSGWNDACTIVE) || !exp_int(f + EXP_ENTRY_SIZE, MSGWND_SUBTITLE))
+			continue;
+		if (!exp_op(f - EXP_ENTRY_SIZE, OP_NOT) && !(k >= 2 && exp_op(f - EXP_ENTRY_SIZE, OP_LEFTPAREN) && exp_op(f - 2 * EXP_ENTRY_SIZE, OP_NOT)))
+			continue; // (shown BECAUSE a subtitle is up: left alone)
+		*(int *)(f + EXP_ENTRY_OP) = OP_LEFTPAREN;			// gameMsgWndActive(  ->  (
+		*(int *)(f + EXP_ENTRY_SIZE + EXP_ENTRY_VALUE) = 0; // 2  ->  0      (the function's closing parenthesis closes it)
+		changed++;
+	}
+	return changed;
+}
+static void hud_subs_f(void)
+{
+	if (!base || !settings_hud_with_subtitles() || !addr_resolved(REF_CG_DC))
+		return;
+	uint8_t *dc = base + XR(REF_CG_DC);
+	const int count = *(int *)(dc + UI_MENU_COUNT);
+	uint8_t **menus = (uint8_t **)(dc + UI_MENUS);
+	char names[200] = "";
+	int total = 0;
+	for (int m = 0; m < count && m < UI_MAX_MENUS; m++) {
+		if (!menus[m] || IsBadReadPtr(menus[m], MENU_ITEMS + sizeof(void *)))
+			continue;
+		int changed = hud_subs_statement(*(uint8_t **)(menus[m] + MENU_VISIBLE_EXP));
+		const int n = *(int *)(menus[m] + MENU_ITEM_COUNT);
+		uint8_t **items = *(uint8_t ***)(menus[m] + MENU_ITEMS);
+		for (int i = 0; items && i < n && i < 2000; i++)
+			if (items[i])
+				changed += hud_subs_statement(*(uint8_t **)(items[i] + ITEM_FLOAT_EXPS + sizeof(void *)));
+		if (changed) {
+			const char *mname = *(const char **)menus[m];
+			const size_t len = strlen(names);
+			if (len < sizeof(names) - 40)
+				snprintf(names + len, sizeof(names) - len, "%s%.30s", len ? ", " : "", mname ? mname : "?");
+			total += changed;
+		}
+	}
+	if (total)
+		log_printf("menus: the HUD stays while a subtitle shows: %d \"visible when\" terms rewritten (%s)", total, names);
+}
+
+// QA: mw2coop_qa_hudexp <operator code>: every menu and item of the UI's and of the cgame's (the HUD's) lists whose "visible when" expression holds that operator,
+// with the expression's tokens (log_statement). 64-bit.
+static void hudexp_f(void)
+{
+#ifdef _WIN64
+	const int op = atoi(game_cmd_argv(1));
+	if (op <= 0)
+		return;
+	uint8_t *lists[2] = {base + RVA_UI_CONTEXT, base + XR(0x51e330)}; // (the cgame's UI context of local client 0: native.c CG_DC_RVA)
+	static const char *const what[2] = {"ui", "hud"};
+	int found = 0;
+	for (int l = 0; l < 2; l++) {
+		const int count = *(int *)(lists[l] + UI_MENU_COUNT);
+		uint8_t **menus = (uint8_t **)(lists[l] + UI_MENUS);
+		for (int m = 0; m < count && m < UI_MAX_MENUS; m++) {
+			if (!menus[m] || IsBadReadPtr(menus[m], MENU_ITEMS + 8))
+				continue;
+			const char *mname = *(const char **)menus[m];
+			const int n = *(int *)(menus[m] + MENU_ITEM_COUNT);
+			uint8_t **items = *(uint8_t ***)(menus[m] + MENU_ITEMS);
+			for (int i = -1; i < n && i < 2000; i++) { // (-1: the menu's own expression, menuDef_t +0x108)
+				const uint8_t *st = i < 0 ? *(uint8_t **)(menus[m] + 0x108) : items && items[i] ? *(uint8_t **)(items[i] + ITEM_FLOAT_EXPS + 8) : NULL;
+				if (!st || IsBadReadPtr(st, STATEMENT_SIZE))
+					continue;
+				const int ne = *(const int *)st;
+				const uint8_t *ent = *(uint8_t *const *)(st + STATEMENT_ENTRIES);
+				int has = 0;
+				for (int k = 0; ent && k < ne && k < 64 && !has; k++)
+					has = exp_op(ent + (size_t)k * EXP_ENTRY_SIZE, op);
+				if (!has)
+					continue;
+				const char *iname = i < 0 ? "(the menu)" : *(const char **)items[i], *text = i < 0 ? NULL : *(const char **)(items[i] + ITEM_TEXT);
+				log_printf("menus: hudexp %d: %s menu '%s' item %d '%s' text '%.40s'", op, what[l], mname ? mname : "", i, iname ? iname : "",
+					   text && !IsBadStringPtrA(text, 40) ? text : "");
+				log_statement("visible", st);
+				found++;
+			}
+		}
+	}
+	log_printf("menus: hudexp %d: %d expressions", op, found);
+#endif
+}
+
 // "coopLaunch" (the host's launch, whoever types it: the Start button, a saved game, QA): the loading screen is the campaign's before the engine launches
 static void (*coop_launch_original)(void);
 static void coop_launch_wrapper(void)
@@ -4572,6 +4688,19 @@ void menus_poll(void)
 	{ // QA: the UI state of local client 0 (1 main menu, 2 paused, 3 pregame, 6 briefing = the loading screen, 7 victory) and the client state: when does the briefing end?
 		static int last_ui = -99, last_cls = -99;
 		int ui = ui_state, cls = *(volatile int *)(base + RVA_CLIENT_STATE);
+		{ // (the HUD menus of the level that runs: hud_subs_f, on the main thread; asked at once when a level begins, then every 2 s)
+			static DWORD queued_at;
+			static int in_level;
+			if (cls >= 6 && settings_hud_with_subtitles()) {
+				const DWORD t = GetTickCount();
+				if (!in_level || t - queued_at >= 2000) {
+					queued_at = t;
+					game_cbuf_addtext("mw2coop_hud_subs\n");
+				}
+				in_level = 1;
+			} else
+				in_level = 0;
+		}
 		if (ui == 3 || ui == 6) { // (the pregame's "waiting for the other player" line: pregame_line_f, on the main thread)
 			static DWORD queued_at;
 			if (!InterlockedCompareExchange(&pregame_line_queued, 0, 0) || GetTickCount() - queued_at > 3000) { // (a map load clears the queue: asked again then)

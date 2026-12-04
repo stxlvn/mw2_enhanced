@@ -32,6 +32,9 @@ int settings_unlinkguard(void);
 int settings_hotguards(void);
 // settings.ini [display] hudtextscale (default 50, percent, 20-200): the size of the objective pointer labels ("Follow", "Protect", the distance such as "2.0m") relative to the game's own (guards.c).
 int settings_hudtextscale(void);
+// settings.ini [display] hud_with_subtitles (default 1): the weapon and ammunition, the stance, the action slots and the "climb over" hint stay on the screen while a
+// subtitle shows (menus.c hud_subs_f); 0: the game hides them for every subtitle, as its console versions do.
+int settings_hud_with_subtitles(void);
 void settings_set_hudtextscale(int percent);
 // settings.ini [display] nametagscale (default 70, percent, 20-200): the same for the names over other players.
 int settings_nametagscale(void);

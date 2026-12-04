@@ -43,6 +43,7 @@ static int hwgamma_on = 1;
 static int unlinkguard_on = 1;
 static int hotguards_on = 1;
 static int hudtextscale = 50;
+static int hud_with_subtitles = 1;
 static int nametagscale = 70;
 static int keepads_on = 1;
 static int d3d9ex_on = 0;
@@ -310,6 +311,7 @@ void settings_load(void)
 		dlss_on = 0;
 	}
 	borderless_on = GetPrivateProfileIntA("display", "borderless", 1, path) != 0;
+	hud_with_subtitles = GetPrivateProfileIntA("display", "hud_with_subtitles", 1, path) != 0;
 	hudtextscale = (int)GetPrivateProfileIntA("display", "hudtextscale", 50, path);
 	if (hudtextscale < 20 || hudtextscale > 200)
 		hudtextscale = 50;
@@ -609,6 +611,11 @@ const char *settings_discord_image(void)
 const char *settings_ini_path(void)
 {
 	return settings_path_buf;
+}
+
+int settings_hud_with_subtitles(void)
+{
+	return hud_with_subtitles;
 }
 
 // the options page changes these while the game runs (the page writes settings.ini itself)

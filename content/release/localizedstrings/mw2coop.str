@@ -293,6 +293,10 @@ REFERENCE           MW2COOP_ENH_SHARP
 LANG_ENGLISH        "FSR 3 / DLSS sharpening"
 LANG_RUSSIAN        "Резкость FSR 3 / DLSS"
 
+REFERENCE           MW2COOP_ENH_SUBHUD
+LANG_ENGLISH        "Keep the HUD during subtitles"
+LANG_RUSSIAN        "Не скрывать HUD при субтитрах"
+
 REFERENCE           MW2COOP_ENH_HUDTEXT
 LANG_ENGLISH        "Objective label size"
 LANG_RUSSIAN        "Размер подписей целей"

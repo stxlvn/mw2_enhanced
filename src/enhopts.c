@@ -101,6 +101,7 @@ static const opt_t opts[] = {
 #endif
     {"mw2coop_opt_hudtext", "@MW2COOP_ENH_HUDTEXT", K_SLIDER, 20, 200, 50, "display", "hudtextscale", 1, LIVE_HUDTEXT, 0, "Enhanced: size of the objective labels, percent", GROUP_HUD},
     {"mw2coop_opt_nametag", "@MW2COOP_ENH_NAMETAG", K_SLIDER, 20, 200, 70, "display", "nametagscale", 1, LIVE_NAMETAG, 0, "Enhanced: size of the names over players, percent", GROUP_HUD},
+    {"mw2coop_opt_subhud", "@MW2COOP_ENH_SUBHUD", K_YESNO, 0, 1, 1, "display", "hud_with_subtitles", 1, LIVE_NONE, 1, "Enhanced: the weapon, stance and action slot HUD stays while a subtitle shows (next start)", GROUP_HUD},
 #ifdef _WIN64
     {"mw2coop_opt_rawmouse", "@MW2COOP_ENH_RAWMOUSE", K_YESNO, 0, 1, 1, "input", "rawmouse", 1, LIVE_NONE, 1, "Enhanced: raw mouse input for the view (next start)", GROUP_CONTROLS},
 #endif
@@ -110,7 +111,7 @@ static const opt_t opts[] = {
     {"mw2coop_opt_directx", "@MW2COOP_ENH_DIRECTX", K_DIRECTX, 0, 3, 0, "display", NULL, 1, LIVE_NONE, 1, "Enhanced: DirectX version, 0 = 9 (the game's own), 1 = 9Ex ([display] d3d9ex), 2 = 11 and 3 = 12 (the mod's own Direct3D 11 / 12 renderers, experimental: [display] directx11 / directx12; MSAA, anisotropy, HDR, low frame delay and FSR 3 / DLSS need 11 or 12) (next start)", GROUP_WINDOW},
 #endif
 #ifdef _WIN64
-    {"mw2coop_opt_msaa", "@MW2COOP_ENH_MSAA", K_SLIDER, 1, 8, 1, "display", "msaa", 1, LIVE_NONE, 1, "Enhanced: native DirectX 11 / 12 anti-aliasing samples: 1 = the game's own setting (settings.ini msaa=0), 2 / 4 / 8 = that many (next start)", GROUP_WINDOW},
+    {"mw2coop_opt_msaa", "@MW2COOP_ENH_MSAA", K_SLIDER, 1, 8, 1, "display", "msaa", 1, LIVE_NONE, 1, "Enhanced: native DirectX 11 / 12 anti-aliasing samples: 1 = the game's own setting (settings.ini msaa=0), 2 / 4 / 8 = that many; not used while FSR 3 or DLSS is on (next start)", GROUP_WINDOW},
     {"mw2coop_opt_aniso", "@MW2COOP_ENH_ANISO", K_SLIDER, 0, 16, 0, "display", "aniso", 1, LIVE_NONE, 1, "Enhanced: native DirectX 11 / 12 anisotropic filtering, 0 = the game's own setting, 2-16 = that level (next start)", GROUP_WINDOW},
     {"mw2coop_opt_hdr", "@MW2COOP_ENH_HDR", K_YESNO, 0, 1, 0, "display", "hdr", 1, LIVE_NONE, 1, "Enhanced: HDR output (native DirectX 11 / 12, a monitor with HDR on in Windows) (next start)", GROUP_WINDOW},
     {"mw2coop_opt_lowlat", "@MW2COOP_ENH_LOWLAT", K_YESNO, 0, 1, 0, "display", "lowlatency", 1, LIVE_NONE, 1, "Enhanced: low frame delay (native DirectX 11 / 12): one frame waits in the queue instead of two, so the picture reaches the screen sooner (next start)", GROUP_WINDOW},
@@ -866,7 +867,7 @@ static void patch_options(void)
 }
 
 // dims a row that does nothing with the current choices (its alpha goes to 40 %); it works again the moment they change: the sharpening row needs FSR 3 or DLSS (not Off), the
-// native renderers' rows need the DirectX version 11 or 12 (not 9 or 9Ex)
+// native renderers' rows need the DirectX version 11 or 12 (not 9 or 9Ex), and the MSAA row also needs the upscaler Off
 static void dim_rows(void)
 {
 	const int iu = opt_index("mw2coop_opt_upscaler"), id = opt_index("mw2coop_opt_directx");
@@ -879,6 +880,10 @@ static void dim_rows(void)
 		} else if (!strcmp(d, "mw2coop_opt_msaa") || !strcmp(d, "mw2coop_opt_ssao") || !strcmp(d, "mw2coop_opt_softshadows") || !strcmp(d, "mw2coop_opt_aniso") || !strcmp(d, "mw2coop_opt_hdr") || !strcmp(d, "mw2coop_opt_lowlat")) {
 			known = id >= 0 && dvars[id];
 			dim = known && value_of(id) < 1.5f;
+			// (owner, 2026-12-04: "make the MSAA slider grey too while the upscaler is on": FSR 3 and DLSS anti-alias the picture themselves, and the native
+			// renderer draws without MSAA under them, natbring.c)
+			if (!strcmp(d, "mw2coop_opt_msaa") && iu >= 0 && dvars[iu] && value_of(iu) >= 0.5f)
+				known = 1, dim = 1;
 		}
 		if (!known)
 			continue;
