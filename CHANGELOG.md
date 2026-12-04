@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## v1.7.0 (2026-12-04)
+
+The release notes: the major changes since v1.6.0.
+
+- **DirectX 12 and 11 as fast as DirectX 9**: DirectX 12 is about twice as fast on heavy scenes (Trainer's split screen 42 to 91 fps: the level's geometry and the data of each frame now live in video memory), DirectX 11 sets only the state that changed.
+- **FSR 3 and DLSS as real temporal upscalers on DirectX 12**: with a history and quality modes, each split screen player upscaled on his own, motion vectors for soldiers and moving objects, menus at the output resolution, and faster (FSR 3 in the split screen 38 to 67 fps).
+- **No shader stutter in play**: shaders and pipelines are made before a level starts, and in a network game both players wait on the loading screen, not in the level.
+- **The split screen is about half again as fast.**
+- **Lighting and shadows** (Settings > Enhanced > Picture, all off by default): sun shadow detail, ambient occlusion, soft shadows and a cinematic look.
+- **The HUD stays on the screen while a subtitle shows** (Settings > Enhanced: "Keep the HUD during subtitles" gives the game's way back).
+- **The host lets a player in only when his mod is the same version.**
+- **Steam on the older 32-bit game**: invites and Steam's relay; a Steam invite's join switches to Steam by itself when the host cannot be reached.
+- **Special Ops: a Join button** (issue 30), for two players on a LAN or Radmin VPN.
+- **The developer console on DirectX 11 and 12**: its pointer is seen, and with FSR 3 / DLSS the console itself.
+- **Co-op fixes**: Makarov on No Russian's upper deck (issue 33), Endgame's boat ride, Cliffhanger's ice climb, player 2 keeps the weapon he picks up, a checkpoint never saves a downed player, no "out of sync" at every checkpoint after a restart, no drop after Exodus' briefing.
+- **Split screen fixes**: a player's muzzle flash no longer shows on the other's gun, bodies and weapons no longer vanish in crowded scenes, no hang after player 2's 128th button press on iw4x-sp, the stance figure where the Xbox 360 has it.
+- **Russian translation fixes.**
+- **Minor bug fixes.**
+
+Every change since v1.6.0 in detail:
+
 - **The console on DirectX 11 and 12: its pointer is seen, and with FSR 3 or DLSS the console itself** (owner, 2026-12-04: "the console works right only on dx9 and dx9ex: on dx11 / dx12 the cursor is not seen, and with the upscaler on the console itself is not seen"). While the game holds the mouse the console moves a pointer of its own (the system cursor is hidden and stays where it is); Direct3D 9 draws that pointer as a sprite, the native renderers did not draw it and left the system cursor, which the game hides. They now draw the same pointer (the system's arrow, text beam and so on) over the console. With FSR 3 or DLSS the console went on the game's picture of the render size, which had already been upscaled: it now goes on the output-size picture the screen shows, and is painted at that size (sharp text). Checked with pictures of the game's own frame on Trainer's split screen, the console opened in the level: DirectX 11, DirectX 12, DirectX 12 with FSR 3 (1280x720 to 1920x1080): the console and its pointer are there (the pointer forced with the QA switch `MW2COOP_QA_CONPOINTER=1`, because a test window does not hold the mouse; `MW2COOP_NATCON=<frame>` opens the console at that frame). Not checked: the pointer moved by a real mouse, DLSS (the same path as FSR 3).
 - **DirectX 12 is about twice as fast on heavy scenes: now as fast as DirectX 9 and faster than DirectX 11** (owner, 2026-12-04: "find out why DirectX 12 gives 42 fps on Trainer"). On Trainer's heavy split screen scene (1920x1080, RTX 3060 Laptop) DirectX 12 ran 42 fps against 76 on DirectX 11. The GPU timing log (`MW2COOP_GPUTIME=1`) showed the card busy 23 ms of the 24 ms frame and the processor waiting for it: the renderer kept what the card reads at every draw in system memory, which the card reads over the PCIe bus. Four changes, measured one after the other on the same scene with the same build:
   1. The level's and the models' vertex and index buffers (written once by the asset loader) are copied into video memory through the copy queue the textures already use; before, they stayed in upload heaps (system memory). 42 to 65 fps. QA: `MW2COOP_STATIC_UPLOAD=1` keeps the old way.
