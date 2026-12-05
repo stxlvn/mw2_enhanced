@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## v1.7.2 (2026-12-05)
+
+The release notes: a fix of v1.7.1.
+
+- **The 32-bit game starts again** (a tester right after the update to 1.7.1, 2026-12-05: "the game does not start at all"). v1.7.1's hook on the swap chain's Present, its fix for the 64-bit game's stop on a minimize, crashed the 32-bit game (the iw4x-sp client) at once after it made its device: an access violation, before the mod's crash logger was up, so the log ended there. The hook is now in the 64-bit build only (src/d3dcap.c); why it crashed the 32-bit game is not known. QA (iw4x-sp, borderless as the tester's): v1.7.1's DLL stopped within a second of making its device; the same DLL with the hook left out (`MW2COOP_QA_NOMINPRESENT=1`) and the 1.7.2 build ran to the end of the run (the console up, 0 crash). Players of the 32-bit 1.7.1 cannot reach the in-game updater: copy `winmm.dll` of the 1.7.2 archive over by hand. The 64-bit build is unchanged.
+
 ## v1.7.1 (2026-12-05)
 
 The release notes: the changes since v1.7.0.

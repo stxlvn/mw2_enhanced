@@ -626,6 +626,10 @@ static void draw_gate_hook(IDirect3DDevice9 *dev)
 // MSAA 4x: the engine error at the 2nd or 3rd minimize, the game without the mod too). A frame for a minimized window shows nothing anyway: such a failure is
 // told to the game as a Present that went through, and the game goes on; a failure while the window is not minimized still reaches it. Each swap chain class's
 // vtable is patched once (a later hook over ours, native.c's for the console, must not be taken for the original); MW2COOP_QA_NOMINPRESENT=1 leaves it out.
+// 64 bits only: on the 32-bit build (v1.7.1) the iw4x-sp client stopped at once after its device was made, an access violation in ntdll before the crash logger
+// was up (a tester after the update, 2026-12-05; QA: iw4x-sp borderless, the crash with the patch, the game runs with MW2COOP_QA_NOMINPRESENT=1). The cause is not
+// known; the failure on a minimize was only ever seen on the 64-bit game.
+#ifdef _WIN64
 #define VT_SC_PRESENT 3 // IDirect3DSwapChain9::Present
 typedef HRESULT(STDMETHODCALLTYPE *sc_present_t)(IDirect3DSwapChain9 *, const RECT *, const RECT *, HWND, const RGNDATA *, DWORD);
 static struct {
@@ -683,10 +687,13 @@ static void hook_present_minimized(IDirect3DDevice9 *dev)
 	ReleaseSRWLockExclusive(&lock);
 	IDirect3DSwapChain9_Release(sc);
 }
+#endif
 
 static void hook_shader_dump(IDirect3DDevice9 *dev)
 {
+#ifdef _WIN64
 	hook_present_minimized(dev);
+#endif
 	shader_cache_hook(dev);
 	draw_gate_hook(dev); // (over the shader cache: a creation waits for the draws before the cache or the driver)
 	d3dcallers_hook_device(dev); // QA, MW2COOP_D3DCALLERS=1
