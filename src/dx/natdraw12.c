@@ -5,6 +5,7 @@
 
 #ifdef _WIN32
 #include "nat12x.h"
+#include "nat12q.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -486,7 +487,7 @@ static int bind_cache_on(void)
 static void check_list(nd *d)
 {
 	const unsigned gen = nat12_list_generation(d->dev);
-	d->list = nat12_list(d->dev);
+	d->list = nat12_list_q(d->dev); // (every call below goes through the NQ_ macros: no drain of the submit thread's queue)
 	if (d->list_gen == gen)
 		return;
 	d->list_gen = gen;
@@ -498,7 +499,7 @@ static void check_list(nd *d)
 	d->pso_cur = NULL;
 	memset(d->alpha_last, 0xff, sizeof(d->alpha_last));
 	nat12_set_heaps(d->dev);
-	ID3D12GraphicsCommandList_SetGraphicsRootSignature(d->list, d->root);
+	NQ_SetGraphicsRootSignature(d->list, d->root);
 }
 
 static nat_image *rt_image(nd *d) { return d->rt ? d->rt : nat12_scene_image(d->dev); }
@@ -532,7 +533,7 @@ static void set_targets(nd *d, nat_image *rt, nat_image *ds, int srgb)
 	}
 	if (d->bc_valid && d->bc_rtv == rtv.ptr && d->bc_dsv == dsv.ptr)
 		return;
-	ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, rtv.ptr ? 1 : 0, rtv.ptr ? &rtv : NULL, FALSE, dsv.ptr ? &dsv : NULL);
+	NQ_OMSetRenderTargets(d->list, rtv.ptr ? 1 : 0, rtv.ptr ? &rtv : NULL, FALSE, dsv.ptr ? &dsv : NULL);
 	if (!d->bc_valid && bind_cache_on()) { // (the first draw of a list, or after a pass of its own: everything below is set once again)
 		memset(&d->bc_vp, 0xff, sizeof(d->bc_vp));
 		memset(&d->bc_sc, 0xff, sizeof(d->bc_sc));
@@ -552,11 +553,11 @@ void nd_clear(nd *d, unsigned flags, const float rgba[4], float depth, unsigned 
 	nat_image *rt = rt_image(d), *ds = ds_image(d);
 	if ((flags & 1) && rt && nat12_image_has_rtv(rt)) {
 		nat12_image_transition(d->dev, rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		ID3D12GraphicsCommandList_ClearRenderTargetView(d->list, nat12_image_rtv(rt, 0), rgba, 0, NULL);
+		NQ_ClearRenderTargetView(d->list, nat12_image_rtv(rt, 0), rgba, 0, NULL);
 	}
 	if ((flags & 6) && ds && nat12_image_has_dsv(ds)) {
 		nat12_image_transition(d->dev, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-		ID3D12GraphicsCommandList_ClearDepthStencilView(d->list, nat12_image_dsv(ds), (D3D12_CLEAR_FLAGS)(((flags & 2) ? D3D12_CLEAR_FLAG_DEPTH : 0) | ((flags & 4) ? D3D12_CLEAR_FLAG_STENCIL : 0)), depth, (UINT8)stencil, 0, NULL);
+		NQ_ClearDepthStencilView(d->list, nat12_image_dsv(ds), (D3D12_CLEAR_FLAGS)(((flags & 2) ? D3D12_CLEAR_FLAG_DEPTH : 0) | ((flags & 4) ? D3D12_CLEAR_FLAG_STENCIL : 0)), depth, (UINT8)stencil, 0, NULL);
 	}
 }
 
@@ -568,11 +569,11 @@ void nd_clear_rect(nd *d, unsigned flags, const float rgba[4], float depth, unsi
 	const D3D12_RECT r = {rect[0], rect[1], rect[2], rect[3]};
 	if ((flags & 1) && rt && nat12_image_has_rtv(rt)) {
 		nat12_image_transition(d->dev, rt, D3D12_RESOURCE_STATE_RENDER_TARGET);
-		ID3D12GraphicsCommandList_ClearRenderTargetView(d->list, nat12_image_rtv(rt, 0), rgba, 1, &r);
+		NQ_ClearRenderTargetView(d->list, nat12_image_rtv(rt, 0), rgba, 1, &r);
 	}
 	if ((flags & 6) && ds && nat12_image_has_dsv(ds)) {
 		nat12_image_transition(d->dev, ds, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-		ID3D12GraphicsCommandList_ClearDepthStencilView(d->list, nat12_image_dsv(ds), (D3D12_CLEAR_FLAGS)(((flags & 2) ? D3D12_CLEAR_FLAG_DEPTH : 0) | ((flags & 4) ? D3D12_CLEAR_FLAG_STENCIL : 0)), depth, (UINT8)stencil, 1, &r);
+		NQ_ClearDepthStencilView(d->list, nat12_image_dsv(ds), (D3D12_CLEAR_FLAGS)(((flags & 2) ? D3D12_CLEAR_FLAG_DEPTH : 0) | ((flags & 4) ? D3D12_CLEAR_FLAG_STENCIL : 0)), depth, (UINT8)stencil, 1, &r);
 	}
 }
 
@@ -1572,7 +1573,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		memcpy(d->srv_last, key, sizeof(key));
 		d->srv_table_last = srv_gpu;
 		d->srv_table_valid = 1;
-		ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SRV, srv_gpu);
+		NQ_SetGraphicsRootDescriptorTable(d->list, RS_SRV, srv_gpu);
 	}
 	{
 		D3D12_GPU_DESCRIPTOR_HANDLE smp_gpu;
@@ -1593,7 +1594,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 			d->st_ok = 1;
 		}
 		if (smp_gpu.ptr != d->smp_last_key) {
-			ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SMP, smp_gpu);
+			NQ_SetGraphicsRootDescriptorTable(d->list, RS_SMP, smp_gpu);
 			d->smp_last_key = smp_gpu.ptr;
 		}
 	}
@@ -1629,7 +1630,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		}
 		d->cb_vs_n = vs_need;
 		memset(g->vs_dirty, 0, sizeof(g->vs_dirty));
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, d->cb_vs_va);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, d->cb_vs_va);
 		d->n_uploads++;
 	}
 	if (vs_mod)
@@ -1646,15 +1647,15 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 			memcpy(p, g->ps_c, ps_need < sizeof(g->ps_c) ? ps_need : sizeof(g->ps_c));
 		d->cb_ps_n = ps_need;
 		memset(g->ps_dirty, 0, sizeof(g->ps_dirty));
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, d->cb_ps_va);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, d->cb_ps_va);
 		d->n_uploads++;
 	}
 	if (!d->cb_ints_va) { // integer / boolean constants: nothing in the pass lists sets them
 		void *p = alloc_const(d, 384, &d->cb_ints_va);
 		if (p)
 			memset(p, 0, 384);
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, d->cb_ints_va);
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B4, d->cb_ints_va);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, d->cb_ints_va);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B4, d->cb_ints_va);
 	}
 	const float at[4] = {(float)st.alpha_func, (float)st.alpha_ref, st.alpha_test_enable && !st.a2c ? 1.0f : 0.0f, 0};
 	if (!d->cb_alpha_va || memcmp(at, d->alpha_last, sizeof(at))) {
@@ -1662,7 +1663,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		if (p)
 			memcpy(p, at, sizeof(at));
 		memcpy(d->alpha_last, at, sizeof(at));
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B5, d->cb_alpha_va);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B5, d->cb_alpha_va);
 	}
 	if (nat12_list_generation(d->dev) != list_gen_before) {
 		// the constants segment was full and the list was flushed: the targets, tables and root parameters bound above are in the old list. The draw
@@ -1671,7 +1672,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	}
 	// state
 	if (pso != d->pso_cur) {
-		ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
+		NQ_SetPipelineState(d->list, pso);
 		d->pso_cur = pso;
 	}
 	// Direct3D 9 has its pixel centres on whole numbers, Direct3D 10+ at half: the game's 2D quads carry the usual -0.5 (the full-screen quad is -0.5 .. size - 0.5), which Direct3D 11 / 12 would not cover
@@ -1680,7 +1681,7 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	D3D12_VIEWPORT vp = {d->vp[0] * hx + 0.5f, d->vp[1] * hy + 0.5f, d->vp[2] * hx, d->vp[3] * hy, d->vp[4], d->vp[5]};
 	const int bc = d->bc_valid != 0;
 	if (!bc || memcmp(&vp, &d->bc_vp, sizeof(vp))) {
-		ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &vp);
+		NQ_RSSetViewports(d->list, 1, &vp);
 		d->bc_vp = vp;
 	}
 	unsigned tw, th, ts;
@@ -1695,15 +1696,15 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		sc.bottom = b > (LONG)th ? (LONG)th : b;
 	}
 	if (!bc || memcmp(&sc, &d->bc_sc, sizeof(sc))) {
-		ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
+		NQ_RSSetScissorRects(d->list, 1, &sc);
 		d->bc_sc = sc;
 	}
 	if (!bc || d->stencil_ref != d->bc_sref) {
-		ID3D12GraphicsCommandList_OMSetStencilRef(d->list, d->stencil_ref);
+		NQ_OMSetStencilRef(d->list, d->stencil_ref);
 		d->bc_sref = d->stencil_ref;
 	}
 	if (d->bc_valid != 1) // (the same for every draw: set once a list, and after a pass of its own)
-		ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		NQ_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	D3D12_VERTEX_BUFFER_VIEW vbv[4];
 	for (int i = 0; i < 4; i++) {
 		memset(&vbv[i], 0, sizeof(vbv[i]));
@@ -1718,12 +1719,12 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 		}
 	}
 	if (!bc || memcmp(vbv, d->bc_vbv, sizeof(vbv))) {
-		ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, vbv);
+		NQ_IASetVertexBuffers(d->list, 0, 4, vbv);
 		memcpy(d->bc_vbv, vbv, sizeof(vbv));
 	}
 	D3D12_INDEX_BUFFER_VIEW ibv = {nat12_buffer_address(d->ib), nat12_buffer_size(d->ib), d->ib32 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT};
 	if (!bc || memcmp(&ibv, &d->bc_ibv, sizeof(ibv))) {
-		ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &ibv);
+		NQ_IASetIndexBuffer(d->list, &ibv);
 		d->bc_ibv = ibv;
 	}
 	nat12_buffer_used(d->dev, d->ib);
@@ -1733,13 +1734,14 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 	if (nd_mv_on && ng_draw_view >= 0 && vs_mod && !st.blend_enable && st.z_enable && ts <= 1 && rt == nat12_scene_image(d->dev) &&
 	    ds == nat12_scene_depth_image(d->dev))
 		mv_record(d, g, vsg, decl, vbv, &ibv, base_vertex, start_index, prim_count, &vp, &st);
-	ID3D12GraphicsCommandList_DrawIndexedInstanced(d->list, prim_count * 3, 1, start_index, base_vertex, 0);
+	NQ_DrawIndexedInstanced(d->list, prim_count * 3, 1, start_index, base_vertex, 0);
 	d->n_draws++;
 	return 1;
 }
 
 int nd_draw_indexed(nd *d, ng_state *g, int base_vertex, unsigned start_index, unsigned prim_count)
 {
+	nq_resume(); // (the submit thread: recording again after a direct use of the list; only here, where nothing up the stack holds the list itself)
 	{ // a Bink movie's draw on a screen of another shape: letterboxed / pillarboxed (natfilm.h)
 		unsigned mw, mh;
 		// (not a movie a level plays on things in the world, drawn with the depth test on: Just Like Old Times' control room TVs, see native.c bink_is_movie_quad)
@@ -1947,7 +1949,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 		if (ss > 1 && ds == 1 && whole) {
 			barrier_cur(d, s_img, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
 			barrier_cur(d, d_img, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-			ID3D12GraphicsCommandList_ResolveSubresource(d->list, nat12_image_res(d_img), 0, nat12_image_res(s_img), 0, unorm_of(sfmt));
+			NQ_ResolveSubresource(d->list, nat12_image_res(d_img), 0, nat12_image_res(s_img), 0, unorm_of(sfmt));
 			return 1;
 		}
 		if (ss == ds) {
@@ -1959,7 +1961,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 			b.pResource = nat12_image_res(s_img);
 			b.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 			D3D12_BOX box = {(UINT)sr->left, (UINT)sr->top, 0, (UINT)sr->right, (UINT)sr->bottom, 1};
-			ID3D12GraphicsCommandList_CopyTextureRegion(d->list, &a, (UINT)dr->left, (UINT)dr->top, 0, &b, whole ? NULL : &box);
+			NQ_CopyTextureRegion(d->list, &a, (UINT)dr->left, (UINT)dr->top, 0, &b, whole ? NULL : &box);
 			return 1;
 		}
 	}
@@ -1987,11 +1989,11 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 	barrier_cur(d, s_img, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 	barrier_cur(d, d_img, D3D12_RESOURCE_STATE_RENDER_TARGET);
 	D3D12_CPU_DESCRIPTOR_HANDLE rtv = nat12_image_rtv(d_img, 0);
-	ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, 1, &rtv, FALSE, NULL);
-	ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
+	NQ_OMSetRenderTargets(d->list, 1, &rtv, FALSE, NULL);
+	NQ_SetPipelineState(d->list, pso);
 	d->pso_cur = pso;
-	ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, va);
-	ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, va);
+	NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, va);
+	NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, va);
 	d->cb_vs_va = d->cb_ps_va = 0; // the draw path binds its own constants again
 	d->cb_vs_n = d->cb_ps_n = 0;
 	D3D12_CPU_DESCRIPTOR_HANDLE cpu;
@@ -2004,7 +2006,7 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 		ID3D12Device_CopyDescriptorsSimple(d->d3d, 1, one, i == 0 ? nat12_image_srv(s_img, 0) : nat12_null_srv(d->dev), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}
 	d->srv_table_valid = 0;
-	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SRV, gpu);
+	NQ_SetGraphicsRootDescriptorTable(d->list, RS_SRV, gpu);
 	const int lk = linear ? 1 : 0;
 	if (!d->blit_smp_ok[lk]) {
 		D3D12_SAMPLER_DESC sd = {0};
@@ -2024,14 +2026,14 @@ int nd_stretch(nd *d, nat_image *src, const nd_rect *sr, nat_image *dst, const n
 		nat12_sampler_full(d->dev);
 		return nd_stretch(d, src, sr, dst, dr, linear);
 	}
-	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SMP, sg);
+	NQ_SetGraphicsRootDescriptorTable(d->list, RS_SMP, sg);
 	d->smp_last_key = 0;
 	D3D12_VIEWPORT vp = {(float)dr->left, (float)dr->top, (float)(dr->right - dr->left), (float)(dr->bottom - dr->top), 0, 1};
 	D3D12_RECT sc = {0, 0, (LONG)dw, (LONG)dh};
-	ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &vp);
-	ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
-	ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	ID3D12GraphicsCommandList_DrawInstanced(d->list, 3, 1, 0, 0);
+	NQ_RSSetViewports(d->list, 1, &vp);
+	NQ_RSSetScissorRects(d->list, 1, &sc);
+	NQ_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	NQ_DrawInstanced(d->list, 3, 1, 0, 0);
 	bind_cache_reset(d);
 	return 1;
 }
@@ -2170,23 +2172,23 @@ static int ssao_pass12(nd *d, int pass, int ms, nat_image *target, const nd_rect
 		ID3D12Device_CopyDescriptorsSimple(d->d3d, 1, one, i < 3 && src[i] ? nat12_image_srv(src[i], 0) : nat12_null_srv(d->dev), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 	}
 	D3D12_CPU_DESCRIPTOR_HANDLE rtv = nat12_image_rtv(target, 0);
-	ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, 1, &rtv, FALSE, NULL);
-	ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
+	NQ_OMSetRenderTargets(d->list, 1, &rtv, FALSE, NULL);
+	NQ_SetPipelineState(d->list, pso);
 	d->pso_cur = pso;
-	ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, va);
-	ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, va);
+	NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, va);
+	NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, va);
 	d->cb_vs_va = d->cb_ps_va = 0; // the draw path binds its own constants again
 	d->cb_vs_n = d->cb_ps_n = 0;
 	d->srv_table_valid = 0;
-	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SRV, gpu);
-	ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(d->list, RS_SMP, sg);
+	NQ_SetGraphicsRootDescriptorTable(d->list, RS_SRV, gpu);
+	NQ_SetGraphicsRootDescriptorTable(d->list, RS_SMP, sg);
 	d->smp_last_key = 0;
 	D3D12_VIEWPORT vp = {(float)r->left, (float)r->top, (float)(r->right - r->left), (float)(r->bottom - r->top), 0, 1};
 	D3D12_RECT sc = {0, 0, (LONG)tw, (LONG)th};
-	ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &vp);
-	ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
-	ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	ID3D12GraphicsCommandList_DrawInstanced(d->list, 3, 1, 0, 0);
+	NQ_RSSetViewports(d->list, 1, &vp);
+	NQ_RSSetScissorRects(d->list, 1, &sc);
+	NQ_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	NQ_DrawInstanced(d->list, 3, 1, 0, 0);
 	bind_cache_reset(d);
 	return 1;
 }
@@ -2377,10 +2379,10 @@ static void mv_record(nd *d, const ng_state *g, nd_shader *vsg, const nd_decl *d
 				b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 				b.Transition.StateBefore = MV.hist_state[v][h];
 				b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
-				ID3D12GraphicsCommandList_ResourceBarrier(d->list, 1, &b);
+				NQ_ResourceBarrier(d->list, 1, &b);
 				MV.hist_state[v][h] = D3D12_RESOURCE_STATE_COPY_DEST;
 			}
-			ID3D12GraphicsCommandList_CopyBufferRegion(d->list, MV.hist[v][h], at, vres, src, bytes);
+			NQ_CopyBufferRegion(d->list, MV.hist[v][h], at, vres, src, bytes);
 			MV.hist_used[v][h] = at + bytes;
 			r->hist_off = at;
 			r->hist_ok = 1;
@@ -2587,15 +2589,15 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 			if (!drawn) {
 				static const float none[4] = {32768.0f, 32768.0f, 0.0f, 0.0f};
 				const D3D12_RECT cr = {rect[0], rect[1], rect[2], rect[3]};
-				ID3D12GraphicsCommandList_ClearRenderTargetView(d->list, rtv, none, 1, &cr);
+				NQ_ClearRenderTargetView(d->list, rtv, none, 1, &cr);
 			}
-			ID3D12GraphicsCommandList_OMSetRenderTargets(d->list, 1, &rtv, FALSE, &dsv);
+			NQ_OMSetRenderTargets(d->list, 1, &rtv, FALSE, &dsv);
 			dsvf = nat12_image_dsv_format(ds);
-			ID3D12GraphicsCommandList_SetGraphicsRootSignature(d->list, d->root);
-			ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, pva);
-			ID3D12GraphicsCommandList_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+			NQ_SetGraphicsRootSignature(d->list, d->root);
+			NQ_SetGraphicsRootConstantBufferView(d->list, RS_PS_B3, pva);
+			NQ_IASetPrimitiveTopology(d->list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			const D3D12_RECT sc = {rect[0], rect[1], rect[2], rect[3]};
-			ID3D12GraphicsCommandList_RSSetScissorRects(d->list, 1, &sc);
+			NQ_RSSetScissorRects(d->list, 1, &sc);
 			gen = nat12_list_generation(dev);
 		}
 		state11_t vst;
@@ -2622,18 +2624,18 @@ int nd_object_motion(nat_device *dev, int view, const long rect[4], const double
 			const unsigned hv[4] = {r->first, best->stride | (best->f4 ? 0x80000000u : 0), best->posoff, (unsigned)best->hist_off};
 			memcpy(cp + 64, hv, sizeof(hv));
 		}
-		ID3D12GraphicsCommandList_SetPipelineState(d->list, pso);
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, r->cb_vs);
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, r->cb_ints);
-		ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(d->list, RS_VS_B2, cva);
+		NQ_SetPipelineState(d->list, pso);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B0, r->cb_vs);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B1, r->cb_ints);
+		NQ_SetGraphicsRootConstantBufferView(d->list, RS_VS_B2, cva);
 		if (skinned) {
-			ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(d->list, RS_VS_T15, ID3D12Resource_GetGPUVirtualAddress(MV.hist[view][hp]));
+			NQ_SetGraphicsRootShaderResourceView(d->list, RS_VS_T15, ID3D12Resource_GetGPUVirtualAddress(MV.hist[view][hp]));
 			MV.skinned++;
 		}
-		ID3D12GraphicsCommandList_RSSetViewports(d->list, 1, &r->vp);
-		ID3D12GraphicsCommandList_IASetVertexBuffers(d->list, 0, 4, r->vbv);
-		ID3D12GraphicsCommandList_IASetIndexBuffer(d->list, &r->ibv);
-		ID3D12GraphicsCommandList_DrawIndexedInstanced(d->list, r->prim_count * 3, 1, r->start_index, r->base_vertex, 0);
+		NQ_RSSetViewports(d->list, 1, &r->vp);
+		NQ_IASetVertexBuffers(d->list, 0, 4, r->vbv);
+		NQ_IASetIndexBuffer(d->list, &r->ibv);
+		NQ_DrawIndexedInstanced(d->list, r->prim_count * 3, 1, r->start_index, r->base_vertex, 0);
 		drawn++;
 	}
 	if (drawn) {

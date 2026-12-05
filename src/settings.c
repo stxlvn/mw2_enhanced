@@ -49,6 +49,7 @@ static int keepads_on = 1;
 static int d3d9ex_on = 0;
 static int directx11_on = 0;
 static int directx12_on = 0;
+static int dx12thread_on = 1;
 static int lowlatency_on = 0;
 static int aniso_level = 0;
 static int atoc_on = 1, msaa_force = 0;
@@ -275,6 +276,9 @@ void settings_load(void)
 	d3d9ex_on = GetPrivateProfileIntA("display", "d3d9ex", 0, path) != 0;
 	directx11_on = GetPrivateProfileIntA("display", "directx11", 0, path) != 0 || getenv("MW2COOP_NATIVE11") != NULL;
 	directx12_on = GetPrivateProfileIntA("display", "directx12", 0, path) != 0 || getenv("MW2COOP_NATIVE12") != NULL;
+	dx12thread_on = GetPrivateProfileIntA("display", "dx12thread", 1, path) != 0;
+	if (getenv("MW2COOP_DX12THREAD")) // (QA: the A/B of the submit thread without touching settings.ini)
+		dx12thread_on = atoi(getenv("MW2COOP_DX12THREAD")) != 0;
 	lowlatency_on = GetPrivateProfileIntA("display", "lowlatency", 0, path) != 0;
 	hdr_on = GetPrivateProfileIntA("display", "hdr", 0, path) != 0;
 	hdr_white = (int)GetPrivateProfileIntA("display", "hdr_white", 200, path);
@@ -537,6 +541,11 @@ int settings_directx11(void)
 int settings_directx12(void)
 {
 	return directx12_on;
+}
+
+int settings_dx12thread(void)
+{
+	return dx12thread_on;
 }
 
 int settings_lowlatency(void)

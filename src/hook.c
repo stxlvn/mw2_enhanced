@@ -127,6 +127,50 @@ uint8_t *hook_page_near(const uint8_t *where)
 	return NULL;
 }
 
+// hook_function for a function whose first whole instructions are shorter than the 14-byte absolute jump: a 5-byte relative jump at the target leads to a stub page
+// within +-2 GB that jumps on to the replacement; the trampoline is the first `len` (5 or more) bytes and a jump back to target + len. A target aligned to 8 bytes gets its
+// jump in one 8-byte store, so a thread that runs the function while it is patched sees the old bytes or the new ones (the game's threads already run when the mod's hooks
+// go in); the bytes from `len` to 8 stay as they were.
+int hook_function_near(uint8_t *target, const uint8_t *expected, size_t len, void *replacement, void **original)
+{
+	if (len < 5 || len > 8 || !site_readable(target, 8) || memcmp(target, expected, len) != 0)
+		return 0;
+	if (addr_in_scratch(target)) {
+		log_printf("hook: a jump to %p was not written: its place was not found in this build", replacement);
+		return 0;
+	}
+	uint8_t *page = hook_page_near(target);
+	if (!page)
+		return 0;
+	hook_jump_bytes(page, replacement);
+	DWORD old;
+	if (!VirtualProtect(page, 0x1000, PAGE_EXECUTE_READ, &old))
+		return 0;
+	const int64_t to_stub = (int64_t)(page - (target + 5));
+	if (to_stub > INT32_MAX || to_stub < INT32_MIN)
+		return 0;
+	uint8_t *trampoline = make_trampoline(target, len);
+	if (!trampoline)
+		return 0;
+	*original = trampoline; // before the patch, not after it
+	uint8_t patch[8];
+	memcpy(patch, target, 8);
+	memset(patch, 0xcc, len);
+	patch[0] = 0xe9;
+	const int32_t rel = (int32_t)to_stub;
+	memcpy(patch + 1, &rel, 4);
+	VirtualProtect(target, 8, PAGE_EXECUTE_READWRITE, &old);
+	if (((uintptr_t)target & 7) == 0) {
+		LONG64 q;
+		memcpy(&q, patch, 8);
+		InterlockedExchange64((volatile LONG64 *)target, q);
+	} else
+		memcpy(target, patch, 8);
+	VirtualProtect(target, 8, old, &old);
+	FlushInstructionCache(GetCurrentProcess(), target, 8);
+	return 1;
+}
+
 int hook_call(uint8_t *site, void *replacement, void **original)
 {
 	if (!site_readable(site, 5))

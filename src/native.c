@@ -2478,9 +2478,13 @@ static int spin_wait_on(void)
 	return on;
 }
 static int workers_done_pred(void);
+static void (*engine_wait_orig)(int (*)(void)); // the engine's wait loop when enginespin has hooked it (its trampoline)
 static void engine_wait(int (*pred)(void)) // the engine's own wait loop, with its sleeps
 {
-	((void (*)(int (*)(void)))(base + M11_RT_WAIT))(pred);
+	if (engine_wait_orig)
+		engine_wait_orig(pred);
+	else
+		((void (*)(int (*)(void)))(base + M11_RT_WAIT))(pred);
 }
 // QA ([native] spinlog=1): the waits by what they wait for (their predicate), every 5 s: how many did wait, their time in total and the longest, how many of them went
 // on to the engine's sleeping wait, the jobs this thread ran meanwhile, and for the workers' wait the command types that were in a thread's hands when it began to idle.
@@ -2535,8 +2539,12 @@ static void spin_note(int (*pred)(void), unsigned long long cycles, int slept, u
 		for (int t = 0; t <= 20 && tl < 140; t++)
 			if (spin_stat[i].types[t])
 				tl += snprintf(types + tl, sizeof(types) - (size_t)tl, " %d:%u", t, spin_stat[i].types[t]);
-		log_printf("native: spinlog 5 s: wait %s: %u waits, %.1f ms in total (%.3f each), longest %.2f ms, %u slept in the engine's wait, %u jobs run meanwhile%s%s",
-			   spin_stat[i].pred == workers_done_pred ? "for the workers" : spin_stat[i].pred == rt_frames_done ? "for the render thread (frames done)" : "for the render thread (idle / other)",
+		char who[64];
+		if ((uint8_t *)(uintptr_t)spin_stat[i].pred >= base && (uint8_t *)(uintptr_t)spin_stat[i].pred < base + 0x8000000) // raw-ok: QA log, a bound above the image (an engine wait's predicate gets its rva)
+			snprintf(who, sizeof(who), "of the engine (predicate exe+%llx)", (unsigned long long)((uint8_t *)(uintptr_t)spin_stat[i].pred - base));
+		else
+			lstrcpynA(who, spin_stat[i].pred == workers_done_pred ? "for the workers" : spin_stat[i].pred == rt_frames_done ? "for the render thread (frames done)" : "for the render thread (idle / other)", sizeof(who));
+		log_printf("native: spinlog 5 s: wait %s: %u waits, %.1f ms in total (%.3f each), longest %.2f ms, %u slept in the engine's wait, %u jobs run meanwhile%s%s", who,
 			   spin_stat[i].n, (double)spin_stat[i].cycles / per_ms, spin_stat[i].n ? (double)spin_stat[i].cycles / per_ms / spin_stat[i].n : 0.0, (double)spin_stat[i].longest / per_ms,
 			   spin_stat[i].slept, spin_stat[i].jobs, types[0] ? "; types in hand:" : "", types);
 		int (*keep)(void) = spin_stat[i].pred;
@@ -2616,6 +2624,25 @@ static int workers_done_pred(void) // no worker command of the front end's types
 		if (n[t * 0x20] > 0)
 			return 0;
 	return 1;
+}
+// The engine's own waits without their sleeps ([native] enginespin, default 1 where spinwait is on: six logical processors or more). The game waits in M11_RT_WAIT
+// (rva 0x301e0) wherever a thread needs another's work done: in the plain game the main thread once or twice a frame (from rva 0x11b00: the render thread's frame and
+// the front end's workers), the render thread for the main thread's next frame (0x45740, 0x45800). The loop sleeps 1 ms on its event when it finds nothing to run, and
+// Windows rounds that up to its timer's tick (see spin_wait). The function now goes through spin_wait: the same work, no sleep for spinms ms, then the engine's own loop
+// through the trampoline. A profile of dcemp before it (2026-12-05, where the threads stand, DirectX 9): the main thread stood 200-265 ms a second in that sleep.
+static void engine_wait_hook(int (*pred)(void))
+{
+	spin_wait(pred);
+}
+static void engine_spin_install(void)
+{
+	static const uint8_t wait_start[6] = {0x40, 0x55, 0x48, 0x83, 0xec, 0x30}; // push rbp; sub rsp, 0x30 (then mov rbp, rcx; call rbp; a relative jne)
+	if (!cfg("enginespin", 1) || !spin_wait_on() || !addr_resolved(0x301e0))
+		return;
+	if (hook_function_near(base + M11_RT_WAIT, wait_start, sizeof(wait_start), (void *)engine_wait_hook, (void **)&engine_wait_orig))
+		log_printf("native: enginespin: the engine's waits run without their 1 ms sleeps (spinms %d)", cfg("spinms", 3));
+	else
+		log_printf("native: enginespin: the engine's wait loop is not as expected: its waits keep their sleeps");
 }
 #endif
 #ifdef _WIN64
@@ -12408,6 +12435,7 @@ void native_install(void)
 		readlog_start();
 	if (cfg("sleeplog", 0))
 		sleeplog_start();
+	engine_spin_install();
 	skin_helpers_install();
 	vid_restart_install();
 	if (cfg("treelog", 0) && cfg("players", 0) < 2 && !jhook_function(base + XR(0x2bb0), dobj_add_bytes, sizeof(dobj_add_bytes), dobj_add_hook, (void **)&dobj_add_original))

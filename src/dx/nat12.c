@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include "nat12x.h"
+#include "nat12q.h"
 #include "../log.h"
 #include "../fpslog.h"
 
@@ -228,7 +229,8 @@ struct nat_device {
 };
 
 ID3D12Device *nat12_device(nat_device *d) { return d->dev; }
-ID3D12GraphicsCommandList *nat12_list(nat_device *d) { return d->list; }
+ID3D12GraphicsCommandList *nat12_list(nat_device *d) { nq_drain(); return d->list; } // (the caller uses the list directly: the submit thread's queue is replayed first)
+ID3D12GraphicsCommandList *nat12_list_q(nat_device *d) { return d->list; } // (for natdraw12, whose calls go through the NQ_ macros: no drain)
 unsigned nat12_list_generation(const nat_device *d) { return d->list_gen; }
 unsigned long long nat12_pending_value(const nat_device *d) { return d->pending; }
 unsigned long long nat12_completed_value(nat_device *d) { return ID3D12Fence_GetCompletedValue(d->fence); }
@@ -283,6 +285,7 @@ static void begin_list(nat_device *d)
 	d->ring_off = 0;
 	d->ring_seg = (UINT64)d->fidx * (d->ring_size / NAT12_FRAMES);
 	d->gsrv_off = 0;
+	nq_resume(); // (the submit thread: the reset list is recorded through the queue again)
 }
 
 void nat12_invalidate_state(nat_device *d)
@@ -296,7 +299,7 @@ void nat12_set_heaps(nat_device *d)
 	if (d->heaps_set)
 		return;
 	ID3D12DescriptorHeap *h[2] = {d->gsrv.heap, d->gsmp.heap};
-	ID3D12GraphicsCommandList_SetDescriptorHeaps(d->list, 2, h);
+	NQ_SetDescriptorHeaps(d->list, 2, h);
 	d->heaps_set = 1;
 }
 
@@ -361,7 +364,7 @@ void nat12_gpu_mark(nat_device *d, const char *key)
 {
 	if (!ts_active(d) || TS.n >= TS_MAX - 1)
 		return;
-	ID3D12GraphicsCommandList_EndQuery(d->list, TS.heap, D3D12_QUERY_TYPE_TIMESTAMP, TS.n);
+	NQ_EndQuery(d->list, TS.heap, D3D12_QUERY_TYPE_TIMESTAMP, TS.n);
 	snprintf(TS.key[TS.n], sizeof(TS.key[0]), "%s", key);
 	TS.n++;
 }
@@ -462,6 +465,7 @@ void nat12_qa_cpu_add(int part, long long ticks)
 static void upload_gpu_wait(nat_device *d);
 static void submit(nat_device *d, int wait_idle)
 {
+	nq_drain(); // (the submit thread replays what is queued: from here the list is used directly)
 	// An occlusion query begun in this list and not ended yet (a flush in the middle of a frame: the frame's constants or image tables ran out) is ended here, in the same list:
 	// Direct3D 12 wants a query's begin and end in one command list, and the end that came later in the next list made the list invalid and the device was removed with
 	// DXGI_ERROR_INVALID_CALL (QA 2026-12-01, Favela in the split screen, which since that day's build fix has one present per engine frame: twice the frame's allocations
@@ -524,6 +528,7 @@ void nat12_kick(nat_device *d)
 	d->list_gen++;
 	d->cmds = 0;
 	d->heaps_set = 0;
+	nq_resume();
 	QAC.kicks++;
 }
 
@@ -1177,7 +1182,7 @@ void nat12_image_transition(nat_device *d, nat_image *i, D3D12_RESOURCE_STATES s
 	b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 	b.Transition.StateBefore = i->state;
 	b.Transition.StateAfter = state;
-	ID3D12GraphicsCommandList_ResourceBarrier(d->list, 1, &b);
+	NQ_ResourceBarrier(d->list, 1, &b);
 	d->cmds = 1;
 	i->state = state;
 }
@@ -1507,6 +1512,18 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 		return 0;
 	}
 	fill_caps(d);
+	{ // the submit thread wants a processor of its own: six logical processors or more for the process (as the mod's spinning waits)
+		DWORD_PTR proc = 0, sys = 0;
+		int cpus = 0;
+		if (GetProcessAffinityMask(GetCurrentProcess(), &proc, &sys))
+			for (; proc; proc &= proc - 1)
+				cpus++;
+		if (p->submit_thread && cpus >= 6 && nq_start(d->list)) {
+			if (nat_log_hook)
+				nat_log_hook("native12: the command list's calls are replayed on a thread of their own ([display] dx12thread=1, %d logical processors)", cpus);
+		} else if (p->submit_thread && nat_log_hook)
+			nat_log_hook("native12: no submit thread (%d logical processors for the game, it wants 6 or more)", cpus);
+	}
 	begin_list(d);
 	if (nat_log_hook)
 		nat_log_hook("native: Direct3D 12 device (%u samples, %u back buffers)", d->samples, (unsigned)NAT12_FRAMES);
@@ -1529,6 +1546,7 @@ void nat_destroy(nat_device *d)
 {
 	if (!d)
 		return;
+	nq_stop(); // (replays what is left and ends the submit thread)
 	if (d->swap && d->fullscreen_set)
 		IDXGISwapChain3_SetFullscreenState(d->swap, FALSE, NULL);
 	if (d->queue && d->list && d->fence) {
@@ -1597,7 +1615,7 @@ void nat_get_size(const nat_device *d, unsigned *w, unsigned *h)
 	*h = d->p.height;
 }
 void *nat_d3d_device(nat_device *d) { return d->dev; }
-void *nat_d3d_context(nat_device *d) { return d->list; }
+void *nat_d3d_context(nat_device *d) { nq_drain(); return d->list; } // (used directly: the queue is replayed first)
 
 void nat_scene_resolve(nat_device *d)
 {
@@ -1605,7 +1623,7 @@ void nat_scene_resolve(nat_device *d)
 		return;
 	nat12_image_transition(d, d->scene, D3D12_RESOURCE_STATE_RESOLVE_SOURCE);
 	nat12_image_transition(d, d->resolved, D3D12_RESOURCE_STATE_RESOLVE_DEST);
-	ID3D12GraphicsCommandList_ResolveSubresource(d->list, d->resolved->res, 0, d->scene->res, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+	NQ_ResolveSubresource(d->list, d->resolved->res, 0, d->scene->res, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 	nat12_image_transition(d, d->resolved, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
@@ -1617,7 +1635,7 @@ static void barrier_res(nat_device *d, ID3D12Resource *r, D3D12_RESOURCE_STATES 
 	rb.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 	rb.Transition.StateBefore = a;
 	rb.Transition.StateAfter = b;
-	ID3D12GraphicsCommandList_ResourceBarrier(d->list, 1, &rb);
+	NQ_ResourceBarrier(d->list, 1, &rb);
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ HDR
@@ -1838,6 +1856,7 @@ static int pass12(nat_device *d, int kind, nat_image *src, const float *k, unsig
 // 0 when nothing could be done.
 static int up_stage(nat_device *d, int view, const long rect_in[4])
 {
+	nq_drain(); // (the upscalers record into the list directly)
 	if (!d->up_on)
 		return 0;
 	nat_image *src = d->scene;
@@ -2005,6 +2024,7 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 static void qa_hitch_present(nat_device *d); // (QA, MW2COOP_HITCHLOG: below, by the shaders)
 int nat_present(nat_device *d)
 {
+	nq_drain(); // (the final passes and the present use the list directly)
 	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
 	nc_frame_tick(); // (natcache.h: a level's load that waits for the shaders, then for the pipelines queued here)
@@ -2025,6 +2045,13 @@ int nat_present(nat_device *d)
 			nat_log_hook("native12: in %.0f s: %u submissions without a wait (polls from another thread: %ld), %u sampler heap switches, %u sampler heap flushes; static buffers put in "
 				     "video memory since the start: %ld (%lld MB), left in system memory: %ld", (double)(now - t0) / 1000.0, QAC.kicks, (long)QAC.offthread_polls, QAC.heap_switches, QAC.heap_flushes,
 				     (long)d->vram_buffers, (long long)(d->vram_bytes >> 20), (long)d->vram_refused);
+			if (nq_running()) {
+				unsigned long long recs, drains;
+				double drain_ms;
+				nq_stats(&recs, &drains, &drain_ms);
+				nat_log_hook("native12: submit thread: %llu calls replayed (%.0f a frame), %llu waits for the replay (%.1f a frame), %.3f ms of waiting a frame", recs,
+					     QAC.presents ? (double)recs / QAC.presents : 0.0, drains, QAC.presents ? (double)drains / QAC.presents : 0.0, QAC.presents ? drain_ms / QAC.presents : 0.0);
+			}
 			if (d->up_on && QAC.presents) {
 				LARGE_INTEGER f;
 				QueryPerformanceFrequency(&f);
@@ -2211,7 +2238,7 @@ void nat_query_destroy(nat_query *q)
 		return;
 	nat_device *d = q->dev;
 	if (q->open) { // its begin is in the current list: the end goes there too (a begin without an end makes the list invalid, review 2026-12-01)
-		ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+		NQ_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
 		for (unsigned i = 0; i < d->qopen_n; i++)
 			if (d->qopen[i] == q) {
 				d->qopen[i] = d->qopen[--d->qopen_n];
@@ -2228,7 +2255,7 @@ void nat_query_begin(nat_query *q)
 {
 	nat_device *d = q->dev;
 	if (q->occlusion && q->slot) {
-		ID3D12GraphicsCommandList_BeginQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+		NQ_BeginQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
 		q->forced = 0;
 		if (!q->open && d->qopen_n < sizeof(d->qopen) / sizeof(d->qopen[0])) {
 			q->open = 1;
@@ -2253,7 +2280,7 @@ void nat_query_end(nat_query *q)
 					break;
 				}
 		}
-		ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+		NQ_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
 		if (d->qended_n == d->qended_cap) {
 			d->qended_cap = d->qended_cap ? d->qended_cap * 2 : 64;
 			d->qended = realloc(d->qended, d->qended_cap * sizeof(*d->qended));
@@ -2277,7 +2304,7 @@ void nat_query_end(nat_query *q)
 // a query still open when its list is submitted: ended in that list, resolved with its other ended queries, its value that list's
 void nat12_query_force_end(nat_device *d, nat_query *q)
 {
-	ID3D12GraphicsCommandList_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
+	NQ_EndQuery(d->list, d->qheap, D3D12_QUERY_TYPE_OCCLUSION, q->slot - 1);
 	q->open = 0;
 	q->forced = 1;
 	q->value = d->pending;
@@ -3092,7 +3119,7 @@ int nat_image_download(nat_image *im, unsigned level, void **out, unsigned *pitc
 	sl.pResource = im->res;
 	sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	sl.SubresourceIndex = level;
-	ID3D12GraphicsCommandList_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
+	NQ_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
 	nat12_flush(d);
 	int ok = 0;
 	uint8_t *map = NULL;
@@ -3238,7 +3265,7 @@ int nat_read_pixel(nat_device *d, nat_image *im, unsigned x, unsigned y, uint32_
 	dst.PlacedFootprint = fp;
 	sl.pResource = src->res;
 	sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-	ID3D12GraphicsCommandList_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
+	NQ_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
 	nat12_flush(d);
 	int ok = 0;
 	uint8_t *map = NULL;
@@ -3291,7 +3318,7 @@ int nat_save_scene_bmp(nat_device *d, const char *path)
 	sl.pResource = src->res;
 	sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
 	sl.SubresourceIndex = 0;
-	ID3D12GraphicsCommandList_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
+	NQ_CopyTextureRegion(d->list, &dst, 0, 0, 0, &sl, NULL);
 	nat12_flush(d);
 	int ok = 0;
 	uint8_t *map = NULL;

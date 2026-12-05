@@ -49,6 +49,8 @@ int settings_d3d9ex(void);
 int settings_directx11(void);
 // settings.ini [display] directx12 (default 0, experimental): the same with the mod's native Direct3D 12 renderer (src/dx/nat12.c; MW2COOP_NATIVE12=1 for a test)
 int settings_directx12(void);
+// [display] dx12thread (default 1): the native Direct3D 12 renderer replays its command list's calls on a thread of their own (src/dx/nat12q.c); QA: MW2COOP_DX12THREAD=0/1
+int settings_dx12thread(void);
 // settings.ini [display] lowlatency (default 0): the native renderers queue one frame for the display instead of two (lower input latency, a little less smooth when the GPU is the limit)
 int settings_lowlatency(void);
 // settings.ini [display] aniso (default 0 = the game's own setting): 2, 4, 8 or 16 forces anisotropic filtering on the textures the game filters with mipmaps (native DirectX 11 / 12)

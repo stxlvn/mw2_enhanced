@@ -22,6 +22,7 @@ typedef struct {
 	unsigned out_width, out_height; // the swap chain's size when FSR 3 / DLSS upscale the picture (the Direct3D 12 renderer only; 0 = the size above; the Direct3D 11 renderer ignores them)
 	int low_latency; // one frame may be queued for the display (default two)
 	int msaa; // samples: 0 / 1 none, 2, 4, 8 (lowered to what the adapter supports)
+	int submit_thread; // Direct3D 12: the command list's calls are recorded and replayed on a thread of their own ([display] dx12thread; the Direct3D 11 renderer ignores it)
 } nat_params;
 
 // what the game reads from GetDeviceCaps / CheckDeviceFormat at start (0xef10, 0x10550) and the sizes it takes from the monitor (0x10260)

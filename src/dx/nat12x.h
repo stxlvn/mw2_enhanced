@@ -12,7 +12,8 @@
 
 // the device's command list of the frame being recorded (render thread only) and what a draw needs from the device
 ID3D12Device *nat12_device(nat_device *d);
-ID3D12GraphicsCommandList *nat12_list(nat_device *d);
+ID3D12GraphicsCommandList *nat12_list(nat_device *d); // waits for the submit thread's queue first (the caller uses the list directly)
+ID3D12GraphicsCommandList *nat12_list_q(nat_device *d); // the same list without the wait: only for calls through the NQ_ macros (nat12q.h)
 // bumps when the list was reset (a new frame or a flush): everything bound in a list must be bound again
 unsigned nat12_list_generation(const nat_device *d);
 // the fence value the next submission will signal (a resource used by commands recorded now is free when the fence has reached it)

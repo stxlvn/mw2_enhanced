@@ -341,6 +341,7 @@ int nbr_start(nbr *n, uint8_t *p)
 	np.fullscreen = RD_I32(p, 0xc) == 0;
 	np.vsync = RD_U8(RD_PTR(e, D_VSYNC), 0x10) != 0;
 	np.low_latency = settings_lowlatency();
+	np.submit_thread = settings_dx12thread();
 	np.hdr = settings_hdr(&np.hdr_white, &np.hdr_peak);
 	np.msaa = RD_I32(p, 0x28);
 	if (settings_msaa() > 0)

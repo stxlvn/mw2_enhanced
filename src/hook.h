@@ -35,4 +35,8 @@ int hook_call(uint8_t *site, void *replacement, void **original);
 #ifdef _WIN64
 // A fresh read-write page within +-2 GB of `where` (so that rip-relative displacements reach it), or NULL.
 uint8_t *hook_page_near(const uint8_t *where);
+
+// hook_function for a function whose first whole instructions before a relative one are shorter than the 14-byte jump: `len` 5 to 8 bytes (ending between two
+// instructions) are moved to the trampoline, and the target gets a 5-byte jump to a stub near it. Written in one 8-byte store when the target is aligned to 8.
+int hook_function_near(uint8_t *target, const uint8_t *expected, size_t len, void *replacement, void **original);
 #endif
