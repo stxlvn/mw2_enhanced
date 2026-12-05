@@ -123,23 +123,30 @@ static HRESULT STDMETHODCALLTYPE end_scene_hook(IDirect3DDevice9 *dev)
 	return end_scene_orig(dev);
 }
 
-// The device exists once the game window is up; its vtable (shared by every device of the class)
-// gets our EndScene the first time a shot is asked for.
+// The device exists once the game window is up; its vtable gets our EndScene the first time a shot is asked for. A vid_restart makes a new device, and its vtable is
+// not the old one (d3d9 of Windows 11: the device made after a vid_restart had another vtable, iw4x-sp test 2026-12-05): no shot was saved after one. The device's
+// vtable is looked at again at each request, and a new one is hooked (the old device is gone with its table).
+static void **hooked_vt;
 static int hook(void)
 {
-	if (end_scene_orig)
-		return 1;
 	IDirect3DDevice9 *dev = device_ptr();
 	if (!dev)
-		return 0;
+		return end_scene_orig != NULL;
 	void **vt = *(void ***)dev;
+	if (vt == hooked_vt)
+		return 1;
+	if (vt[VT_END_SCENE] == (void *)end_scene_hook) {
+		hooked_vt = vt;
+		return 1;
+	}
 	DWORD old;
 	if (!VirtualProtect(&vt[VT_END_SCENE], sizeof(void *), PAGE_READWRITE, &old))
-		return 0;
-	end_scene_orig = (end_scene_t)vt[VT_END_SCENE];
+		return end_scene_orig != NULL;
+	InterlockedExchangePointer((PVOID volatile *)&end_scene_orig, vt[VT_END_SCENE]);
 	vt[VT_END_SCENE] = (void *)end_scene_hook;
 	VirtualProtect(&vt[VT_END_SCENE], sizeof(void *), old, &old);
-	log_printf("shot: EndScene hooked");
+	log_printf("shot: EndScene hooked%s", hooked_vt ? " (a new device)" : "");
+	hooked_vt = vt;
 	return 1;
 }
 

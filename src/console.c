@@ -2195,6 +2195,45 @@ static void run_line(char *cmd)
 
 static HWND game_window;
 static WNDPROC game_proc;
+// The windows the console's procedure went into, each with the procedure it wraps there. The game makes a new window at a vid_restart, and the console thread's
+// search can meet an earlier one again: a window met again gets the console again only over the procedure it wrapped (the game set its own back), never over a
+// procedure someone else put over the console's, which calls the console's (an overlay's subclass): console -> overlay -> console -> ... ran the stack out on
+// the next message (a tester's log 2026-12-05, iw4x-sp after vid_restarts: 0xc00000fd; a window procedure at 53C7ACC0 over the console's on window A, the
+// search on window B, back on A, the console put over 53C7ACC0). Each window's messages go on to its own wrapped procedure.
+static struct {
+	HWND w;
+	WNDPROC prev;
+} console_wrapped[8];
+static WNDPROC console_wrapped_prev(HWND h)
+{
+	for (int i = 0; i < 8; i++)
+		if (console_wrapped[i].w == h)
+			return console_wrapped[i].prev;
+	return NULL;
+}
+static void console_wrapped_note(HWND h, WNDPROC prev)
+{
+	static int next;
+	int at = -1;
+	for (int i = 0; i < 8 && at < 0; i++)
+		if (console_wrapped[i].w == h)
+			at = i;
+	for (int i = 0; i < 8 && at < 0; i++)
+		if (!console_wrapped[i].w || !IsWindow(console_wrapped[i].w))
+			at = i;
+	if (at < 0)
+		at = next++ & 7;
+	console_wrapped[at].w = NULL;
+	MemoryBarrier();
+	console_wrapped[at].prev = prev;
+	MemoryBarrier();
+	console_wrapped[at].w = h;
+}
+static WNDPROC console_next_proc(HWND h) // the procedure the console wraps on this window (the game's, or one put there before the console)
+{
+	WNDPROC p = console_wrapped_prev(h);
+	return p ? p : game_proc;
+}
 static char console_settings_file[MAX_PATH];
 static HWND raw_mouse_target;
 static int raw_mouse_registration_owned;
@@ -6446,7 +6485,7 @@ static LRESULT CALLBACK console_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 		return 0;
 	}
 	if (msg == WM_ACTIVATE || msg == WM_ACTIVATEAPP) {
-		LRESULT result = CallWindowProcA(game_proc, h, msg, w, l);
+		LRESULT result = CallWindowProcA(console_next_proc(h), h, msg, w, l);
 		int active = msg == WM_ACTIVATE ? LOWORD(w) != WA_INACTIVE : (w != FALSE && GetForegroundWindow() == h);
 		console_focus_changed(h, active);
 		return result;
@@ -6455,18 +6494,18 @@ static LRESULT CALLBACK console_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 		LRESULT result;
 		if (w == SIZE_MINIMIZED)
 			console_focus_changed(h, 0);
-		result = CallWindowProcA(game_proc, h, msg, w, l);
+		result = CallWindowProcA(console_next_proc(h), h, msg, w, l);
 		if (w != SIZE_MINIMIZED)
 			console_focus_changed(h, GetForegroundWindow() == h);
 		return result;
 	}
 	if (msg == WM_KILLFOCUS) {
-		LRESULT result = CallWindowProcA(game_proc, h, msg, w, l);
+		LRESULT result = CallWindowProcA(console_next_proc(h), h, msg, w, l);
 		console_focus_changed(h, 0);
 		return result;
 	}
 	if (msg == WM_SETFOCUS) {
-		LRESULT result = CallWindowProcA(game_proc, h, msg, w, l);
+		LRESULT result = CallWindowProcA(console_next_proc(h), h, msg, w, l);
 		console_focus_changed(h, GetForegroundWindow() == h);
 		return result;
 	}
@@ -6754,7 +6793,7 @@ static LRESULT CALLBACK console_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 		case WM_INPUT: // Route raw mouse to the virtual cursor; keep keyboard input in WM_KEYDOWN/WM_CHAR.
 			if (console_handle_raw_input(h, (HRAWINPUT)l))
 				return DefWindowProcA(h, msg, w, l);
-			return CallWindowProcA(game_proc, h, msg, w, l);
+			return CallWindowProcA(console_next_proc(h), h, msg, w, l);
 		case WM_MOUSEHWHEEL:
 			if (!console_word_wrap && !InterlockedCompareExchange(&virtual_mouse_raw_seen, 0, 0))
 				console_hscroll_cells(((short)HIWORD(w) > 0 ? 1 : -1) * 6);
@@ -6770,7 +6809,7 @@ static LRESULT CALLBACK console_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 		InterlockedExchange(&ignore_tilde, 0);
 		return 0;
 	}
-	return CallWindowProcA(game_proc, h, msg, w, l);
+	return CallWindowProcA(console_next_proc(h), h, msg, w, l);
 }
 
 // The game stores Russian localized output as Windows-1251, independently of the Windows ACP.
@@ -6901,6 +6940,32 @@ static IDirect3DDevice9 *tex_device;
 static int tex_w, tex_h;
 static IDirect3DStateBlock9 *panel_state_block;
 static IDirect3DDevice9 *panel_state_device;
+
+// modtex.h modtex_device_gone (the main thread inside the game's next CreateDevice; the console draws in the Present hooks, which are out during a vid_restart, native.c)
+void console_device_gone(void)
+{
+	int n = 0;
+	if (tex) {
+		IDirect3DTexture9_Release(tex);
+		tex = NULL, n++;
+	}
+	tex_device = NULL;
+	tex_w = tex_h = 0;
+	if (panel_state_block) {
+		IDirect3DStateBlock9_Release(panel_state_block);
+		panel_state_block = NULL, n++;
+	}
+	panel_state_device = NULL;
+	if (console_cursor_texture) {
+		IDirect3DTexture9_Release(console_cursor_texture);
+		console_cursor_texture = NULL, n++;
+	}
+	console_cursor_texture_device = NULL;
+	console_cursor_texture_kind = -1;
+	InterlockedExchange(&dirty, 1);
+	if (n)
+		log_printf("console: %d Direct3D 9 object(s) on the old device let go before the new device is made", n);
+}
 
 enum {
 	PANEL_BRUSH_BACKGROUND,
@@ -9200,11 +9265,18 @@ void console_present(int via, void *devp)
 
 // ---------------------------------------------------------------- the setup
 
+// The game's window: the largest visible top-level window of the process, but not one of Direct3D 9's or iw4x-sp's own. While the game's window is minimized (its client
+// area 0 x 0) the largest was d3d9's 'D3DProxyWindow' or iw4x-sp's console window ('Modern Warfare 2 WinConsole'), and the console went into it: on the restore the
+// game's window was met again, under a procedure d3d9 had put over the console's (iw4x-sp, a tester's log 2026-12-05; see console_wrapped). Now the game's window stays
+// the console's while it is minimized.
 static BOOL CALLBACK find_window_cb(HWND h, LPARAM out)
 {
 	DWORD pid = 0;
 	GetWindowThreadProcessId(h, &pid);
 	if (pid != GetCurrentProcessId() || !IsWindowVisible(h) || GetWindow(h, GW_OWNER))
+		return TRUE;
+	char cls[64];
+	if (GetClassNameA(h, cls, sizeof(cls)) && (!lstrcmpA(cls, "D3DProxyWindow") || strstr(cls, "WinConsole")))
 		return TRUE;
 	RECT r;
 	GetClientRect(h, &r);
@@ -9818,24 +9890,27 @@ static DWORD WINAPI setup_thread(LPVOID unused)
 		// The console's window procedure goes in once per window. On the same window it goes in again only when the procedure is back to the one it wraps (the game set
 		// its own again): a procedure someone else put over it (the Steam or Discord overlay subclasses the window, and does it again after a device reset) still calls the
 		// console's. Putting the console over that one made it the console's "game_proc": console -> overlay -> console -> ... and the stack ran out on the next message
-		// (night audit CON-6; the Alt+Tab crash of 2026-11-05: stack overflow in gameoverlayrenderer64.dll after the device reset, repeating frames).
-		static HWND proc_window;
+		// (night audit CON-6; the Alt+Tab crash of 2026-11-05: stack overflow in gameoverlayrenderer64.dll after the device reset, repeating frames). The same holds for
+		// a window met again after another one (console_wrapped: the windows it went into, each with the procedure it wraps).
 		if (now) {
 			WNDPROC cur = (WNDPROC)GetWindowLongPtrA(now, GWLP_WNDPROC);
-			if (now != proc_window) {
+			WNDPROC wrapped = console_wrapped_prev(now);
+			if (!wrapped) { // a window the console has not gone into yet
 				if (cur != (WNDPROC)console_proc) {
+					console_wrapped_note(now, cur); // (before the swap: the window's messages find their procedure at once)
 					game_proc = (WNDPROC)SetWindowLongPtrA(now, GWLP_WNDPROC, (LONG_PTR)console_proc);
+					if (game_proc != cur) // (changed in between: the one really wrapped)
+						console_wrapped_note(now, game_proc);
 					log_printf("console: ready (device %p, window %p was %p, ` opens it)", (void *)dev, (void *)now, (void *)game_proc);
 				}
-				proc_window = now;
-			} else if (cur != (WNDPROC)console_proc) {
+			} else if (cur != (WNDPROC)console_proc) { // a window it went into before, this one or one met again (see console_wrapped)
 				static WNDPROC told;
-				if (cur == game_proc) {
+				if (cur == wrapped) {
 					SetWindowLongPtrA(now, GWLP_WNDPROC, (LONG_PTR)console_proc);
-					log_printf("console: the window's procedure was set back to the game's: the console's put in again");
+					log_printf("console: the window's procedure was set back to the game's: the console's put in again (window %p)", (void *)now);
 				} else if (told != cur) {
 					told = cur;
-					log_printf("console: another window procedure (%p) was put over the console's: left as it is", (void *)cur);
+					log_printf("console: another window procedure (%p) was put over the console's on window %p: left as it is", (void *)cur, (void *)now);
 				}
 			}
 			if (now != game_window && is_open)

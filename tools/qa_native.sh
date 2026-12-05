@@ -90,7 +90,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/close_test_copies
 } > "$A/mw2coop/commands.txt"
 # the window is made 1920x1080 at start: the config of the copy holds it (no vid_restart: it loses the mod's fonts)
 CFG=$A/players/config.cfg
-sed -i 's/^seta r_mode .*/seta r_mode "'"$RES"'"/; s/^seta r_customMode .*/seta r_customMode "'"$RES"'"/; s/^seta r_fullscreen .*/seta r_fullscreen "${MW2COOP_R_FULLSCREEN:-0}"/; s/^seta vid_xpos .*/seta vid_xpos "'"${MW2COOP_XPOS:-0}"'"/; s/^seta vid_ypos .*/seta vid_ypos "0"/' "$CFG"
+sed -i 's/^seta r_mode .*/seta r_mode "'"$RES"'"/; s/^seta r_customMode .*/seta r_customMode "'"$RES"'"/; s/^seta r_fullscreen .*/seta r_fullscreen "'"${MW2COOP_R_FULLSCREEN:-0}"'"/; s/^seta vid_xpos .*/seta vid_xpos "'"${MW2COOP_XPOS:-0}"'"/; s/^seta vid_ypos .*/seta vid_ypos "0"/' "$CFG"
 # MW2COOP_DISPLAYMODE: "fullscreen", "windowed (no border)" (borderless: the monitor's rectangle) or "windowed" (the default of these runs)
 sed -i 's/^seta r_displayMode .*/seta r_displayMode "'"${MW2COOP_DISPLAYMODE:-windowed}"'"/' "$CFG"
 rm -f "$A/mw2coop/mw2coop.log" "$A/mw2coop"/shots/m11-*.bmp

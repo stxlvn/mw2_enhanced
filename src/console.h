@@ -28,3 +28,4 @@ void console_present(int via, void *device);
 void console_qa_open(int open); // QA: opens / closes the panel without the key
 int console_native_frame(unsigned back_width, unsigned back_height, void (*show)(const uint32_t *bits, int w, int h, int repainted),
 			 void (*cursor)(const uint32_t *pixels, int w, int h, unsigned kind, const float rect[4]));
+void console_device_gone(void); // modtex.h modtex_device_gone: the console's textures and state block on the old Direct3D 9 device go

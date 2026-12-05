@@ -165,7 +165,8 @@ static int w_2f800(void) { InterlockedIncrement(&hits[43]); return ngfr_pending(
 static void w_10de0(void) { InterlockedIncrement(&hits[44]); nbr_init(&N); }
 static void w_noop(void) {}
 // the call of the scene's late 3D effects pass (rva 0x63680, the scene in rcx: dust, smoke, sparks, muzzle flashes over the lit world, depth test on) at 0x5c5bf in the scene's draw:
-// FSR 3's reactive mask is made from the view's picture before and after it (nat_fx_mark, natfsr3.c natfsr3_fx); a pass-through when FSR 3 is off
+// SSAO goes over the lit world before it (native.c native_fx_ssao: before the effects and the game's post passes, the blur among them), and FSR 3's reactive mask is made
+// from the view's picture before and after it (nat_fx_mark, natfsr3.c natfsr3_fx)
 static void (*fx_orig)(void *scene);
 static void w_fx_pass(void *scene)
 {
@@ -173,7 +174,9 @@ static void w_fx_pass(void *scene)
 	int view = -1;
 	if (N.created) {
 		extern int native_fx_view(long r[4]);
+		extern int native_fx_ssao(int view, const long r[4]);
 		view = native_fx_view(r);
+		native_fx_ssao(view, r);
 		if (!nat_fx_mark(N.dev, view, r, 0))
 			view = -1;
 	}

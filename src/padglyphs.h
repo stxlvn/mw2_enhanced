@@ -5,3 +5,4 @@
 void padglyphs_install(int (*pad_player)(int *tactical));
 
 extern int padglyphs_log;
+void padglyphs_device_gone(void); // modtex.h modtex_device_gone: the button pictures on the old Direct3D 9 device go; made again on the new one

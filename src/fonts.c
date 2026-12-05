@@ -1113,6 +1113,22 @@ static void free_jobs(FontJob *jobs, int count)
 	}
 }
 
+// The game's atlas textures the mod's atlas replaced in the image (the game lets go of the mod's one with its images): let go with the old device (fonts_device_gone).
+// Until 2026-12-05 they were never let go, and each kept its device alive.
+static void *replaced[8];
+static int replaced_n;
+static void fonts_keep_replaced(void *tex)
+{
+	if (natboot_active()) // (the native renderers' images outlive their devices: as before)
+		return;
+	if (replaced_n == 8) { // (eight atlases on one device: the oldest goes now, it is no longer drawn)
+		modtex_release(replaced[0]);
+		memmove(replaced, replaced + 1, 7 * sizeof(*replaced));
+		replaced_n--;
+	}
+	replaced[replaced_n++] = tex;
+}
+
 static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atlas_material)
 {
 	if (!load_faces()) {
@@ -1439,6 +1455,8 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 	if (yoff_clamped)
 		log_printf("fonts: %d glyphs have a vertical offset outside the game's glyph record range and were clamped", yoff_clamped);
 	free_jobs(jobs, njobs);
+	if (old_tex && old_tex != tex) // (the game lets go of what its image holds, the mod's atlas: its own goes with the device, fonts_device_gone)
+		fonts_keep_replaced(old_tex);
 	*(IDirect3DTexture9 **)image = tex;
 	*(uint16_t *)(image + IMAGE_DIMS) = (uint16_t)atlas_width;
 	*(uint16_t *)(image + IMAGE_DIMS + 2) = (uint16_t)atlas_h;
@@ -1469,6 +1487,16 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 	log_printf("fonts: %d fonts now use the mod's glyphs (bank.ttf, default.otf, defaultBold.otf)", njobs);
 	free_bitmaps();
 	free(unique);
+}
+
+void fonts_device_gone(void)
+{
+	const int n = replaced_n;
+	for (int i = 0; i < replaced_n; i++)
+		modtex_release(replaced[i]);
+	replaced_n = 0;
+	if (n)
+		log_printf("fonts: %d atlas texture(s) of the game the mod's replaced let go before the new device is made", n);
 }
 
 static void clear_patch_tracking(void)

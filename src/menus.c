@@ -1305,6 +1305,34 @@ static void selection_button_clear_text(uint8_t *item)
 	text_rect[0] = text_rect[1] = text_rect[2] = text_rect[3] = 0.0f;
 }
 
+// The copies of Quit take its state as it is at that moment. main_selection is often on the screen already when it is patched (players' logs: "visible 1 ... added 7"),
+// and with Quit under the pointer it has the focus and its hover background (onFocus: backcolor 0 0 0 1; leaveFocus puts alpha 0 back). The copies then kept that
+// black background for good: a label has no leaveFocus at all, and a button only loses it after it has had the focus once (a tester: black plates under all four
+// bottom buttons, 2026-12-05). A copy starts as Quit does at rest: no focus, the background's alpha 0. 1 when something was changed.
+static int selection_copy_rest(uint8_t *item, int label)
+{
+	static int qa_off = -1; // QA: MW2COOP_QA_NOREST=1 leaves the copies as they were made (the mutation check of this fix)
+	if (qa_off < 0)
+		qa_off = getenv("MW2COOP_QA_NOREST") != NULL;
+	if (qa_off)
+		return 0;
+	int changed = 0;
+	float *back = (float *)(item + ITEM_BACK_COLOR);
+	if (label ? (back[0] != 0.0f || back[1] != 0.0f || back[2] != 0.0f || back[3] != 0.0f) : back[3] != 0.0f) {
+		static LONG told;
+		if (InterlockedIncrement(&told) <= 4)
+			log_printf("menus: %s had a background (%.2f %.2f %.2f %.2f) taken from Quit: cleared", *(const char **)item ? *(const char **)item : "?", back[0], back[1], back[2],
+				   back[3]);
+		if (label)
+			back[0] = back[1] = back[2] = 0.0f;
+		back[3] = 0.0f;
+		changed = 1;
+	}
+	if (!label && (*(uint32_t *)(item + ITEM_DYNAMIC_FLAGS) & WINDOW_HASFOCUS))
+		*(uint32_t *)(item + ITEM_DYNAMIC_FLAGS) &= ~(uint32_t)WINDOW_HASFOCUS, changed = 1;
+	return changed;
+}
+
 // Clone the native Quit item as a background-only clickable button. Its own text is moved to a
 // companion decoration item at the same centered position, leaving all native hover/focus colors
 // and click styling on the clickable background.
@@ -1317,6 +1345,7 @@ static uint8_t *selection_menu_button(uint8_t *quit_style, uint8_t *action_sourc
 		return NULL;
 	*(const char **)item = name;
 	selection_button_clear_text(item);
+	selection_copy_rest(item, 0);
 	MenuEventHandlerSet *action = action_source ? *(MenuEventHandlerSet **)(action_source + ITEM_ACTION) : NULL;
 	MenuEventHandlerSet *accept = action_source ? *(MenuEventHandlerSet **)(action_source + ITEM_ACCEPT) : NULL;
 	if (!action)
@@ -1355,6 +1384,7 @@ static uint8_t *selection_menu_button_label(uint8_t *quit_style, uint8_t *parent
 	*(int *)(item + ITEM_DATA_TYPE) = 0;
 	*(uint32_t *)(item + ITEM_DYNAMIC_FLAGS) = WINDOW_VISIBLE;
 	*(uint32_t *)(item + ITEM_STATIC_FLAGS) |= WINDOW_FLAG_DECORATION;
+	selection_copy_rest(item, 1);
 	selection_button_label_position(item, screen_left, width);
 	return item;
 }
@@ -1392,6 +1422,7 @@ static int selection_button_label_state(uint8_t *item, const char *text)
 	uint32_t *static_flags = (uint32_t *)(item + ITEM_STATIC_FLAGS);
 	if (!(*static_flags & WINDOW_FLAG_DECORATION))
 		*static_flags |= WINDOW_FLAG_DECORATION, changed = 1;
+	changed |= selection_copy_rest(item, 1); // (labels made by an earlier patch of this instance, with the plate)
 	return changed;
 }
 
@@ -1484,6 +1515,13 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 		}
 	}
 
+	// QA (MW2COOP_QA_QUITHOVER=1): Quit as it is under the pointer while the copies are made (its hover background), as on a player's screen; put back after them
+	float *quit_back = (float *)(items[quit_at] + ITEM_BACK_COLOR), quit_back_was[4];
+	memcpy(quit_back_was, quit_back, sizeof(quit_back_was));
+	const int qa_hover = getenv("MW2COOP_QA_QUITHOVER") != NULL;
+	if (qa_hover)
+		quit_back[0] = quit_back[1] = quit_back[2] = 0.0f, quit_back[3] = 1.0f;
+
 	int added = 0;
 	if (missing) {
 		uint8_t **list = HeapAlloc(GetProcessHeap(), 0, (count + missing) * sizeof(*list));
@@ -1525,6 +1563,8 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 			layout_changed = 1;
 		}
 		layout_changed |= selection_button_position(button, button_left[i], button_width);
+		if (i < 3 && !(*(uint32_t *)(button + ITEM_DYNAMIC_FLAGS) & WINDOW_HASFOCUS)) // (a copy made by an earlier patch with Quit's hover background, selection_copy_rest)
+			layout_changed |= selection_copy_rest(button, 0);
 	}
 
 	int label_found[4], labels_missing = 0;
@@ -1571,6 +1611,8 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 		layout_changed |= selection_button_label_state(label, label_texts[i]);
 		layout_changed |= selection_button_label_position(label, button_left[i], button_width);
 	}
+	if (qa_hover)
+		memcpy(quit_back, quit_back_was, sizeof(quit_back_was));
 
 	int focus_hooks = patch_selection_focus_handlers(sel);
 

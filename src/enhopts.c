@@ -60,7 +60,6 @@
 #define ITEM_TYPE_YESNO 11
 #define ITEM_TYPE_MULTI 12
 #define ITEM_STYLE (ITEM_DYNAMIC_FLAGS - 0x18)      // windowDef_t: style, border, ownerDraw, ownerDrawFlags, borderSize, staticFlags (ints), then dynamicFlags
-#define ITEM_BACK_COLOR (ITEM_DYNAMIC_FLAGS + 0x18) // windowDef_t: dynamicFlags, nextTime, foreColor[4], backColor[4]
 #define WINDOW_STYLE_FILLED 1
 #define ITEM_RECT_CLIENT_ALIGN_H (ITEM_RECT_CLIENT_Y + 0x0c) // (rectClient's own alignment bytes: the UI's layout pass reads both sets, as in menus.c)
 #define ITEM_RECT_CLIENT_ALIGN_V (ITEM_RECT_CLIENT_Y + 0x0d)

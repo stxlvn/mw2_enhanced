@@ -169,6 +169,7 @@ void ng_bind_sampler(ng_state *s, const ng_ops *ops, unsigned slot, uint8_t samp
 	if (slot >= 16)
 		return;
 	s->tex[slot] = image;
+	s->tex_bound |= 1u << slot;
 	s->sampler_byte[slot] = sampler_byte;
 	const int srgb = image ? (RD_U8(image, 0xb) != 0) : 0;
 	s->sampler_word[slot] = state11_sampler_word(sampler_byte, srgb, ops->filter_table);
@@ -251,6 +252,7 @@ void ng_select_pass(ng_state *s, const ng_ops *ops, void *input, void *state, un
 	// (the game's own functions read these two fields right afterwards, so they are always written)
 	RD_PTR(state, NG_ST_PASS) = pass;
 	RD_U32(state, NG_ST_PASS_INDEX) = pass_index;
+	s->tex_bound = 0; // (the pass's samplers are bound after this: its stable arguments below, its per-object ones by the draw)
 	const uint8_t *tbl = RD_PTR(mat, NG_MAT_STATEBITS);
 	const unsigned first = RD_U8(mat, NG_MAT_FIRST_STATE + (unsigned)RD_I32(state, NG_ST_TECH_TYPE)) + pass_index;
 	const uint32_t w0 = RD_U32(tbl, first * 8), w1 = RD_U32(tbl, first * 8 + 4);

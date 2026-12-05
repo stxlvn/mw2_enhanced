@@ -33,3 +33,12 @@ void modtex_snapshot_take(modtex_snapshot_t *s, const void *material, const void
 int modtex_snapshot_differs(const modtex_snapshot_t *s, const void *material, const void *table, const void *image);
 // the largest texture the renderer takes (0 when it cannot say)
 void modtex_max_size(void *tex, int *w, int *h);
+
+// The game let go of its Direct3D 9 device and is about to make the next one (d3dcap.c, before each CreateDevice after the first): every texture and state block the mod
+// made on the old device is let go here, and each builder makes its own again on the new device. Until 2026-12-05 they were let go only when the builders made
+// them again, after the new device was there: the old device lived on with their references (the logo's two pictures, the About page's icons, the gamepad
+// pictures, the game's font atlas the mod's replaced, the console's textures: 5 to 7 references in an iw4x-sp test). A windowed device does not mind, but an
+// exclusive full screen device ([display] borderless=0) cannot be made while the old one holds the screen: CreateDevice failed (D3DERR_INVALIDCALL, then
+// D3DERR_DEVICELOST), and on a tester's PC it never stopped failing after vsync was switched on in the menu: the game hung (2026-12-05). Main thread, the game's
+// renderer stopped; nothing on the native renderers (their images outlive their devices).
+void modtex_device_gone(void);

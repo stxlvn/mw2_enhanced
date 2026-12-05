@@ -1070,35 +1070,15 @@ static int nd_draw_indexed_impl(nd *d, ng_state *g, int base_vertex, unsigned st
 int nd_draw_indexed(nd *d, ng_state *g, int base_vertex, unsigned start_index, unsigned prim_count)
 {
 	{ // a Bink movie's draw on a screen of another shape: letterboxed / pillarboxed (natfilm.h)
-		unsigned mw, mh;
-		// (not a movie a level plays on things in the world, drawn with the depth test on: Just Like Old Times' control room TVs, see native.c bink_is_movie_quad)
-		state11_t fs;
-		int depth_on = 0;
-		if (g->words_valid) {
-			state11_decode(g->word0, g->word1, &fs);
-			depth_on = fs.z_enable != 0;
-		}
-		if (!depth_on && native_nat_film_size(&mw, &mh) && mw && mh) {
-			int luma = 0, chroma = 0;
-			for (int i = 0; i < 16; i++) {
-				nat_image *im = g->tex[i] ? d->ops.image(g->tex[i]) : NULL;
-				if (!im)
-					continue;
-				unsigned w, h, s;
-				nat_image_size(im, &w, &h, &s);
-				luma |= w == mw && h == mh;
-				chroma |= w == mw / 2 && h == mh / 2;
-			}
-			float fit[4] = {d->vp[0], d->vp[1], d->vp[2], d->vp[3]};
-			if (luma && chroma && nf_fit(fit, mw, mh)) {
-				float save[4] = {d->vp[0], d->vp[1], d->vp[2], d->vp[3]};
-				memcpy(d->vp, fit, sizeof(fit));
-				d->vp_dirty = 1;
-				const int r = nd_draw_indexed_impl(d, g, base_vertex, start_index, prim_count);
-				memcpy(d->vp, save, sizeof(save));
-				d->vp_dirty = 1;
-				return r;
-			}
+		float fit[4];
+		if (nf_film_fit(g, d->ops.image, prim_count, d->vp, fit)) {
+			float save[4] = {d->vp[0], d->vp[1], d->vp[2], d->vp[3]};
+			memcpy(d->vp, fit, sizeof(fit));
+			d->vp_dirty = 1;
+			const int r = nd_draw_indexed_impl(d, g, base_vertex, start_index, prim_count);
+			memcpy(d->vp, save, sizeof(save));
+			d->vp_dirty = 1;
+			return r;
 		}
 	}
 	return nd_draw_indexed_impl(d, g, base_vertex, start_index, prim_count);

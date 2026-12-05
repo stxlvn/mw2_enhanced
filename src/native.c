@@ -1043,6 +1043,17 @@ static void before_present(int via, IDirect3DDevice9 *dev)
 	}
 }
 
+// A failed Present in the log: the game stops with "Direct3DDevice9::Present failed" on any failure but D3DERR_DEVICELOST (64 bits: rva 0x450ce, after the swap
+// chain's Present), and the log of such a stop never said which failure it was (QA 2026-12-05: the game's window minimized). The first few and then every 500th.
+static void present_failed_note(int via, HRESULT hr, HWND window)
+{
+	static volatile LONG n;
+	const LONG k = InterlockedIncrement(&n);
+	if (k <= 5 || k % 500 == 0)
+		log_printf("native: Present (%s) failed: hr %08lx, window %p%s (%ld so far)", via == 2 ? "swap chain" : via == 1 ? "Ex" : "device", (unsigned long)hr, (void *)window,
+			   window && IsIconic(window) ? " minimized" : "", (long)k);
+}
+
 static HRESULT STDMETHODCALLTYPE present_hook(IDirect3DDevice9 *dev, const RECT *a, const RECT *b, HWND c, const RGNDATA *d)
 {
 	int owner = present_hook_enter();
@@ -1058,6 +1069,8 @@ static HRESULT STDMETHODCALLTYPE present_hook(IDirect3DDevice9 *dev, const RECT 
 	}
 	HRESULT hr = present_orig ? present_orig(dev, a, b, c, d) : D3DERR_INVALIDCALL;
 	present_hook_leave(owner);
+	if (FAILED(hr))
+		present_failed_note(0, hr, c);
 	return hr;
 }
 
@@ -1104,6 +1117,13 @@ static HRESULT STDMETHODCALLTYPE sc_present_hook(IDirect3DSwapChain9 *sc, const 
 	HRESULT hr = sc_present_orig ? sc_present_orig(sc, a, b, c, d, e) : D3DERR_INVALIDCALL;
 	rthitch_note("Present", pt0.QuadPart, -1);
 	present_hook_leave(owner);
+	if (FAILED(hr)) {
+		D3DPRESENT_PARAMETERS pp;
+		HWND w = c;
+		if (!w && SUCCEEDED(IDirect3DSwapChain9_GetPresentParameters(sc, &pp)))
+			w = pp.hDeviceWindow;
+		present_failed_note(2, hr, w);
+	}
 	return hr;
 }
 
@@ -1833,9 +1853,9 @@ int native_nat_clear_rect(unsigned flags, long rect[4])
 // effects with the depth test on (dust, smoke, sparks; MW2COOP_TRACEFRAME: all its draws have z 1, the 2D list's have z 0): those then went to the output-sized picture
 // with no depth buffer and were drawn over everything nearer (owner: the partner looked see-through in the dust, only with an upscaler), and the view's post passes after
 // that pass (the glow) went into the 1280x720 picture after it had been upscaled.
-// The post effects of the native renderers before the frame's 2D list draws the HUD, the texts and the menus: SSAO ([display] ssao: the occlusion of the view's own geometry,
-// from the scene depth and the frame's world camera, src/dx/natgfx.c ng_camera) and then the cinematic look ([display] cinematic, src/cinema.c), over the 3D picture of the view this
-// renderer frame drew (with its post passes: the game's film, glow). A level only (client state 6: the menus' background is not a world picture, and a frame that drew no world would
+// The post effects of the native renderers before the frame's 2D list draws the HUD, the texts and the menus: the cinematic look ([display] cinematic, src/cinema.c), over the
+// 3D picture of the view this renderer frame drew (with its post passes: the game's film, glow, blur). SSAO ([display] ssao: the occlusion of the view's own geometry, from the
+// scene depth and the frame's world camera, src/dx/natgfx.c ng_camera) goes earlier, before the late 3D effects (native_fx_ssao), and here only when that pass did not run. A level only (client state 6: the menus' background is not a world picture, and a frame that drew no world would
 // grade the last one again). In the split screen (mode 11) each player's renderer frame does its own half: the top for player 1, the bottom for player 2 (as the frame's screen clears,
 // native_nat_clear_rect).
 static void exp11_pixels(int idx, int sw, int sh, int *cvr);
@@ -1861,22 +1881,12 @@ int native_fx_view(long r[4])
 {
 	return native_view_rect(r);
 }
-static void native_post_effects(void)
-{
 #ifdef _WIN64
-	extern int ng_cam_wanted;
+// SSAO over the view's rectangle r (the native renderers, 64 bits only; [display] ssao > 0, a level running)
+static void native_ssao_view(const long r[4], int ssao)
+{
 	extern int ng_camera(float *vfov, float *znear, float *minz, float *maxz);
-	const int ssao = settings_ssao();
-	ng_cam_wanted = ssao > 0 && natboot_active();
-	float k[12];
-	const int grade = cinema_native_k(k);
-	if (!natboot_active() || (!grade && ssao <= 0) || *(volatile int *)(base + RVA_CLS_STATE) != 6)
-		return;
-	long r[4]; // the view's own rectangle: a half, or with [native] viewlayout=1 the console's staggered box (review 2026-12-01: the half was used for both)
-	native_view_rect(r);
-	if (r[2] <= 0 || r[3] <= 0)
-		return;
-	if (ssao > 0) {
+	{
 		float vfov, zn, zmin, zmax;
 		static volatile LONG told_ao[3]; // (the first frame drawn, the first one not drawn, the first one without a camera: each logged once)
 		if (ng_camera(&vfov, &zn, &zmin, &zmax)) {
@@ -1894,6 +1904,49 @@ static void native_post_effects(void)
 		} else if (InterlockedCompareExchange(&told_ao[2], 1, 0) == 0)
 			log_printf("native: SSAO: no world camera yet (the frame drew no world view)");
 	}
+}
+#endif
+
+// SSAO goes over the view's lit world before the game draws its late 3D effects (natboot.c w_fx_pass: the scene's last pass, rva 0x63680) and its post passes after
+// them (the blur of r_blur and of a death or a flash bang, the glow, the film), the order of the light: the occlusion darkens the world, and the effects and the blur go
+// over it. Until 2026-12-05 it was drawn when the 2D list started, over the finished picture: the occlusion's dark corners showed sharp through the death blur (a tester's
+// screenshot), and over the smoke and dust. The view's flag tells native_post_effects not to draw it again; it draws it itself when the pass did not run (a scene without it).
+#ifdef _WIN64
+static volatile LONG ssao_fx_done[2];
+#endif
+int native_fx_ssao(int view, const long r[4]);
+int native_fx_ssao(int view, const long r[4])
+{
+#ifdef _WIN64
+	const int ssao = settings_ssao();
+	if (ssao <= 0 || !natboot_active() || view < 0 || view > 1 || *(volatile int *)(base + RVA_CLS_STATE) != 6 || r[2] <= r[0] || r[3] <= r[1])
+		return 0;
+	native_ssao_view(r, ssao);
+	InterlockedExchange(&ssao_fx_done[view], 1);
+	return 1;
+#else
+	(void)view, (void)r;
+	return 0;
+#endif
+}
+
+static void native_post_effects(void)
+{
+#ifdef _WIN64
+	extern int ng_cam_wanted;
+	const int ssao = settings_ssao();
+	ng_cam_wanted = ssao > 0 && natboot_active();
+	float k[12];
+	const int grade = cinema_native_k(k);
+	long r[4]; // the view's own rectangle: a half, or with [native] viewlayout=1 the console's staggered box (review 2026-12-01: the half was used for both)
+	const int view = native_view_rect(r);
+	const int ssao_done = InterlockedExchange(&ssao_fx_done[view & 1], 0); // (this view's frame drew it before its late 3D effects, native_fx_ssao)
+	if (!natboot_active() || (!grade && ssao <= 0) || *(volatile int *)(base + RVA_CLS_STATE) != 6)
+		return;
+	if (r[2] <= 0 || r[3] <= 0)
+		return;
+	if (ssao > 0 && !ssao_done)
+		native_ssao_view(r, ssao);
 	if (grade) {
 		static volatile LONG told;
 		const int ok = natboot_grade(r, k);

@@ -241,12 +241,28 @@ static void draw_icon(int b, uint8_t *bits, int pitch)
 
 // the materials, made once the "white" material's texture is there, and made again (copies and pictures) when "white" is not what they were copied from: a vid_restart
 // (modtex_snapshot_t) (main thread). This runs for every binding the texts ask for: "white" is looked at again only when d3dcap saw another device made.
+static void *seen;                                             // d3dcap's device when make_materials last looked
+static uint8_t *mats[BUTTONS], *tabs[BUTTONS], *imgs[BUTTONS]; // each copy's material, table and image
+void padglyphs_device_gone(void)
+{
+	int n = 0;
+	for (int b = 0; b < BUTTONS; b++) {
+		IDirect3DTexture9 *tex = materials[b] && imgs[b] ? *(IDirect3DTexture9 **)imgs[b] : NULL;
+		materials[b] = NULL; // (not drawn until made again)
+		if (tex) {
+			*(IDirect3DTexture9 **)imgs[b] = NULL;
+			modtex_release(tex);
+			n++;
+		}
+	}
+	seen = NULL; // (looked at again on the new device)
+	if (n)
+		log_printf("padglyphs: %d button picture(s) on the old device let go before the new device is made", n);
+}
 static void make_materials(void)
 {
 	static int failed;
-	static void *seen;                                             // d3dcap's device when this last looked
 	static modtex_snapshot_t made_from;                            // "white" as the copies were made from it
-	static uint8_t *mats[BUTTONS], *tabs[BUTTONS], *imgs[BUTTONS]; // each copy's material, table and image
 	void *now = d3dcap_device();
 	if ((made_from.taken && now == seen) || failed > 3)
 		return;

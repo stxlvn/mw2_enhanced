@@ -23,6 +23,7 @@
 #include "game.h"
 #include "hook.h"
 #include "log.h"
+#include "modtex.h"
 #include "settings.h"
 #include "upscale.h"
 #include "window.h"
@@ -620,8 +621,72 @@ static void draw_gate_hook(IDirect3DDevice9 *dev)
 #endif
 }
 
+// The game stops with "Direct3DDevice9::Present failed" on any failure of its swap chain's Present but D3DERR_DEVICELOST (64 bits: rva 0x450ce; the 32-bit code
+// is the same). In a window the Present of a minimized game can fail with 0x88760872, a code d3d9.h does not name (QA 2026-12-05: the 64-bit game windowed with
+// MSAA 4x: the engine error at the 2nd or 3rd minimize, the game without the mod too). A frame for a minimized window shows nothing anyway: such a failure is
+// told to the game as a Present that went through, and the game goes on; a failure while the window is not minimized still reaches it. Each swap chain class's
+// vtable is patched once (a later hook over ours, native.c's for the console, must not be taken for the original); MW2COOP_QA_NOMINPRESENT=1 leaves it out.
+#define VT_SC_PRESENT 3 // IDirect3DSwapChain9::Present
+typedef HRESULT(STDMETHODCALLTYPE *sc_present_t)(IDirect3DSwapChain9 *, const RECT *, const RECT *, HWND, const RGNDATA *, DWORD);
+static struct {
+	void **vt;
+	sc_present_t orig;
+} sc_patched[4];
+static volatile LONG sc_patched_n;
+
+static HRESULT STDMETHODCALLTYPE sc_present_minimized(IDirect3DSwapChain9 *sc, const RECT *a, const RECT *b, HWND c, const RGNDATA *d, DWORD e)
+{
+	void **vt = *(void ***)sc;
+	sc_present_t orig = NULL;
+	for (LONG i = 0; i < sc_patched_n && !orig; i++)
+		if (sc_patched[i].vt == vt)
+			orig = sc_patched[i].orig;
+	if (!orig)
+		return D3DERR_INVALIDCALL;
+	const HRESULT hr = orig(sc, a, b, c, d, e);
+	if (SUCCEEDED(hr) || hr == D3DERR_DEVICELOST)
+		return hr;
+	HWND w = c;
+	D3DPRESENT_PARAMETERS pp;
+	if (!w && SUCCEEDED(IDirect3DSwapChain9_GetPresentParameters(sc, &pp)))
+		w = pp.hDeviceWindow;
+	const int minimized = w && IsIconic(w);
+	static volatile LONG n;
+	const LONG k = InterlockedIncrement(&n);
+	if (k <= 5 || k % 500 == 0)
+		log_printf("d3dcap: the swap chain's Present failed (hr %08lx, window %p%s): %s (%ld so far)", (unsigned long)hr, (void *)w, minimized ? " minimized" : "",
+			   minimized ? "the game is told it went through" : "the game gets the failure", (long)k);
+	return minimized ? D3D_OK : hr;
+}
+
+static void hook_present_minimized(IDirect3DDevice9 *dev)
+{
+	static SRWLOCK lock = SRWLOCK_INIT;
+	if (getenv("MW2COOP_QA_NOMINPRESENT"))
+		return;
+	IDirect3DSwapChain9 *sc = NULL;
+	if (FAILED(IDirect3DDevice9_GetSwapChain(dev, 0, &sc)) || !sc)
+		return;
+	void **vt = *(void ***)sc;
+	AcquireSRWLockExclusive(&lock);
+	LONG i = 0;
+	while (i < sc_patched_n && sc_patched[i].vt != vt)
+		i++;
+	if (i == sc_patched_n && i < (LONG)(sizeof(sc_patched) / sizeof(sc_patched[0])) && vt[VT_SC_PRESENT] != (void *)sc_present_minimized) {
+		sc_patched[i].vt = vt;
+		sc_patched[i].orig = (sc_present_t)vt[VT_SC_PRESENT];
+		InterlockedExchange(&sc_patched_n, i + 1); // (the entry is complete before the hook can look for it)
+		void *unused;
+		patch_vtable(vt, VT_SC_PRESENT, (void *)sc_present_minimized, &unused);
+		log_printf("d3dcap: the swap chain's Present (vtable %p) passes on no failure of a minimized window's frame", (void *)vt);
+	}
+	ReleaseSRWLockExclusive(&lock);
+	IDirect3DSwapChain9_Release(sc);
+}
+
 static void hook_shader_dump(IDirect3DDevice9 *dev)
 {
+	hook_present_minimized(dev);
 	shader_cache_hook(dev);
 	draw_gate_hook(dev); // (over the shader cache: a creation waits for the draws before the cache or the driver)
 	d3dcallers_hook_device(dev); // QA, MW2COOP_D3DCALLERS=1
@@ -832,6 +897,33 @@ static HRESULT STDMETHODCALLTYPE create_device_hook_outer(IDirect3D9 *d3d, UINT 
 
 static __thread int in_create_device;
 
+// QA (MW2COOP_DEVREFS=1): how many references the old device still has when the game makes the next one. The probe keeps one reference of its own on each device the
+// game makes, so the old device can be asked after the game let go of it; the probe lets go before the new device is made.
+static IDirect3DDevice9 *devrefs_dev;
+static void devrefs_probe(const char *when)
+{
+	if (!devrefs_dev)
+		return;
+	const ULONG n = IDirect3DDevice9_AddRef(devrefs_dev);
+	IDirect3DDevice9_Release(devrefs_dev);
+	log_printf("d3dcap: QA: the old device %p has %lu reference(s) besides the probe's %s", (void *)devrefs_dev, (unsigned long)(n - 2), when);
+}
+static void devrefs_let_go(void)
+{
+	if (devrefs_dev) {
+		const ULONG n = IDirect3DDevice9_Release(devrefs_dev);
+		log_printf("d3dcap: QA: the probe let go of the old device %p: %lu reference(s) left%s", (void *)devrefs_dev, (unsigned long)n, n ? " (someone else keeps it)" : " (destroyed)");
+		devrefs_dev = NULL;
+	}
+}
+static void devrefs_hold(IDirect3DDevice9 *dev)
+{
+	if (getenv("MW2COOP_DEVREFS")) {
+		IDirect3DDevice9_AddRef(dev);
+		devrefs_dev = dev;
+	}
+}
+
 static HRESULT STDMETHODCALLTYPE create_device_hook(IDirect3D9 *d3d, UINT adapter, D3DDEVTYPE type, HWND window, DWORD flags, D3DPRESENT_PARAMETERS *pp,
 						     IDirect3DDevice9 **out)
 {
@@ -840,8 +932,15 @@ static HRESULT STDMETHODCALLTYPE create_device_hook(IDirect3D9 *d3d, UINT adapte
 		return inner ? inner(d3d, adapter, type, window, flags, pp, out) : D3DERR_NOTAVAILABLE;
 	}
 	in_create_device = 1;
+	devrefs_probe("before the shader cache is emptied");
+	if (device) // the mod's textures on the old device go before the next one is made (modtex_device_gone: an exclusive full screen device could not be made while they kept the old one)
+		modtex_device_gone();
 	shc_flush("a new device"); // (the shaders of the old device: their references kept it alive)
+	devrefs_probe("after the shader cache was emptied");
+	devrefs_let_go();
 	HRESULT hr = create_device_hook_outer(d3d, adapter, type, window, flags, pp, out);
+	if (SUCCEEDED(hr) && out && *out)
+		devrefs_hold(*out);
 	in_create_device = 0;
 	return hr;
 }

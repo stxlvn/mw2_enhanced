@@ -79,6 +79,8 @@
 #define ITEM_STATIC_FLAGS 0x44
 #define ITEM_FONT 0xc4
 #endif
+// windowDef_t's backColor, 4 floats (dynamicFlags, nextTime, foreColor[4], then backColor[4]; borderColor, outlineColor and disableColor follow it, then the background Material *)
+#define ITEM_BACK_COLOR (ITEM_DYNAMIC_FLAGS + 0x18)
 #define ITEM_TEXT_ALIGN (ITEM_FONT + 4)
 #define ITEM_TEXT_ALIGN_X (ITEM_FONT + 8)
 #define ITEM_TEXT_SCALE (ITEM_FONT + 16)

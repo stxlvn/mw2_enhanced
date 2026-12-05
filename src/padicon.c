@@ -172,11 +172,28 @@ static void sample_kb(float x, float y, float *grey, float *alpha)
 
 typedef void (*sample_fn)(float, float, float *, float *);
 static uint8_t *pad_material, *kb_material;
+static modtex_snapshot_t made_from[2];                       // each copy's template as it was copied
+static uint8_t mats[2][0x100], tabs[2][0x40], imgs[2][0x80]; // the copies: the material with its own texture table and image
+
+void padicon_device_gone(void)
+{
+	int n = 0;
+	for (int slot = 0; slot < 2; slot++) {
+		IDirect3DTexture9 *tex = *(IDirect3DTexture9 **)imgs[slot];
+		if (tex) {
+			*(IDirect3DTexture9 **)imgs[slot] = NULL; // (the copy stays, with no picture, until it is made again)
+			modtex_release(tex);
+			n++;
+		}
+		made_from[slot].taken = 0;
+	}
+	if (n)
+		log_printf("padicon: %d picture(s) on the old device let go before the new device is made", n);
+}
 
 // (made again when the template is not what it was copied from: a vid_restart, modtex_snapshot_t)
 static void *build_material(void *keyboard_material, sample_fn fn, float width, float top, float bottom, const char *name, uint8_t **cache)
 {
-	static modtex_snapshot_t made_from[2]; // each copy's template as it was copied
 	const int slot = cache == &kb_material;
 	if (!keyboard_material)
 		return *cache;
@@ -223,8 +240,7 @@ static void *build_material(void *keyboard_material, sample_fn fn, float width, 
 		}
 	}
 	modtex_unlock(tex, 0);
-	// the copies: the material with its own texture table and image (they are read a little over their ends, as menu copies are)
-	static uint8_t mats[2][0x100], tabs[2][0x40], imgs[2][0x80];
+	// the copies (they are read a little over their ends, as menu copies are)
 	uint8_t *mat = mats[slot], *tab = tabs[slot], *img = imgs[slot];
 	IDirect3DTexture9 *was = *cache ? *(IDirect3DTexture9 **)img : NULL;
 	modtex_snapshot_take(&made_from[slot], kb, table, image);

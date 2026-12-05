@@ -6,9 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "console.h"
 #include "dx/natboot.h"
+#include "fonts.h"
 #include "log.h"
+#include "logo.h"
 #include "modtex.h"
+#include "padglyphs.h"
+#include "padicon.h"
 
 static unsigned level_dim(unsigned v, unsigned level) { return (v >> level) ? (v >> level) : 1; }
 static int is_block(unsigned fmt) { return fmt == D3DFMT_DXT1 || fmt == D3DFMT_DXT3 || fmt == D3DFMT_DXT5; }
@@ -171,6 +176,17 @@ int modtex_snapshot_differs(const modtex_snapshot_t *s, const void *material, co
 {
 	return !s->taken || memcmp(s->mat, material, sizeof(s->mat)) || memcmp(s->tab, table, sizeof(s->tab)) || memcmp(s->img, image, sizeof(s->img)) ||
 	       modtex_device_of(*(void *const *)image) != s->device;
+}
+
+void modtex_device_gone(void)
+{
+	if (natboot_active())
+		return;
+	logo_device_gone();
+	padicon_device_gone();
+	padglyphs_device_gone();
+	fonts_device_gone();
+	console_device_gone();
 }
 
 void modtex_release(void *tex)

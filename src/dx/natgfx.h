@@ -30,6 +30,8 @@ typedef struct ng_state {
 	void *cur_decl;
 	// counters (tests, statistics)
 	unsigned n_vs_writes, n_ps_writes, n_samplers, n_state_changes, n_shader_changes;
+	// the samplers bound since the current pass was selected (bit = slot): the slots this draw's pass uses; tex[] keeps what earlier passes left in the others (natfilm.h)
+	uint32_t tex_bound;
 } ng_state;
 
 // offsets in the game's structures (64-bit exe), all read by the code above
