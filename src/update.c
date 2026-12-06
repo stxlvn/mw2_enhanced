@@ -727,11 +727,10 @@ void CALLBACK mw2coop_relaunch(HWND hwnd, HINSTANCE inst, LPSTR cmd, int show)
 	DeleteFileA(path);
 }
 
-// mw2coop_update_restart: the popup's Restart
-static void restart_f(void)
+// Starts the helper that starts the game again once this process has ended (the same exe, command line and folder), then quits the game: the updater's Restart, and
+// the Enhanced page's pop-up after a row that takes effect at the next start (a tester, 2026-12-06: "it saves, but the game does not restart"; its Yes only quit).
+void update_relaunch(const char *who)
 {
-	if (InterlockedCompareExchange(&state, 0, 0) != ST_DONE)
-		return;
 	char path[MAX_PATH + 64], dll[MAX_PATH + 300], sys[MAX_PATH], cmd[3 * MAX_PATH + 400];
 	if (old_dll[0])
 		lstrcpynA(dll, old_dll, sizeof(dll)); // the code that runs now (the new winmm.dll is in its place)
@@ -746,10 +745,17 @@ static void restart_f(void)
 	if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, game_dir, &si, &pi)) {
 		CloseHandle(pi.hThread);
 		CloseHandle(pi.hProcess);
-		log_printf("update: restarting the game");
+		log_printf("%s: restarting the game", who);
 	} else
-		log_printf("update: the restart helper could not be started (error %lu): the game quits, start it again", (unsigned long)GetLastError());
+		log_printf("%s: the restart helper could not be started (error %lu): the game quits, start it again", who, (unsigned long)GetLastError());
 	game_cbuf_addtext("quit\n");
+}
+
+// mw2coop_update_restart: the popup's Restart
+static void restart_f(void)
+{
+	if (InterlockedCompareExchange(&state, 0, 0) == ST_DONE)
+		update_relaunch("update");
 }
 
 // ---------------------------------------------------------------------------------------------- the popups and commands

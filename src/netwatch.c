@@ -185,6 +185,7 @@ static void nw_add_str(const char *s, const char *file, int line)
 	nw_record((uintptr_t)__builtin_return_address(0), NULL, 0, s);
 	nw_add_str_original(s, file, line);
 }
+static void nw_rng_install(void);
 static void nw_rec_install(void)
 {
 	const int rec = cfg("netwatchrec", 0);
@@ -232,7 +233,182 @@ static void nw_rec_install(void)
 		nw_rec = (nw_rec_t *)calloc(NW_REC, sizeof(nw_rec_t));
 	log_printf("netwatch: the hash's additions are %s (%d of %d calls hooked; the hash's on-byte %s)", nw_rec ? "recorded for a divergence" : "NOT recorded", ok, want,
 		   nw_accum ? "read from the adder's code" : "not found: every call is recorded");
+	if (nw_rec)
+		nw_rng_install();
 }
+// --- the game's random numbers (2026-12-06, issue 34; 64 bits) ---
+// The scripts' RandomInt / RandomFloat and the engine's own draws take one generator: an MS LCG whose seed is at rva 0x3c33a0, drawn by crandom 0x1a0bc0,
+// flrand 0x1a0c00, irand 0x1a0c40, rand 0x1a0c70 and random 0x1a0c90, set by srand 0x1a0cc0. A PC that draws once more than the other (code that runs on one
+// PC only: its own view, sound or effects) gives the two lockstep games other numbers from then on, and nothing in the hash shows it until a script waits a
+// random time (The Gulag's fly-in: its drones, QA 2026-12-06: the scenario rngprobe saw the numbers part at level time 42950, the hash's additions of that step
+// alike on both PCs). With [native] netwatchrng=1 (needs netwatchrec=1) the six functions are replaced by the same arithmetic that also records each draw: the
+// level time of the step, the kind, the thread, the seed after it, the first four return addresses and, for a script's draw, its script functions. A divergence
+// dumps them after the hash's additions: the block of the two PCs side by side names the extra draw. A diagnostic: off by default.
+#ifdef _WIN64
+#define NW_RNG_SEED XR(0x3c33a0)
+typedef struct {
+	int time;
+	uint32_t kind, thread, seed;
+	uint64_t ret[4];
+	uint32_t where[5];
+} nw_rng_t;
+#define NW_RNG 65536
+static nw_rng_t *nw_rng;
+static volatile LONG nw_rng_n;
+static volatile uint32_t *nw_seed;
+static float nw_c1, nw_c2;
+static DWORD nw_main_thread;
+static uint32_t nw_scr_rng_lo, nw_scr_rng_hi; // the scripts' RandomInt .. RandomFloatRange (a draw from there is a script's: its functions are recorded)
+static const char *const nw_rng_kind[] = {"crandom", "flrand", "irand", "rand", "random", "srand"};
+
+__attribute__((noinline)) static void nw_rng_rec(uint32_t kind, uint32_t seed)
+{
+	if (!nw_rng)
+		return;
+	nw_rng_t *r = &nw_rng[(unsigned)(InterlockedIncrement(&nw_rng_n) - 1) % NW_RNG];
+	r->time = nw_cur_time;
+	r->kind = kind;
+	r->thread = GetCurrentThreadId();
+	r->seed = seed;
+	void *fr[4] = {0};
+	const USHORT n = RtlCaptureStackBackTrace(2, 4, fr, NULL); // (0 this function, 1 the replacement, 2 the game's caller of the generator)
+	for (int k = 0; k < 4; k++)
+		r->ret[k] = k < n ? (uint64_t)(uintptr_t)fr[k] : 0;
+	memset(r->where, 0, sizeof(r->where));
+	const uint64_t at = r->ret[0] - (uint64_t)(uintptr_t)base;
+	if (r->thread == nw_main_thread && at >= nw_scr_rng_lo && at < nw_scr_rng_hi)
+		scrdebug_stack_offsets(r->where, 5);
+}
+static inline uint32_t nw_next(void)
+{
+	const uint32_t s = *nw_seed * 0x343fdu + 0x269ec3u;
+	*nw_seed = s;
+	return s;
+}
+__attribute__((noinline)) static float nw_crandom(void)
+{
+	const uint32_t s = nw_next();
+	nw_rng_rec(0, s);
+	float f = (float)(int)(s >> 17);
+	f = f * nw_c1;
+	f = f + f;
+	return f - nw_c2;
+}
+__attribute__((noinline)) static float nw_flrand(float lo, float hi)
+{
+	const uint32_t s = nw_next();
+	nw_rng_rec(1, s);
+	float f = (float)(int)(s >> 17);
+	f = f * (hi - lo);
+	f = f * nw_c1;
+	return f + lo;
+}
+__attribute__((noinline)) static int nw_irand(int lo, int hi)
+{
+	const uint32_t s = nw_next();
+	nw_rng_rec(2, s);
+	int64_t p = (int64_t)(int32_t)((uint32_t)hi - (uint32_t)lo) * (int64_t)(s >> 17);
+	p >>= 15;
+	return (int)((uint32_t)p + (uint32_t)lo);
+}
+__attribute__((noinline)) static int nw_rand(void)
+{
+	const uint32_t s = nw_next();
+	nw_rng_rec(3, s);
+	return (int)(s >> 17);
+}
+__attribute__((noinline)) static float nw_random(void)
+{
+	const uint32_t s = nw_next();
+	nw_rng_rec(4, s);
+	return (float)(int)(s >> 17) * nw_c1;
+}
+__attribute__((noinline)) static void nw_srand(int seed)
+{
+	const uint32_t s = 0x098520c4u - (uint32_t)seed * 0x2200afafu;
+	nw_rng_rec(5, s); // (before the store: a call left last would be a tail call, and the caller's address one frame off)
+	*nw_seed = s;
+}
+// each function: its rva, the rva of the 4-byte rip-relative operand that must point at the seed (0: srand, checked by its bytes), the replacement
+static void nw_rng_install(void)
+{
+	if (!cfg("netwatchrng", 0))
+		return;
+	static const struct {
+		uint32_t fn, disp_at;
+		void *with;
+	} f[] = {{0x1a0bc0, 2, (void *)nw_crandom}, {0x1a0c00, 2, (void *)nw_flrand}, {0x1a0c40, 3, (void *)nw_irand},
+		 {0x1a0c70, 2, (void *)nw_rand},    {0x1a0c90, 2, (void *)nw_random}, {0x1a0cc0, 0, (void *)nw_srand}};
+	static const uint8_t srand_bytes[] = {0x69, 0xc1, 0xaf, 0xaf, 0x00, 0x22, 0xb9, 0xc4, 0x20, 0x85, 0x09};
+	uint8_t *const seed = base + NW_RNG_SEED;
+	int ok = 1;
+	for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++) {
+		const uint8_t *p = base + XR(f[i].fn);
+		if (!f[i].disp_at)
+			ok &= memcmp(p, srand_bytes, sizeof(srand_bytes)) == 0;
+		else // imul eax|r8d, [rip+disp], 0x343fd: the operand ends 4 bytes (the immediate) before the instruction does
+			ok &= p + f[i].disp_at + 4 + 4 + *(const int32_t *)(p + f[i].disp_at) == seed && *(const uint32_t *)(p + f[i].disp_at + 4) == 0x343fdu;
+	}
+	if (!ok) {
+		log_printf("netwatch: the random number generator is not where it was expected: its draws are NOT recorded");
+		return;
+	}
+	nw_seed = (volatile uint32_t *)seed;
+	nw_c1 = *(const float *)(base + XR(0x324630));
+	nw_c2 = *(const float *)(base + XR(0x385a54));
+	nw_scr_rng_lo = XR(0x1899e0), nw_scr_rng_hi = XR(0x189b00);
+	nw_rng = (nw_rng_t *)calloc(NW_RNG, sizeof(nw_rng_t));
+	if (!nw_rng)
+		return;
+	for (size_t i = 0; i < sizeof(f) / sizeof(f[0]); i++)
+		hook_jump(base + XR(f[i].fn), 14, f[i].with, 0xcc);
+	log_printf("netwatch: the random number generator's draws are recorded (6 functions replaced; constants %g %g)", (double)nw_c1, (double)nw_c2);
+}
+static void nw_addr_name(uint64_t a, char *out, size_t size)
+{
+	HMODULE m = NULL;
+	char path[MAX_PATH];
+	if (!a) {
+		lstrcpynA(out, "-", (int)size);
+		return;
+	}
+	if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)(uintptr_t)a, &m) && m &&
+	    GetModuleFileNameA(m, path, sizeof(path))) {
+		const char *b = strrchr(path, '\\');
+		snprintf(out, size, "%s+0x%llx", b ? b + 1 : path, (unsigned long long)(a - (uint64_t)(uintptr_t)m));
+	} else
+		snprintf(out, size, "0x%llx", (unsigned long long)a);
+}
+static void nw_rng_dump(int from, int to, const char *who)
+{
+	if (!nw_rng)
+		return;
+	const unsigned n = (unsigned)nw_rng_n, first = n > NW_RNG ? n - NW_RNG : 0;
+	int lines = 0;
+	for (unsigned i = first; i < n && lines < 2000; i++) {
+		const nw_rng_t *r = &nw_rng[i % NW_RNG];
+		if (r->time < from || r->time > to)
+			continue;
+		char a[4][96], f[5][80], scr[440] = "";
+		for (int k = 0; k < 4; k++)
+			nw_addr_name(r->ret[k], a[k], sizeof(a[k]));
+		for (int k = 0; k < 5 && r->where[k]; k++)
+			snprintf(scr + strlen(scr), sizeof(scr) - strlen(scr), "%s%s", k ? " < " : " script ", scrdebug_stack_name(r->where[k], f[k], sizeof(f[k])));
+		log_printf("netwatch: rng t %d %s seed %08x thread %s%lu from %s < %s < %s < %s%s", r->time, nw_rng_kind[r->kind % 6], (unsigned)r->seed,
+			   r->thread == nw_main_thread ? "main " : "", (unsigned long)r->thread, a[0], a[1], a[2], a[3], scr);
+		lines++;
+	}
+	log_printf("netwatch: %s: %d draws of the random number generator", who, lines);
+}
+#else
+static void nw_rng_install(void)
+{
+}
+static void nw_rng_dump(int from, int to, const char *who)
+{
+	(void)from, (void)to, (void)who;
+}
+#endif
 // The additions of the steps whose frames were executed at level times from..to, one line per entity (type, number, health, position, angles as the hash took
 // them, raw and as numbers) and one per other addition. At most four dumps a level.
 static void nw_dump(int from, int to, const char *who)
@@ -271,6 +447,7 @@ static void nw_dump(int from, int to, const char *who)
 		lines++;
 	}
 	log_printf("netwatch: %s: %d lines", who, lines);
+	nw_rng_dump(from, to, who);
 }
 
 // --- divergence (the frame executor's hook: main thread, every lockstep frame) ---
@@ -344,6 +521,95 @@ static void wait_for_frame(int server_id, int time)
 		   (unsigned long)(GetTickCount() - t0));
 }
 
+// QA (issue 34 hunt, 2026-12-06; 64 bits): [native] turretdump_from / turretdump_to (level times, 0 = off): at the start of each lockstep frame in that window,
+// every turret (an entity with turret info, gentity +0x128) as hex: the entity (0x140 bytes: its state with the gun's angles at +0x58) and its turret info
+// (0xc0 bytes: the fire state at +0x3c, the flags at +0x4, the target's time and place at +0x60 / +0x44). The two PCs' logs side by side name the first field
+// that differs; the scripts see none of it.
+static void nw_turret_dump(int time)
+{
+#ifdef _WIN64
+	static int from = -1, to;
+	if (from < 0)
+		from = cfg("turretdump_from", 0), to = cfg("turretdump_to", 0);
+	if (!to || time < from || time > to)
+		return;
+	const int n = *(const int *)(base + XR(0xd96e80)); // level.num_entities
+	for (int i = 0; i < n && i < 2048; i++) {
+		const uint8_t *g = base + XR(0xd9e070) + (size_t)i * 0x2a0;
+		const uint8_t *ti = *(const uint8_t *const *)(g + 0x128);
+		if (!ti)
+			continue;
+		char hg[0x140 * 2 + 1], ht[0xc0 * 2 + 1];
+		for (int k = 0; k < 0x140; k++)
+			snprintf(hg + 2 * k, 3, "%02x", g[k]);
+		for (int k = 0; k < 0xc0; k++)
+			snprintf(ht + 2 * k, 3, "%02x", ti[k]);
+		log_printf("netwatch: turret t %d ent %d g %s ti %s", time, i, hg, ht);
+	}
+#else
+	(void)time;
+#endif
+}
+
+#ifdef _WIN64
+// ... and in the same window every call of the turret's aim at a point (rva 0x1b4670: the entity, the point, out: the world position of tag_aim_animated and
+// the angles to the point; true when the point is in range and in the turret's arcs) and of its fire state (rva 0x1b7ce0: the entity, whether to fire, the
+// angles wanted; 0 -> 2 when the gun is within 5 degrees of them or the target is 250 ms old, 2 -> 1 when its time has come), with the gun's angles (+0x58).
+static uint8_t (*nw_taim_orig)(uint8_t *, const float *, float *, float *);
+static void (*nw_tfire_orig)(uint8_t *, int, const float *);
+static int nw_tq_on(void)
+{
+	static int from = -1, to;
+	if (from < 0)
+		from = cfg("turretdump_from", 0), to = cfg("turretdump_to", 0);
+	return to && nw_cur_time >= from && nw_cur_time <= to && GetCurrentThreadId() == nw_main_thread;
+}
+static int nw_ent_num(const uint8_t *ent)
+{
+	return (int)((ent - (base + XR(0xd9e070))) / 0x2a0);
+}
+static uint8_t nw_taim_hook(uint8_t *ent, const float *point, float *tag, float *ang)
+{
+	if (!nw_tq_on())
+		return nw_taim_orig(ent, point, tag, ang);
+	float a0[2] = {ang[0], ang[1]};
+	const uint8_t r = nw_taim_orig(ent, point, tag, ang);
+	const float *g = (const float *)(ent + 0x58), *ea = (const float *)(ent + 0xf4);
+	log_printf("netwatch: taim t %d ent %d point %.9g %.9g %.9g tag %.9g %.9g %.9g -> %d angles %.9g %.9g (were %.9g %.9g) gun %.9g %.9g %.9g ent angles %.9g %.9g %.9g",
+		   nw_cur_time, nw_ent_num(ent), (double)point[0], (double)point[1], (double)point[2], (double)tag[0], (double)tag[1], (double)tag[2], r, (double)ang[0],
+		   (double)ang[1], (double)a0[0], (double)a0[1], (double)g[0], (double)g[1], (double)g[2], (double)ea[0], (double)ea[1], (double)ea[2]);
+	return r;
+}
+static void nw_tfire_hook(uint8_t *ent, int want, const float *desired)
+{
+	if (!nw_tq_on()) {
+		nw_tfire_orig(ent, want, desired);
+		return;
+	}
+	const uint8_t *ti = *(const uint8_t *const *)(ent + 0x128);
+	const int s0 = ti ? *(const int *)(ti + 0x3c) : -1;
+	nw_tfire_orig(ent, want, desired);
+	const float *g = (const float *)(ent + 0x58);
+	log_printf("netwatch: tfire t %d ent %d want %d desired %.9g %.9g gun %.9g %.9g %.9g state %d -> %d (ti+0x60 %d +0x64 %d +0x7c %d flags %08x)", nw_cur_time, nw_ent_num(ent),
+		   want, desired ? (double)desired[0] : 0.0, desired ? (double)desired[1] : 0.0, (double)g[0], (double)g[1], (double)g[2], s0, ti ? *(const int *)(ti + 0x3c) : -1,
+		   ti ? *(const int *)(ti + 0x60) : 0, ti ? *(const int *)(ti + 0x64) : 0, ti ? *(const int *)(ti + 0x7c) : 0, ti ? *(const unsigned *)(ti + 0x4) : 0u);
+}
+static void nw_turret_hooks_install(void)
+{
+	if (!cfg("turretdump_to", 0))
+		return;
+	static const uint8_t aim_b[15] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
+	static const uint8_t fire_b[15] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x48, 0x89, 0x6c, 0x24, 0x18, 0x57, 0x48, 0x83, 0xec, 0x30};
+	const int a = hook_function(base + XR(0x1b4670), aim_b, sizeof(aim_b), (void *)nw_taim_hook, (void **)&nw_taim_orig);
+	const int f = hook_function(base + XR(0x1b7ce0), fire_b, sizeof(fire_b), (void *)nw_tfire_hook, (void **)&nw_tfire_orig);
+	log_printf("netwatch: QA turret calls logged in the turretdump window (aim %s, fire state %s)", a ? "hooked" : "NOT hooked", f ? "hooked" : "NOT hooked");
+}
+#else
+static void nw_turret_hooks_install(void)
+{
+}
+#endif
+
 static void exec_hook(int server_id, int time)
 {
 	wait_for_frame(server_id, time);
@@ -353,6 +619,10 @@ static void exec_hook(int server_id, int time)
 		nw_dumps = 0; // (a new level or a load)
 	rec_last = time;
 	nw_cur_time = time; // the additions that follow belong to the step of this frame
+	nw_turret_dump(time);
+#ifdef _WIN64
+	nw_main_thread = GetCurrentThreadId();
+#endif
 	InterlockedExchange(&exec_sid, server_id);
 	if (switching && (server_id != switch_sid || time < switch_time))
 		InterlockedExchange(&switching, 0); // the first frame of the level after the restart or the load
@@ -631,6 +901,60 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_netqa_say", NULL, NULL, netqa_say_f CMD_NODE_FLAG},
 };
 
+#ifdef _WIN64
+// Issue 34 (The Gulag's fly-in went apart in every network run of the 64-bit game, at level time 42950; found 2026-12-06): the engine's turret code hands its
+// fire state angles it never wrote. The turret's aim at a point (rva 0x1b4670: the entity, the point, out: the world position of tag_aim_animated and the angles
+// to the point) writes the angles only when it succeeds (the tag is there, the point is in range and in the turret's arcs); so does the check whether it can aim at a
+// target (rva 0x1b47c0, the angles its 6th argument; only a missing tag leaves them unwritten). The aim at a manual target that is not a sentient (rva 0x1b4190)
+// gives the first its own stack slot and the check of rva 0x1b42d0 gives the second its caller's buffer, and on failure both still pass the angles to the fire
+// state (rva 0x1b7ce0), which from the idle state starts the spin-up when the gun (+0x58, +0x5c) is within 5 degrees of them in pitch and in yaw. The slot held
+// the address of the turret's info from an earlier call, an address in the exe's data, which Windows loads at another place in each 64-bit process; so the same
+// turret began to fire in one game and not in the other. QA 2026-12-06 (the scenario rngprobe, these calls logged in the frames 42000..43000): a helicopter's two
+// turrets aimed at a point about 11700 units away, the aim failed alike on both PCs, the angles passed on were 26560.8 / 0.0 on the host (no fire) and
+// 1.1e-18 / 0.0 on the client (fire); the client's _mgturret::burst_fire_unmanned took two random numbers more, and from then on the drones' random waits
+// differed. These two calls get the angles filled in before they run: the gun's own angles turned by 180 degrees, so a failed aim never counts as on target
+// (the callers clear the turret's on-target flag, +0x4 bit 0x20, on that path too), the same on both PCs and in every game. A call that succeeds writes its
+// own angles over them. [native] turretfix=0 leaves the engine as it is. (32 bits: the exe always loads at the same address; not changed.)
+static uint8_t (*tfix_aim_orig)(uint8_t *, const float *, float *, float *);
+static uint8_t (*tfix_can_orig)(uint8_t *, void *, void *, void *, float *, float *);
+static void tfix_fill(const uint8_t *ent, float *ang)
+{
+	const float *gun = (const float *)(ent + 0x58);
+	ang[0] = gun[0] + 180.0f;
+	ang[1] = gun[1] + 180.0f;
+}
+static uint8_t tfix_aim(uint8_t *ent, const float *point, float *tag, float *ang)
+{
+	tfix_fill(ent, ang);
+	return tfix_aim_orig(ent, point, tag, ang);
+}
+static uint8_t tfix_can(uint8_t *ent, void *target, void *a3, void *a4, float *tag, float *ang)
+{
+	tfix_fill(ent, ang);
+	return tfix_can_orig(ent, target, a3, a4, tag, ang);
+}
+static int tfix_site(uint32_t site_rva, uint32_t callee_rva, void *replacement, void **original)
+{
+	uint8_t *site = base + XR(site_rva);
+	return site[0] == 0xe8 && site + 5 + *(const int32_t *)(site + 1) == base + XR(callee_rva) && hook_call(site, replacement, original);
+}
+static void nw_turret_fix_install(void)
+{
+	if (!cfg("turretfix", 1)) {
+		log_printf("netwatch: [native] turretfix=0: a turret's failed aim hands its fire state the angles left on the stack, as in the game (issue 34)");
+		return;
+	}
+	const int a = tfix_site(0x1b41ff, 0x1b4670, (void *)tfix_aim, (void **)&tfix_aim_orig); // in 0x1b4190: call the aim at a point
+	const int c = tfix_site(0x1b4325, 0x1b47c0, (void *)tfix_can, (void **)&tfix_can_orig); // in 0x1b42d0: call the check whether it can aim
+	log_printf("netwatch: a turret's failed aim counts as off target, the same on both PCs (issue 34): manual target %s, target check %s", a ? "fixed" : "NOT fixed (bytes differ)",
+		   c ? "fixed" : "NOT fixed (bytes differ)");
+}
+#else
+static void nw_turret_fix_install(void)
+{
+}
+#endif
+
 void netwatch_install(void)
 {
 	if (enabled >= 0)
@@ -640,6 +964,7 @@ void netwatch_install(void)
 	if (enabled)
 		for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
 			game_add_command(&commands[i]);
+	nw_turret_fix_install(); // (the watch on or off)
 	// (hooked with the watch off too: the hook also makes the partner wait for the host's frame, wait_for_frame)
 	if (!hook_function(base + NW_EXEC, exec_bytes, sizeof(exec_bytes), (void *)exec_hook, (void **)&exec_original)) {
 		log_printf("netwatch: the lockstep frame executor is not as expected: no divergence check (the silence check stays), no wait for the host's frame");
@@ -651,6 +976,7 @@ void netwatch_install(void)
 	}
 	log_printf("netwatch: the partner's silence (3 s) and the games' divergence (the host's state hash in each frame) are watched");
 	nw_rec_install();
+	nw_turret_hooks_install();
 }
 
 // saves.c: a fast_restart or a map command runs here (any session): until the first frame of the level after it, a report of a difference is about the level before

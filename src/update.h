@@ -7,3 +7,5 @@ void update_install(void);
 void update_tick(int main_menu);
 // this build's version ("v1.5.3", "nightly-20261121-abcdef0", or "dev" for a build that is not a release)
 const char *update_version(void);
+// starts the game again once this process has ended (a rundll32 helper of the mod's DLL), then quits the game; who names the caller in the log
+void update_relaunch(const char *who);

@@ -621,71 +621,89 @@ static void draw_gate_hook(IDirect3DDevice9 *dev)
 #endif
 }
 
-// The game stops with "Direct3DDevice9::Present failed" on any failure of its swap chain's Present but D3DERR_DEVICELOST (64 bits: rva 0x450ce; the 32-bit code
-// is the same). In a window the Present of a minimized game can fail with 0x88760872, a code d3d9.h does not name (QA 2026-12-05: the 64-bit game windowed with
-// MSAA 4x: the engine error at the 2nd or 3rd minimize, the game without the mod too). A frame for a minimized window shows nothing anyway: such a failure is
-// told to the game as a Present that went through, and the game goes on; a failure while the window is not minimized still reaches it. Each swap chain class's
-// vtable is patched once (a later hook over ours, native.c's for the console, must not be taken for the original); MW2COOP_QA_NOMINPRESENT=1 leaves it out.
-// 64 bits only: on the 32-bit build (v1.7.1) the iw4x-sp client stopped at once after its device was made, an access violation in ntdll before the crash logger
-// was up (a tester after the update, 2026-12-05; QA: iw4x-sp borderless, the crash with the patch, the game runs with MW2COOP_QA_NOMINPRESENT=1). The cause is not
-// known; the failure on a minimize was only ever seen on the 64-bit game.
+// The game stops with "Direct3DDevice9::Present failed" on any failure of its swap chain's Present but D3DERR_DEVICELOST (64 bits: the check after the call at rva
+// 0x450ae; the 32-bit code is the same). In a window, around a minimize, the Present can fail with 0x88760872, a code d3d9.h does not name (QA 2026-12-05: the
+// 64-bit game windowed with MSAA 4x: the engine error at the 2nd or 3rd minimize, the game without the mod too). The v1.7.3 smoke run (2026-12-06) logged when:
+// in the first frame after the window was restored, 80-100 ms after the restore, the window no longer minimized (code 0x88760872, IsIconic 0). Such a failure
+// is not passed to the game's error (the game goes on as after a Present that went through): any failure while the window is minimized, and 0x88760872 as long
+// as a run of them (no gap over 2 s) is younger than 10 s; any other failure, or a run of 0x88760872 that goes on, still reaches it. The code comes from the
+// game's call of its error text just before (rva 0x450c6, the code in ecx). MW2COOP_QA_NOMINPRESENT=1 leaves it out.
+// The filter sits on the game's call of its error function in that check (rva 0x450d7), not in the swap chain's vtable: 1.7.1 and 1.7.2 patched the vtable's
+// Present, Steam's overlay hooked what it found there, and the two called each other until the stack ran out, about 2 s after the main menu (every 64-bit QA
+// start with Steam running, 2026-12-05 and 12-06: Windows' dumps show d3d9, gameoverlayrenderer64 and the hook over and over). The draw gate above met the same
+// thing on 2026-12-02.
+// 64 bits only: on the 32-bit build (v1.7.1) the vtable patch stopped the iw4x-sp client at once after its device was made (a tester after the update,
+// 2026-12-05); the minimize failure was only ever seen on the 64-bit game.
 #ifdef _WIN64
-#define VT_SC_PRESENT 3 // IDirect3DSwapChain9::Present
-typedef HRESULT(STDMETHODCALLTYPE *sc_present_t)(IDirect3DSwapChain9 *, const RECT *, const RECT *, HWND, const RGNDATA *, DWORD);
-static struct {
-	void **vt;
-	sc_present_t orig;
-} sc_patched[4];
-static volatile LONG sc_patched_n;
+#define PRESENT_CHECK XR(0x450bd) // cmp eax, D3DERR_DEVICELOST after the swap chain's Present
+#define PRESENT_TEXT  XR(0x450c6) // call the game's text of an error code (the failure's code in ecx)
+#define PRESENT_FAIL  XR(0x450d7) // call Com_Error(ERR_FATAL, "Direct3DDevice9::Present failed: %s", the code's text)
+#define PRESENT_RESTORE_HR 0x88760872u
+static void (*present_fail_orig)(int, const char *, ...);
+static const char *(*present_text_orig)(unsigned);
+static HWND volatile present_window; // the device's window, from its last creation
+static volatile LONG present_hr;     // the code of the failure the game is about to report (the render thread, just before present_fail_hook)
 
-static HRESULT STDMETHODCALLTYPE sc_present_minimized(IDirect3DSwapChain9 *sc, const RECT *a, const RECT *b, HWND c, const RGNDATA *d, DWORD e)
+static const char *present_text_hook(unsigned hr)
 {
-	void **vt = *(void ***)sc;
-	sc_present_t orig = NULL;
-	for (LONG i = 0; i < sc_patched_n && !orig; i++)
-		if (sc_patched[i].vt == vt)
-			orig = sc_patched[i].orig;
-	if (!orig)
-		return D3DERR_INVALIDCALL;
-	const HRESULT hr = orig(sc, a, b, c, d, e);
-	if (SUCCEEDED(hr) || hr == D3DERR_DEVICELOST)
-		return hr;
-	HWND w = c;
-	D3DPRESENT_PARAMETERS pp;
-	if (!w && SUCCEEDED(IDirect3DSwapChain9_GetPresentParameters(sc, &pp)))
-		w = pp.hDeviceWindow;
-	const int minimized = w && IsIconic(w);
-	static volatile LONG n;
-	const LONG k = InterlockedIncrement(&n);
-	if (k <= 5 || k % 500 == 0)
-		log_printf("d3dcap: the swap chain's Present failed (hr %08lx, window %p%s): %s (%ld so far)", (unsigned long)hr, (void *)w, minimized ? " minimized" : "",
-			   minimized ? "the game is told it went through" : "the game gets the failure", (long)k);
-	return minimized ? D3D_OK : hr;
+	InterlockedExchange(&present_hr, (LONG)hr);
+	return present_text_orig(hr);
+}
+
+static void present_fail_hook(int code, const char *fmt, const char *why)
+{
+	HWND w = present_window;
+	const unsigned hr = (unsigned)InterlockedExchange(&present_hr, 0);
+	const int iconic = w && IsIconic(w);
+	int skip = iconic;
+	if (!skip && hr == PRESENT_RESTORE_HR) {
+		static ULONGLONG run_from, run_last;
+		const ULONGLONG now = GetTickCount64();
+		if (!run_from || now - run_last > 2000)
+			run_from = now;
+		run_last = now;
+		skip = now - run_from < 10000;
+	}
+	if (skip) {
+		static volatile LONG n;
+		const LONG k = InterlockedIncrement(&n);
+		if (k <= 5 || k % 500 == 0)
+			log_printf("d3dcap: the swap chain's Present failed (%s) %s: the game goes on (%ld so far)", why ? why : "?",
+				   iconic ? "while the window is minimized" : "in the frames after the window was restored", (long)k);
+		return;
+	}
+	present_fail_orig(code, fmt, why);
 }
 
 static void hook_present_minimized(IDirect3DDevice9 *dev)
 {
-	static SRWLOCK lock = SRWLOCK_INIT;
+	static int done;
 	if (getenv("MW2COOP_QA_NOMINPRESENT"))
 		return;
+	HWND w = NULL;
 	IDirect3DSwapChain9 *sc = NULL;
-	if (FAILED(IDirect3DDevice9_GetSwapChain(dev, 0, &sc)) || !sc)
-		return;
-	void **vt = *(void ***)sc;
-	AcquireSRWLockExclusive(&lock);
-	LONG i = 0;
-	while (i < sc_patched_n && sc_patched[i].vt != vt)
-		i++;
-	if (i == sc_patched_n && i < (LONG)(sizeof(sc_patched) / sizeof(sc_patched[0])) && vt[VT_SC_PRESENT] != (void *)sc_present_minimized) {
-		sc_patched[i].vt = vt;
-		sc_patched[i].orig = (sc_present_t)vt[VT_SC_PRESENT];
-		InterlockedExchange(&sc_patched_n, i + 1); // (the entry is complete before the hook can look for it)
-		void *unused;
-		patch_vtable(vt, VT_SC_PRESENT, (void *)sc_present_minimized, &unused);
-		log_printf("d3dcap: the swap chain's Present (vtable %p) passes on no failure of a minimized window's frame", (void *)vt);
+	D3DPRESENT_PARAMETERS pp;
+	if (SUCCEEDED(IDirect3DDevice9_GetSwapChain(dev, 0, &sc)) && sc) {
+		if (SUCCEEDED(IDirect3DSwapChain9_GetPresentParameters(sc, &pp)))
+			w = pp.hDeviceWindow;
+		IDirect3DSwapChain9_Release(sc);
 	}
-	ReleaseSRWLockExclusive(&lock);
-	IDirect3DSwapChain9_Release(sc);
+	D3DDEVICE_CREATION_PARAMETERS cp;
+	if (!w && SUCCEEDED(IDirect3DDevice9_GetCreationParameters(dev, &cp)))
+		w = cp.hFocusWindow;
+	present_window = w;
+	if (done)
+		return;
+	done = 1;
+	uint8_t *base = (uint8_t *)GetModuleHandleA(NULL);
+	static const uint8_t check[5] = {0x3d, 0x68, 0x08, 0x76, 0x88};
+	if (memcmp(base + PRESENT_CHECK, check, sizeof(check)) != 0 || base[PRESENT_FAIL] != 0xe8 || !hook_call(base + PRESENT_FAIL, (void *)present_fail_hook, (void **)&present_fail_orig)) {
+		log_printf("d3dcap: the game's check after Present is not where it was expected: a minimized window's failed frame still stops the game");
+		return;
+	}
+	const int text = base[PRESENT_TEXT] == 0xe8 && hook_call(base + PRESENT_TEXT, (void *)present_text_hook, (void **)&present_text_orig);
+	log_printf("d3dcap: a failed Present of a minimized window no longer stops the game (the game's check at rva 0x%x, window %p)%s", (unsigned)PRESENT_FAIL, (void *)w,
+		   text ? ", nor one right after it is restored" : "; the failure's code is not known (rva 0x450c6 differs): a restored window's failure still stops it");
 }
 #endif
 

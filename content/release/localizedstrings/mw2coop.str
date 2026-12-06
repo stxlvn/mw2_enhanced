@@ -390,8 +390,8 @@ LANG_ENGLISH        "Restart needed"
 LANG_RUSSIAN        "Нужен перезапуск"
 
 REFERENCE           MW2COOP_ENH_RESTART_TEXT
-LANG_ENGLISH        "This setting takes effect after\nthe game is restarted.\nQuit the game now?"
-LANG_RUSSIAN        "Эта настройка начнёт действовать\nпосле перезапуска игры.\nВыйти из игры сейчас?"
+LANG_ENGLISH        "This setting takes effect after\nthe game is restarted.\nRestart the game now?"
+LANG_RUSSIAN        "Эта настройка начнёт действовать\nпосле перезапуска игры.\nПерезапустить игру сейчас?"
 
 REFERENCE           MW2COOP_ENH_G_PICTURE
 LANG_ENGLISH        "Picture"

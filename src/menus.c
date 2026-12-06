@@ -1492,6 +1492,23 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 		campaign_route = menu_script_replace_target(action, 0, "\"main_text\"", "\"mw2coop_campaign\"");
 	}
 
+	// The Multiplayer card on the iw4x-sp client starts IW4x (iw4x_mp_f). The menu rework of 2026-11-24 took the mod's main_text and its Multiplayer button away, and
+	// this route with them: the card ran the game's own action, the official multiplayer (a tester on iw4x-sp, 2026-12-06).
+	const int mp_at = ui_item_index(sel, "game_mp");
+	if (mp_at >= 0 && game_is_iw4x() && !menu_script_has_target(*(MenuEventHandlerSet **)(items[mp_at] + ITEM_ACTION), 0, "mw2coop_iw4x_mp")) {
+		static int has_iw4x = -1; // (looked for once: this runs at every patch of the menu)
+		char mp[MAX_PATH];
+		if (has_iw4x < 0) {
+			has_iw4x = iw4x_mp_path(mp, sizeof(mp));
+			if (has_iw4x)
+				log_printf("menus: the Multiplayer card starts IW4x (%s)", mp);
+			else
+				log_printf("menus: no IW4x launcher next to the game: the Multiplayer card keeps the game's own action");
+		}
+		if (has_iw4x)
+			*(MenuEventHandlerSet **)(items[mp_at] + ITEM_ACTION) = ui_script_set("\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_iw4x_mp\" ; ");
+	}
+
 	int found[3], missing = 0;
 	for (int i = 0; i < 3; i++) {
 		found[i] = ui_item_index(sel, button_names[i]);

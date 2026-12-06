@@ -112,3 +112,12 @@ player_rappels( ent );
 @@@ to
 self GetCurrentWeapon() != "riotshield"
 @@@ end
+
+6. The drones around the gulag (the fly-in): their cap is the same on both PCs (maps\_mw2coop::same_dvar_int: the game's 75). It read
+   r_gulag_lessdrones, which each player's config.cfg keeps (10 drones with it on): with another value on the other PC the two games spawned other drones
+   and went apart for good about 40 s into the level, and the client stayed in the helicopter when it landed (issue 34).
+@@@ subst spawn_a_drone
+getdvarint( "r_gulag_lessdrones" )
+@@@ to
+maps\_mw2coop::same_dvar_int( "r_gulag_lessdrones", 0 )
+@@@ end

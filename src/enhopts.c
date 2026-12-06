@@ -7,8 +7,8 @@
 //   - a dvar of the game itself (com_maxfps): the row only shows it;
 //   - a game dvar with a slider (cg_fov): the slider edits it directly, and the game saves it in players\config.cfg;
 //   - a dvar that mirrors settings.ini: read from the file when the page is made, written back when the player changes it. Some take effect at once (the upscaler's sharpening,
-//     the HUD text sizes: settings.c has setters for them); the rest are read while the graphics device is created, so a change of one of them opens a pop-up that suggests
-//     restarting the game (owner, 2026-11-11: no "(restart)" in the rows' names, a pop-up instead).
+//     the HUD text sizes: settings.c has setters for them); the rest are read while the graphics device is created, so a change of one of them opens a pop-up that offers
+//     to restart the game (owner, 2026-11-11: no "(restart)" in the rows' names, a pop-up instead).
 // The upscalers are one row with a choice (owner: "make switchable, Upscaler FSR1 FSR3 DLSS"): Off, FSR 3, DLSS; it writes the two keys fsr3 / dlss. FSR 1 (its key was
 // "upscale") was removed on 2026-11-18 (owner: "remove FSR1 altogether"): a file that still switches it on shows Off. 64-bit build only: the 32-bit builds have no upscaler, so no row.
 #include <windows.h>
@@ -25,6 +25,7 @@
 #include "console.h"
 #include "native.h"
 #include "hook.h"
+#include "update.h"
 
 #ifdef _WIN64
 #define REF_DVAR_REGISTER_BOOL 0x26c930  // dvar_t *(const char *name, bool value, unsigned flags, const char *description)
@@ -756,7 +757,8 @@ static void add_page(void)
 			   S.content > PAGE_H + 0.5f ? ": it scrolls" : "");
 }
 
-// The pop-up a row that waits for the next start opens: the game's quit pop-up with a text of its own. Yes quits the game (the player starts it again), No goes on playing.
+// The pop-up a row that waits for the next start opens: the game's quit pop-up with a text of its own. Yes restarts the game (update_relaunch: a helper starts it again once
+// it has quit; until 1.7.2 Yes only quit, and a tester took that for a restart that failed, 2026-12-06), No goes on playing.
 static void add_popup(void)
 {
 	if (ui_find_menu("mw2coop_restart"))
@@ -776,7 +778,7 @@ static void add_popup(void)
 	*(const char **)(items[yes - 1] + ITEM_TEXT) = "@MW2COOP_ENH_RESTART_TEXT"; // the question, just above Yes
 	*(void **)(items[yes - 1] + ITEM_TEXT_EXP) = NULL;
 	ui_popup_question_lines(menu, yes - 1, "MW2COOP_ENH_RESTART_TEXT", 3);
-	*(void **)(items[yes] + ITEM_ACTION) = ui_script_set("\"play\" \"mouse_click\" ; \"close\" \"self\" ; \"exec\" \"quit\" ; ");
+	*(void **)(items[yes] + ITEM_ACTION) = ui_script_set("\"play\" \"mouse_click\" ; \"close\" \"self\" ; \"exec\" \"mw2coop_enh_restart\" ; ");
 	*(void **)(items[ui_item_index(src, "no")] + ITEM_ACTION) = ui_script_set(UI_S_CLICK_CLOSE);
 	if (ui_register_menu(menu))
 		log_printf("enhopts: restart pop-up added");
@@ -949,6 +951,12 @@ static void enh_tick_f(void)
 	native_perf_cmd_end("mw2coop_enh_tick", t0);
 }
 
+// the restart pop-up's Yes
+static void enh_restart_f(void)
+{
+	update_relaunch("enhopts");
+}
+
 // the page's onOpen: it opens at its top
 static void enh_top_f(void)
 {
@@ -958,6 +966,7 @@ static void enh_top_f(void)
 static cmd_function_t commands[] = {
 	{NULL, "mw2coop_enh_tick", NULL, NULL, enh_tick_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_enh_top", NULL, NULL, enh_top_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_enh_restart", NULL, NULL, enh_restart_f CMD_NODE_FLAG},
 };
 
 void enhopts_install(void)

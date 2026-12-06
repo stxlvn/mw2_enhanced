@@ -180,6 +180,9 @@
 //   laserdup - (any level with allies, native split screen) the four allies nearest player 1 get their laser forced on for 20 s, frames
 //              "laser-a/b"; run it with the console line "!watchx a5920 @400518" (64-bit: the laser draw and the laser list's count, by
 //              client context): each context should draw only its own lasers (the engine audit's row E)
+//   rngprobe - (network pair, any level; issue 34) from the scenario's start, each frame one of the scripts' random numbers goes into the state hash (a
+//              GetDvar of a dvar named after it): netwatch names the first frame whose number differs on the two PCs, the frame where something took
+//              another random number on one PC (run with [native] netwatchrec=1: both logs then hold the hash's additions of the steps before it)
 // Results go to the dvar mw2coop_qa_log, which the DLL writes to mw2coop.log on each PC.
 #include common_scripts\utility;
 #include maps\_utility;
@@ -195,6 +198,9 @@ main()
 	maps\_mw2coop::state( "qa running" );	// let start points, regroup and weapon sync run
 	switch ( GetDvar( "mw2coop_qa" ) )
 	{
+		case "rngprobe":
+			rngprobe();
+			break;
 		case "firecheck":
 			firecheck();
 			break;
@@ -860,6 +866,95 @@ main()
 			if ( !maps\_mw2coop_qa_bind::dispatch( GetDvar( "mw2coop_qa" ) ) )
 				report( "unknown scenario " + GetDvar( "mw2coop_qa" ) );
 	}
+}
+
+rngprobe()
+{
+	level endon( "mw2coop_level_end" );
+	report( "rngprobe: a random number into the hash each frame, and the helicopters' turrets" );
+	for ( ;; )
+	{
+		GetDvar( "mw2coop_qa_rng_" + RandomInt( 1000000 ) );
+		rngprobe_turrets();
+		rngprobe_ai();
+		wait 0.05;
+	}
+}
+
+// each helicopter turret's state too (The Gulag: level.friendly_helis, level.player_heli): its entity number, whether it fires, its target's number
+rngprobe_turrets()
+{
+	helis = [];
+	if ( isdefined( level.friendly_helis ) )
+	{
+		foreach ( heli in level.friendly_helis )
+			helis[ helis.size ] = heli;
+	}
+	if ( isdefined( level.player_heli ) )
+		helis[ helis.size ] = level.player_heli;
+	foreach ( heli in helis )
+	{
+		if ( !isdefined( heli ) || !isdefined( heli.mgturret ) )
+			continue;
+		foreach ( turret in heli.mgturret )
+		{
+			if ( !isdefined( turret ) )
+				continue;
+			target = turret GetTurretTarget( false );
+			n = -1;
+			if ( isdefined( target ) )
+				n = target GetEntityNumber();
+			f = 0;
+			if ( turret IsFiringTurret() )
+				f = 1;
+			GetDvar( "T" + turret GetEntityNumber() + "f" + f + "n" + n );	// (short: the recorder keeps 15 characters of a string)
+			turret thread rngprobe_tag( "tag_aim", "A" );	// (a thread each: a model without the tag ends only that thread)
+			if ( isdefined( target ) )
+			{
+				GetDvar( "C" + n + target.classname );
+				rngprobe_pos( "O" + n, target.origin );
+				target thread rngprobe_tag( "tag_eye", "E" );
+				target thread rngprobe_eye( "G" + n );
+			}
+			turret thread rngprobe_tag( "tag_aim_animated", "B" );
+		}
+	}
+}
+
+// every AI's position (tenths)
+rngprobe_ai()
+{
+	foreach ( ai in GetAIArray() )
+	{
+		if ( isdefined( ai ) )
+			rngprobe_pos( "I" + ai GetEntityNumber(), ai.origin );
+	}
+}
+
+rngprobe_pos( e, o )
+{
+	GetDvar( e + "x" + int( o[ 0 ] * 10 ) );
+	GetDvar( e + "z" + int( o[ 1 ] * 10 ) );
+	GetDvar( e + "h" + int( o[ 2 ] * 10 ) );
+}
+
+rngprobe_eye( e )	// (a thread: GetEye of an entity that has none ends only it)
+{
+	rngprobe_pos( e, self GetEye() );
+}
+
+// a turret bone's angles and origin (tenths) into the hash: the engine decides whether the turret is on target from tag_aim_animated
+rngprobe_tag( tag, letter )
+{
+	e = letter + self GetEntityNumber();
+	a = self GetTagAngles( tag );
+	o = self GetTagOrigin( tag );
+	GetDvar( e + "p" + int( a[ 0 ] * 10 ) );
+	GetDvar( e + "y" + int( a[ 1 ] * 10 ) );
+	GetDvar( e + "r" + int( a[ 2 ] * 10 ) );
+	GetDvar( e + "x" + int( o[ 0 ] * 10 ) );
+	GetDvar( e + "z" + int( o[ 1 ] * 10 ) );
+	GetDvar( e + "h" + int( o[ 2 ] * 10 ) );
 }
 
 report( text )

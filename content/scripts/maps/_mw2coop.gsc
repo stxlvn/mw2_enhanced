@@ -24,6 +24,18 @@ is_campaign_coop()
 	return !string_starts_with( ToLower( GetDvar( "mapname" ) ), "so_" );
 }
 
+// A dvar that each player's own config.cfg keeps (the game's switches for slow PCs, such as r_gulag_lessdrones), read by a level's script to choose what
+// happens: in a network game both PCs run the level's scripts, and they must choose the same, or the two lockstep games can go apart. The Gulag's fly-in:
+// r_gulag_lessdrones caps the drones around the gulag at 10 instead of 75. It was suspected for issue 34 (the fly-in always out of sync), but it is not that
+// issue's cause: a QA pair (2026-12-06, the setting on at the client only) went apart about 43 s in with this and without it alike.
+// In co-op (the mod's scripts run only then) the game's default; else the player's own value.
+same_dvar_int( name, default_value )
+{
+	if ( GetDvar( "coop" ) == "1" )
+		return default_value;
+	return GetDvarInt( name );
+}
+
 // Level scripts call these before maps\_load::main().
 //   flag_name: progress flag of the level; start_name: the level's start point that resumes there.
 add_checkpoint( flag_name, start_name )
