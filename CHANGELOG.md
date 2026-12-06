@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Exclusive full screen: no crash when the minimized game is brought back** (a tester, 2026-12-06: a black screen and the game closed, with "Borderless full screen" turned off). Bringing the game back resets the graphics device, and the Steam overlay then hooks the game's Present again: it patched the mod's own Present hook, which the mod had just put back, and the two called each other until the program's stack ran out. The mod now puts its hooks back 4 seconds after the reset, on top of the overlay's, as it already did after a video restart. Reproduced with the 32-bit iw4x-sp client in Trainer's split screen; the borderless full screen (the default) was never affected.
+
 ## v1.7.4 (2026-12-06)
 
 The release notes: the changes since v1.7.3.

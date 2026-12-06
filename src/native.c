@@ -1129,7 +1129,8 @@ static HRESULT STDMETHODCALLTYPE sc_present_hook(IDirect3DSwapChain9 *sc, const 
 
 // The vtable slots of the D3D9 device and swap chain that this file patches. The Steam overlay (gameoverlayrenderer64.dll) hooks the same functions and puts its hooks back after
 // a device Reset; two hooks on one slot that each saved the other's address call each other until the stack is gone (0xc00000fd inside the overlay). So around a Reset all of
-// ours are taken out first and put back on top of whatever is there afterwards.
+// ours are taken out first, and they go back in a few seconds after it (reset_rehook_later): the overlay's hooks are jumps in the code of the function the slot points to,
+// and right after a Reset it patches that function again, ours too if ours is in the slot then.
 static struct {
 	void **slot;
 	void *hook;
@@ -1253,7 +1254,7 @@ static void slots_log(const char *when)
 static DWORD WINAPI slots_watch_thread(LPVOID unused)
 {
 	(void)unused;
-	void *last[24];
+	void *last[sizeof(slots) / sizeof(slots[0])];
 	for (int i = 0; i < nslots; i++)
 		last[i] = *slots[i].slot;
 	for (int t = 0; t < 60; t++) {
@@ -1272,7 +1273,45 @@ static DWORD WINAPI slots_watch_thread(LPVOID unused)
 	return 0;
 }
 
-// A device Reset (vtable 16: a lost device, a vid_restart, a change of the desktop): the hooks are taken out for it and put back after it (see above)
+// A device Reset (vtable 16: a lost device, a vid_restart, a change of the desktop): the hooks are taken out for it and go back in after it (see above)
+static DWORD comp_not_before;
+static DWORD WINAPI device_hooks_thread(LPVOID unused);
+static DWORD WINAPI bink_device_hooks_thread(LPVOID unused);
+// The Steam overlay hooks Present with a jump in the function's code, not in the vtable slot, and about 1 s after a Reset it hooks Present again in whatever
+// function the swap chain's slot points to then. With ours put back right after the Reset that was our Present hook: the overlay's saved original became our hook
+// while its older jump in d3d9's Present stayed, and d3d9's Present -> the overlay -> ours -> d3d9's Present ... went round until the stack was gone (0xc00000fd
+// 2 s after a minimized game in exclusive full screen came back: a tester's 1.7.4 32-bit log; reproduced 2026-12-06 with the iw4x-sp client, the overlay's frames on
+// the stack and its jump in the first bytes of sc_present_hook). So after a Reset ours stay out, as after a vid_restart, and go back on top of the overlay's 4 s
+// later: in the split screen the next draw asks for them (comp_hook), otherwise the same workers as at the start. [native] resetdelay=0: put back at once (as before).
+static void reset_rehook_later(void)
+{
+	const int had_present_hooks = the_device != NULL, had_bink = bink_fit_device != NULL;
+	slots_forget_out();
+	the_device = NULL;
+	bink_fit_device = NULL;
+	comp_not_before = GetTickCount() + 4000;
+	if (had_bink && cfg("filmfit", 1)) {
+		HANDLE h = CreateThread(NULL, 0, bink_device_hooks_thread, NULL, 0, NULL);
+		if (h)
+			CloseHandle(h);
+	}
+	if (had_present_hooks) {
+		HANDLE h = CreateThread(NULL, 0, device_hooks_thread, NULL, 0, NULL);
+		if (h)
+			CloseHandle(h);
+	}
+	log_printf("native: device reset: the hooks go back in 4 s, on top of the overlays'");
+}
+static void after_reset(void)
+{
+	slots_log("after the Reset");
+	if (cfg("resetdelay", 1)) {
+		reset_rehook_later();
+		return;
+	}
+	slots_put_back();
+	slots_log("put back");
+}
 typedef HRESULT(STDMETHODCALLTYPE *reset_t)(IDirect3DDevice9 *, void *);
 static reset_t reset_orig;
 // A Reset that comes back into ours while ours runs (an overlay put on top of ours, whose saved original is our hook, once ours had saved the overlay's)
@@ -1293,9 +1332,7 @@ static HRESULT STDMETHODCALLTYPE reset_hook(IDirect3DDevice9 *dev, void *params)
 	reset_depth++;
 	HRESULT hr = call(dev, params);
 	reset_depth--;
-	slots_log("after the Reset");
-	slots_put_back();
-	slots_log("put back");
+	after_reset();
 	if (cfg("resetlog", 0))
 		CloseHandle(CreateThread(NULL, 0, slots_watch_thread, NULL, 0, NULL));
 	return hr;
@@ -1317,9 +1354,7 @@ static HRESULT STDMETHODCALLTYPE reset_ex_hook(IDirect3DDevice9 *dev, void *para
 	reset_depth++;
 	HRESULT hr = call(dev, params, mode);
 	reset_depth--;
-	slots_log("after the Reset");
-	slots_put_back();
-	slots_log("put back");
+	after_reset();
 	if (cfg("resetlog", 0))
 		CloseHandle(CreateThread(NULL, 0, slots_watch_thread, NULL, 0, NULL));
 	return hr;
