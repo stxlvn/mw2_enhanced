@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## v1.7.4 (2026-12-06)
+
+The release notes: the changes since v1.7.3.
+
+- **Borderless full screen: no strip of the desktop above the game, and Alt+Tab shows the other window.**
+- **Split screen Special Ops lobby: no greyed "Select difficulty" under player 1's difficulty row, no voice chat or NAT hints.**
+- **Online Special Ops lobby: its own title again after a split screen lobby, and the invite hint no longer runs into the line above.**
+- **iw4x-sp: "Multiplayer" starts IW4x from the game's first second, not Steam's multiplayer.**
+
+Every change since v1.7.3 in detail:
+
+- **Borderless full screen: no strip of the desktop above the game** (owner, 2026-12-06). The game makes its full screen window where its window stood in windowed mode (`vid_xpos` / `vid_ypos`); exclusive full screen never showed that, as Direct3D 9 moves the window over the monitor, but the borderless device does not. After a game in a window the full screen window stood that far down and right. It is now put at the monitor's corner. QA (64-bit test copy, full screen, `vid_xpos 120` / `vid_ypos 80` and `vid_restart`): v1.7.3 left the window at 120,80; this build moved it to 0,0 (log: "stood at 120,80 ... moved to the monitor's corner 0,0").
+- **Borderless full screen: Alt+Tab shows the other window** (owner, 2026-12-06: the Windows cursor appeared, the game's picture stayed). The game makes its full screen window topmost; exclusive full screen is minimized when it loses the focus, the borderless one is not, so it stayed over every other window. The window is now an ordinary one (Windows still keeps the taskbar under it while it has the focus). QA: the window's extended style lost `WS_EX_TOPMOST` (8 -> 0); with the foreground handed to a small ordinary window, as Alt+Tab does, v1.7.3 kept the game over it, this build showed the window over the game (64-bit and the official 32-bit exe; the 32-bit window also stood at 120,0 at start and was moved to 0,0).
+- **Split screen Special Ops lobby: player 1's difficulty row no longer shows the greyed "Select difficulty" through it** (owner, 2026-12-06, on The Pit). The game draws that text on the difficulty line for an op without a choice of difficulty, from an unnamed item after its difficulty row; it is hidden with the row. The game's difficulty rows also come back for the next lobby (they stayed hidden after a split screen lobby). QA: lobby frames of The Pit before and after.
+- **Split screen lobby: no voice chat or NAT hint** (owner, 2026-12-06). "Double-click a friend's name for voice chat" and, with a strict NAT, "Go to www.infinityward.com/nat ..." are hidden with the other online-only rows (both items are named `steam_hint`). QA: lobby frame, the voice chat hint gone; the test PC's NAT is not strict, so the NAT hint was not on screen to see go.
+- **The online Special Ops lobby says "Two players online" again after a split screen lobby** (owner, 2026-12-06: it said split screen). The title was looked up by the game's text only, and the split screen lobby's own item list sent the lookup again while the title still held the split screen text. QA: the split screen lobby, then the online one in the same run: its title is the game's.
+- **Online Special Ops lobby: the invite hint's second line is beside the operation's name** (a tester, 2026-12-06: it ran into the line above). The game writes it under the focused row's hint, a place made for a one-line hint; a game whose invite hint takes two lines had the two overlap. It now stands right of the operation's name, as in the campaign lobby. QA: the item's place in the lobby's item dump.
+- **iw4x-sp: "Multiplayer" starts IW4x from the game's first second** (a tester, 2026-12-06: the main menu's Multiplayer opened Steam's multiplayer; his log ended before the mod had identified the game). The mod sends the Multiplayer card to IW4x only once it has identified the game, 3 s after its window; a click before that ran the client's own action, which starts `iw4mp.exe` next to the game (`CreateProcessA` in `iw4x-sp.exe`) and quits, and Steam's `iw4mp.exe` opens Steam's multiplayer. The client's own start of `iw4mp.exe` now goes through the mod from the moment it is loaded: when IW4x's launcher (`iw4x-launcher.exe`, else `iw4x.exe`) is next to the game it is started instead. Without IW4x, and in the official games, nothing changes. QA (iw4x-sp test copy, a stand-in `iw4x.exe`, the official multiplayer never started by the test): `+startMultiplayer` on the command line, 2.5 s before the mod had identified the game, started the stand-in in the game folder; the build without this change did not; without the stand-in the client's own start went on as before; the Multiplayer card after the menus still starts IW4x.
+
 ## v1.7.3 (2026-12-06)
 
 The release notes: the changes since v1.7.2.

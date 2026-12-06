@@ -878,13 +878,10 @@ static int iw4x_mp_path(char *out, size_t size)
 	return 0;
 }
 
-static void iw4x_mp_f(void)
+// Starts IW4x's launcher (or iw4x.exe) at `exe`, from its folder: 1 when it runs.
+static int iw4x_mp_start(const char *exe)
 {
-	char exe[MAX_PATH], dir[MAX_PATH], cmd[MAX_PATH + 2];
-	if (!game_is_iw4x() || !iw4x_mp_path(exe, sizeof(exe))) {
-		log_printf("menus: no IW4x launcher next to the game: Multiplayer does nothing here");
-		return;
-	}
+	char dir[MAX_PATH], cmd[MAX_PATH + 2];
 	lstrcpynA(dir, exe, sizeof(dir));
 	char *slash = strrchr(dir, '\\');
 	if (slash)
@@ -895,13 +892,178 @@ static void iw4x_mp_f(void)
 	si.cb = sizeof(si);
 	if (!CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi)) {
 		log_printf("menus: IW4x's multiplayer did not start (%s, error %lu)", exe, (unsigned long)GetLastError());
-		return;
+		return 0;
 	}
 	CloseHandle(pi.hThread);
 	CloseHandle(pi.hProcess);
+	return 1;
+}
+
+static void iw4x_mp_f(void)
+{
+	char exe[MAX_PATH];
+	if (!game_is_iw4x() || !iw4x_mp_path(exe, sizeof(exe))) {
+		log_printf("menus: no IW4x launcher next to the game: Multiplayer does nothing here");
+		return;
+	}
+	if (!iw4x_mp_start(exe))
+		return;
 	log_printf("menus: IW4x's multiplayer started (%s); this game quits", exe);
 	game_cbuf_addtext("quit\n");
 }
+
+#ifndef _WIN64
+// The file offset of an RVA by the section table, or 0 (file_import_rva).
+static DWORD file_off(const IMAGE_SECTION_HEADER *sec, int nsec, DWORD size, DWORD rva)
+{
+	for (int i = 0; i < nsec; i++) {
+		const DWORD span = sec[i].Misc.VirtualSize > sec[i].SizeOfRawData ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+		if (rva >= sec[i].VirtualAddress && rva < sec[i].VirtualAddress + span) {
+			const DWORD off = sec[i].PointerToRawData + (rva - sec[i].VirtualAddress);
+			return sec[i].SizeOfRawData && off < size && rva - sec[i].VirtualAddress < sec[i].SizeOfRawData ? off : 0;
+		}
+	}
+	return 0;
+}
+#endif
+
+#ifndef _WIN64
+// The game's own Multiplayer on the iw4x-sp client, before the mod has its menus (a tester, 2026-12-06: "Сетевая игра" opened Steam's multiplayer; his
+// log ended before the mod had identified the game, 3 s after its window, so the card still ran the game's own action). There the action, the command
+// startMultiplayer, is the client's: iw4x-sp.exe starts iw4mp.exe next to the game with CreateProcessA (no flags, its own import, VA 0xa491515 in the
+// client of 2026-11-17) and quits. Steam's iw4mp.exe then opens Steam's multiplayer. The client's import of CreateProcessA goes through the mod from its
+// start, long before the game shows a menu: a start of iw4mp.exe (or iw4mp_ceg.exe) becomes a start of IW4x's launcher when it is next to the game, with
+// the client's own arguments otherwise. Anything else, and a game folder without IW4x, goes on as before. The official games keep Steam's multiplayer.
+// The client's import table is read from iw4x-sp.exe on disk: in memory its headers at the image base are the game's (iw4sp.exe is loaded over them).
+typedef BOOL(WINAPI *createproc_fn)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCSTR, LPSTARTUPINFOA,
+				    LPPROCESS_INFORMATION);
+static createproc_fn createproc_orig;
+static volatile LONG createproc_hooked;
+
+static int names_official_mp(const char *s)
+{
+	if (!s)
+		return 0;
+	static const char *const names[] = {"iw4mp.exe", "iw4mp_ceg.exe"};
+	for (size_t n = 0; n < sizeof(names) / sizeof(names[0]); n++) {
+		const size_t len = strlen(names[n]);
+		for (const char *p = s; *p; p++)
+			if (!_strnicmp(p, names[n], len))
+				return 1;
+	}
+	return 0;
+}
+
+static BOOL WINAPI createproc_hook(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta, BOOL inherit, DWORD flags, LPVOID env,
+				   LPCSTR cwd, LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi)
+{
+	if (!names_official_mp(app) && !names_official_mp(cmd))
+		return createproc_orig(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+	const char *what = app ? app : cmd;
+	char exe[MAX_PATH], dir[MAX_PATH], line[MAX_PATH + 2];
+	if (iw4x_mp_path(exe, sizeof(exe))) {
+		lstrcpynA(dir, exe, sizeof(dir));
+		char *slash = strrchr(dir, '\\');
+		if (slash)
+			*slash = 0;
+		snprintf(line, sizeof(line), "\"%s\"", exe);
+		if (createproc_orig(exe, line, pa, ta, inherit, flags, env, dir, si, pi)) {
+			log_printf("menus: the client starts the official multiplayer (%s): IW4x is started instead (%s)", what, exe);
+			return TRUE;
+		}
+		log_printf("menus: the client starts the official multiplayer (%s): IW4x did not start (%s, error %lu)", what, exe, (unsigned long)GetLastError());
+	} else
+		log_printf("menus: the client starts the official multiplayer (%s): no IW4x next to the game", what);
+	if (getenv("MW2COOP_QA_NOMP")) { // QA: the official multiplayer is never started (a test must not open this PC's Steam)
+		log_printf("menus: QA: the official multiplayer is not started");
+		SetLastError(ERROR_FILE_NOT_FOUND);
+		return FALSE;
+	}
+	return createproc_orig(app, cmd, pa, ta, inherit, flags, env, cwd, si, pi);
+}
+
+// The RVA of the import address table slot of dll!func in the PE file at path, and the file's image base; 1 when found.
+static int file_import_rva(const char *path, const char *dll, const char *func, DWORD *rva, DWORD *image_base)
+{
+	int found = 0;
+	HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return 0;
+	DWORD size = GetFileSize(f, NULL), got = 0;
+	uint8_t *d = size != INVALID_FILE_SIZE && size > 0x400 && size < (64u << 20) ? (uint8_t *)malloc(size) : NULL;
+	if (d && ReadFile(f, d, size, &got, NULL) && got == size) {
+		const DWORD pe = *(DWORD *)(d + 0x3c);
+		const IMAGE_NT_HEADERS32 *nt = pe + sizeof(IMAGE_NT_HEADERS32) <= size ? (const IMAGE_NT_HEADERS32 *)(d + pe) : NULL;
+		if (nt && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC) {
+			const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
+			const int nsec = nt->FileHeader.NumberOfSections;
+#define FILE_OFF(r) file_off(sec, nsec, size, (r))
+			*image_base = nt->OptionalHeader.ImageBase;
+			DWORD o = FILE_OFF(nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress);
+			for (; o && o + sizeof(IMAGE_IMPORT_DESCRIPTOR) <= size && !found; o += sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+				const IMAGE_IMPORT_DESCRIPTOR *imp = (const IMAGE_IMPORT_DESCRIPTOR *)(d + o);
+				const DWORD name = FILE_OFF(imp->Name);
+				if (!imp->Name || !name)
+					break;
+				if (lstrcmpiA((const char *)(d + name), dll))
+					continue;
+				DWORD t = FILE_OFF(imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk);
+				for (DWORD i = 0; t && t + 4 * i + 4 <= size; i++) {
+					const DWORD v = *(const DWORD *)(d + t + 4 * i);
+					if (!v)
+						break;
+					const DWORD by = v & 0x80000000u ? 0 : FILE_OFF(v);
+					if (by && by + 2 < size && !strncmp((const char *)(d + by + 2), func, size - by - 2)) {
+						*rva = imp->FirstThunk + 4 * i;
+						found = 1;
+						break;
+					}
+				}
+			}
+#undef FILE_OFF
+		}
+	}
+	free(d);
+	CloseHandle(f);
+	return found;
+}
+
+void menus_iw4x_mp_early(int last)
+{
+	static int tried;
+	if (createproc_hooked || tried || !game_is_iw4x())
+		return;
+	char path[MAX_PATH];
+	DWORD rva = 0, image_base = 0;
+	const uintptr_t base = (uintptr_t)GetModuleHandleA(NULL);
+	if (!GetModuleFileNameA(NULL, path, sizeof(path)) || !file_import_rva(path, "kernel32.dll", "CreateProcessA", &rva, &image_base) || image_base != base) {
+		tried = 1; // (the client's file says the same at every look)
+		log_printf("menus: no import of CreateProcessA in %s at its image base: the client's Multiplayer keeps its own start until the mod has its menus", path);
+		return;
+	}
+	void **slot = (void **)(base + rva);
+	MEMORY_BASIC_INFORMATION mbi;
+	DWORD old;
+	const HMODULE k32 = GetModuleHandleA("kernel32.dll"), kb = GetModuleHandleA("kernelbase.dll");
+	if (!VirtualQuery(slot, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || !*slot || !VirtualQuery(*slot, &mbi, sizeof(mbi)) ||
+	    (mbi.AllocationBase != (void *)k32 && mbi.AllocationBase != (void *)kb)) {
+		if (last) // (the game's window is there: no later look)
+			log_printf("menus: the client's import of CreateProcessA (rva %#lx) does not lead to kernel32: its Multiplayer keeps its own start until the mod has its menus",
+				   (unsigned long)rva);
+		return; // (not filled in yet: the next call looks again)
+	}
+	if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &old))
+		return;
+	createproc_orig = (createproc_fn)*slot;
+	*slot = (void *)createproc_hook;
+	VirtualProtect(slot, sizeof(*slot), old, &old);
+	createproc_hooked = 1;
+	char exe[MAX_PATH];
+	const int has = iw4x_mp_path(exe, sizeof(exe));
+	log_printf("menus: the client's CreateProcessA (rva %#lx) goes through the mod: its own Multiplayer starts %s", (unsigned long)rva,
+		   has ? exe : "iw4mp.exe (no IW4x next to the game)");
+}
+#endif
 
 static int name_in(const char *name, const char *const *list)
 {
@@ -2758,7 +2920,6 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 {
 	static uint8_t *kb_material;
 	static uint8_t *cards[2], *title_item;
-	static void *title_native;
 	static int split_was;
 	int split = split_mode;
 	int count = *(int *)(menu + MENU_ITEM_COUNT);
@@ -2771,7 +2932,6 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 		seen_menu = menu;
 		seen_items = items;
 		cards[0] = cards[1] = title_item = NULL;
-		title_native = NULL;
 		kb_material = NULL;
 	}
 	if (!cards[0] || !cards[1] || !title_item) {
@@ -2780,11 +2940,11 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 			const float *rc = (const float *)(it + ITEM_RECT);
 			if (rc[0] == -176.0f && rc[2] == 64.0f && rc[3] == 64.0f && (rc[1] == 70.0f || rc[1] == 148.0f))
 				cards[rc[1] == 70.0f ? 0 : 1] = it;
+			// the title, by its text or by ours: a split screen Special Ops lobby has an item list of its own (access.c), and a new list sends this here again with the
+			// title still saying split screen; found by the game's text only, it was not found, and the online lobby opened next kept "Split screen" (owner, 2026-12-06)
 			const char *text = *(const char **)(it + ITEM_TEXT);
-			if (text && !strcmp(text, "@MENU_SP_TWO_PLAYER_ONLINE")) {
+			if (text && (!strcmp(text, "@MENU_SP_TWO_PLAYER_ONLINE") || !strcmp(text, "@MW2COOP_SPLIT_TITLE")))
 				title_item = it;
-				title_native = *(void **)(it + ITEM_TEXT);
-			}
 		}
 		if (cards[0] && !kb_material)
 			kb_material = *(uint8_t **)(cards[0] + ITEM_BACKGROUND_PTR);
@@ -2798,8 +2958,10 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 #endif
 	}
 	if (title_item)
-		*(const char **)(title_item + ITEM_TEXT) = split ? "@MW2COOP_SPLIT_TITLE" : (const char *)title_native;
-	static const char *const online_rows[] = {"invitefriend", "mw2coop_access", "mw2coop_password", "nattype", "mw2coop_nick"};
+		*(const char **)(title_item + ITEM_TEXT) = split ? "@MW2COOP_SPLIT_TITLE" : "@MENU_SP_TWO_PLAYER_ONLINE";
+	// (steam_hint: the two hints on the right, "double-click a friend's name for voice chat" and, with a strict NAT, "go to infinityward.com/nat to open your router's NAT";
+	// owner, 2026-12-06)
+	static const char *const online_rows[] = {"invitefriend", "mw2coop_access", "mw2coop_password", "nattype", "mw2coop_nick", "steam_hint"};
 	if (split || split_was) {
 		for (size_t r = 0; r < sizeof(online_rows) / sizeof(online_rows[0]); r++)
 			for (int i = 0; i < count; i++) {
@@ -2876,15 +3038,30 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 	// popmenu_specialops_splitscreen_difficulty_p1 / _p2)
 	{
 		uint8_t *ff = NULL, *diff = NULL;
+		static int diff_hidden; // the game's difficulty rows were hidden here: they come back for the next lobby (dont_selectdiff itself: update_texts)
+		const int hide_diff = split && spec_split;
 		for (int i = 0; i < count; i++) {
 			const char *name = *(const char **)items[i];
 			if (name && !strcmp(name, "mw2coop_ff") && !ff)
 				ff = items[i];
 			if (name && !strcmp(name, "selectdiff") && !diff)
 				diff = items[i];
-			if (name && (!strcmp(name, "selectdiff") || !strcmp(name, "dont_selectdiff")) && split && spec_split)
-				*(uint32_t *)(items[i] + ITEM_DYNAMIC_FLAGS) &= ~(WINDOW_VISIBLE | WINDOW_HASFOCUS);
+			if (!name || (strcmp(name, "selectdiff") && strcmp(name, "dont_selectdiff")))
+				continue;
+			// the row, and after dont_selectdiff the unnamed item that draws the greyed "Select difficulty" on its line for an op without a choice of difficulty
+			// (The Pit): it showed through player 1's difficulty row (owner, 2026-12-06)
+			for (int k = i; k < count && k <= i + 1; k++) {
+				const char *kn = *(const char **)items[k];
+				if (k > i && (strcmp(name, "dont_selectdiff") || (kn && kn[0])))
+					break;
+				uint32_t *fl = (uint32_t *)(items[k] + ITEM_DYNAMIC_FLAGS);
+				if (hide_diff)
+					*fl &= ~(WINDOW_VISIBLE | WINDOW_HASFOCUS);
+				else if (diff_hidden && (k > i || strcmp(name, "dont_selectdiff")))
+					*fl |= WINDOW_VISIBLE; // (the game's own visibility rule decides again)
+			}
 		}
+		diff_hidden = hide_diff;
 		if (split && spec_split)
 			ff = NULL; // (placed from the difficulty row below)
 		for (int pl = 0; pl < 2; pl++) {

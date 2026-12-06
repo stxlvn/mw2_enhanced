@@ -830,6 +830,36 @@ static void log_adapter(IDirect3D9 *d3d, UINT adapter)
 		log_printf("d3dcap: adapter %u is '%s' (vendor %04lx device %04lx, driver %s)", adapter, id.Description, (unsigned long)id.VendorId, (unsigned long)id.DeviceId, id.Driver);
 }
 
+// The game makes its full screen window at vid_xpos / vid_ypos, the place of its window in windowed mode (64-bit: the window parameters, rva 0x10d9a, take them whatever
+// r_displayMode is). Exclusive full screen never shows that place: Direct3D 9 moves the window over the monitor when it takes the screen. The borderless device does not, so
+// after a game in a window (vid_xpos / vid_ypos then hold its place under the title bar) the full screen window stood that far down and right, a strip of the desktop above
+// it (owner, 2026-12-06). The window is put at the corner of the adapter's monitor; its size stays the game's.
+// The game also makes that window topmost (WS_EX_TOPMOST, CreateWindowExA at 0x140011033). Exclusive full screen is minimized by Direct3D 9 when it loses the focus; the
+// borderless one is not, and a topmost window stays over every other: Alt+Tab showed the desktop's cursor, the game's picture stayed (owner, 2026-12-06). It is made an
+// ordinary window: Windows still keeps the taskbar under a focused window that covers the monitor.
+static void borderless_window(IDirect3D9 *d3d, UINT adapter, HWND w)
+{
+	if (!w)
+		return;
+	HMONITOR mon = d3d ? IDirect3D9_GetAdapterMonitor(d3d, adapter) : NULL;
+	MONITORINFO mi;
+	RECT wr;
+	memset(&mi, 0, sizeof(mi));
+	mi.cbSize = sizeof(mi);
+	const int move = mon && GetMonitorInfoA(mon, &mi) && GetWindowRect(w, &wr) && (wr.left != mi.rcMonitor.left || wr.top != mi.rcMonitor.top);
+	const int topmost = (GetWindowLongPtrA(w, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+	if (!move && !topmost)
+		return;
+	const UINT async = GetWindowThreadProcessId(w, NULL) != GetCurrentThreadId() ? SWP_ASYNCWINDOWPOS : 0; // (another thread's window: no wait for it)
+	SetWindowPos(w, topmost ? HWND_NOTOPMOST : NULL, move ? mi.rcMonitor.left : 0, move ? mi.rcMonitor.top : 0, 0, 0,
+		     SWP_NOSIZE | SWP_NOACTIVATE | (move ? 0 : SWP_NOMOVE) | (topmost ? 0 : SWP_NOZORDER) | async);
+	if (move)
+		log_printf("d3dcap: [display] borderless: the full screen window stood at %ld,%ld (vid_xpos / vid_ypos), moved to the monitor's corner %ld,%ld", wr.left, wr.top,
+			   mi.rcMonitor.left, mi.rcMonitor.top);
+	if (topmost)
+		log_printf("d3dcap: [display] borderless: the full screen window is no longer topmost (Alt+Tab can put another window over it)");
+}
+
 static HRESULT STDMETHODCALLTYPE create_device_hook_outer(IDirect3D9 *d3d, UINT adapter, D3DDEVTYPE type, HWND window, DWORD flags, D3DPRESENT_PARAMETERS *pp,
 						     IDirect3DDevice9 **out)
 {
@@ -865,8 +895,9 @@ static HRESULT STDMETHODCALLTYPE create_device_hook_outer(IDirect3D9 *d3d, UINT 
 	if (pp)
 		upscale_adjust_params(pp);
 	if (settings_borderless() && pp && !pp->Windowed) { // exclusive full screen: a device that can be lost, with the render thread stuck in d3d9.dll and a Reset on the way back when the window loses the focus
-		pp->Windowed = TRUE; // (the window the game made for it is a popup of the whole screen already)
+		pp->Windowed = TRUE; // (the window the game made for it is a popup of the screen's size, at vid_xpos / vid_ypos)
 		pp->FullScreen_RefreshRateInHz = 0;
+		borderless_window(d3d, adapter, pp->hDeviceWindow ? pp->hDeviceWindow : window);
 		static LONG told;
 		if (!InterlockedExchange(&told, 1))
 			log_printf("d3dcap: [display] borderless: the full screen device is made a windowed one (%ux%u)", pp->BackBufferWidth, pp->BackBufferHeight);

@@ -331,6 +331,7 @@ static DWORD WINAPI identify(LPVOID unused)
 	HWND game = NULL;
 	while (!game && GetTickCount() - start < 120000) {
 		Sleep(100);
+		menus_iw4x_mp_early(0); // (the client's loader may fill the exe's imports in after DllMain)
 		EnumWindows(find_game_window, (LPARAM)&game);
 	}
 	if (!game) {
@@ -338,6 +339,7 @@ static DWORD WINAPI identify(LPVOID unused)
 		return 0;
 	}
 	log_printf("main32: game window %p after %lu ms", (void *)game, GetTickCount() - start);
+	menus_iw4x_mp_early(1);
 	Sleep(3000); // the wrapper has unpacked the code by now; a few seconds more for the game's own start
 	dump_image();
 	char hex[65] = "";
@@ -418,6 +420,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
 	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	d3dcap_install(); // the exe's imports are loaded and its code has not run: the game has not created its device yet
+	menus_iw4x_mp_early(0); // (iw4x-sp: the game's own Multiplayer starts IW4x before the mod has its menus, src/menus.c)
 	if (!proxy_init()) {
 		log_printf("main32: could not load the real winmm.dll");
 		return FALSE;

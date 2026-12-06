@@ -2,6 +2,11 @@
 #include <stdint.h>
 
 void menus_install(void);
+#ifndef _WIN64
+// The iw4x-sp client's own Multiplayer (its CreateProcessA of iw4mp.exe) starts IW4x from the mod's start: DllMain and every
+// 100 ms of the wait for the game's window (main32.c); last = 1 once the window is there.
+void menus_iw4x_mp_early(int last);
+#endif
 // Ask one address for its lobby (an address typed in), then join it like a row of the list.
 void menus_find_at(const uint8_t ip[4], uint16_t port);
 void menus_poll(void); // control thread, every 250 ms: queues the menu work for the main thread

@@ -357,15 +357,41 @@ static void patch_lobby_row(int campaign, int spec_split)
 			if (name && (!strcmp(name, "selectdiff") || !strcmp(name, "dont_selectdiff")))
 				diff_at = i;
 		}
+		// (after the unnamed items that follow that row: the greyed "Select difficulty" text of dont_selectdiff's line, which menus.c's "dont_selectdiff+1" and its
+		// hiding in this lobby find right after the row)
+		int skill_at = diff_at >= 0 ? diff_at : at;
+		while (diff_at >= 0 && skill_at + 1 < at) {
+			const char *next = *(const char **)native_items[skill_at + 1];
+			if (next && next[0])
+				break;
+			skill_at++;
+		}
 		spec_split_items = HeapAlloc(GetProcessHeap(), 0, (native_count + 3) * sizeof(*spec_split_items));
 		for (int i = 0, k = 0; i < native_count; i++) {
 			spec_split_items[k++] = native_items[i];
-			if (i == (diff_at >= 0 ? diff_at : at)) {
+			if (i == skill_at) {
 				spec_split_items[k++] = skill1;
 				spec_split_items[k++] = skill2;
 			}
 			if (i == at)
 				spec_split_items[k++] = nick;
+		}
+		// Spec Ops: the invite row's second hint ("description2", "the host should be the player with the most powerful PC") beside the operation's name, as in the
+		// campaign lobby. The game puts it on the line under the focused row's hint ("description"), made for a hint of one line: a tester's Russian game has a
+		// two-line hint for the invite row, and the two ran into each other (2026-12-06).
+		for (int i = 0; i < native_count; i++) {
+			const char *name = *(const char **)native_items[i];
+			if (!name || strcmp(name, "description2"))
+				continue;
+			uint8_t *hint2 = ui_clone_item(native_items[i], menu);
+			side_panel(hint2, -202.0f, 44.0f, 1); // (from the operation name's line down, right of the panel)
+			for (int k = 0; k < native_count + 3; k++) {
+				if (k < native_count + 1 && specops_items[k] == native_items[i])
+					specops_items[k] = hint2;
+				if (spec_split_items[k] == native_items[i])
+					spec_split_items[k] = hint2;
+			}
+			break;
 		}
 		// the Access, Friendly fire and Password rows take the line of the lobby's NAT type text
 		// ("nattype", y 126) and the next two: the left column's items from that line down (aligned
