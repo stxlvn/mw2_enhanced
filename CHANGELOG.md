@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Exclusive full screen: no crash when the minimized game is brought back** (a tester, 2026-12-06: a black screen and the game closed, with "Borderless full screen" turned off). Bringing the game back resets the graphics device, and the Steam overlay then hooks the game's Present again: it patched the mod's own Present hook, which the mod had just put back, and the two called each other until the program's stack ran out. The mod now puts its hooks back 4 seconds after the reset, on top of the overlay's, as it already did after a video restart. Reproduced with the 32-bit iw4x-sp client in Trainer's split screen; the borderless full screen (the default) was never affected.
+- **Special Ops: "Two players online" opens the online lobby right after a split screen lobby** (a tester, 2026-12-06: it opened split screen, and the next try worked). For 3 seconds after a split screen lobby was left the mod still took the next lobby for a split screen one, and its Start started a split screen game. The online button and the Join buttons now end what is left of the split screen lobby first.
 
 ## v1.7.4 (2026-12-06)
 

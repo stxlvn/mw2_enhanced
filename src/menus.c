@@ -111,6 +111,7 @@ typedef struct {
 #endif
 
 static void campaign_loading_begin(void);
+static void split_lobby_drop(const char *why);
 static void briefskip_f(void);
 static void findtext_f(void);
 static void pregame_line_f(void);
@@ -463,6 +464,28 @@ void *ui_script_set(const char *script)
 	return set;
 }
 
+// A copy of a handler set with one menu script run before its own handlers (NULL when the set has none)
+static void *ui_script_prepend(const void *from_set, const char *script)
+{
+	const MenuEventHandlerSet *src = from_set;
+	if (!src || src->count <= 0 || !src->handlers)
+		return NULL;
+	MenuEventHandlerSet *set = HeapAlloc(GetProcessHeap(), 0, sizeof(*set));
+	MenuEventHandler **list = HeapAlloc(GetProcessHeap(), 0, (src->count + 1) * sizeof(*list));
+	MenuEventHandler *h = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*h));
+	if (!set || !list || !h)
+		return NULL;
+	*set = *src;
+	h->data = (void *)script;
+	h->type = 0;
+	list[0] = h;
+	for (int i = 0; i < src->count; i++)
+		list[i + 1] = src->handlers[i];
+	set->count = src->count + 1;
+	set->handlers = list;
+	return set;
+}
+
 void *ui_script_replace(const void *from_set, const char *from, const char *to)
 {
 	const MenuEventHandlerSet *src = from_set;
@@ -657,6 +680,7 @@ int ui_register_menu(uint8_t *menu)
 
 static const char split_specops_action[] = "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_split_specops\" ; ";
 static const char join_specops_action[] = "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_find_so\" ; ";
+static const char split_drop_action[] = "\"exec\" \"mw2coop_split_drop\" ; ";
 
 static const char *item_material_name(const uint8_t *it)
 {
@@ -1994,10 +2018,16 @@ static void patch_specops_menu(void)
 			*(float *)(list[i] + ITEM_RECT_CLIENT_Y) += 2 * BUTTON_HEIGHT;
 		}
 	}
+	// the online button drops what is left of a split screen lobby first (split_lobby_drop)
+	void *online = ui_script_prepend(*(void **)(src + ITEM_ACTION), split_drop_action);
+	if (online)
+		*(MenuEventHandlerSet **)(src + ITEM_ACTION) = online;
+	else
+		log_printf("menus: main_specops: the two players online button has no action to put the split screen check before");
 	specops_items = list;
 	*(uint8_t ***)(menu + MENU_ITEMS) = list;
 	*(int *)(menu + MENU_ITEM_COUNT) = count + 2;
-	log_printf("menus: main_specops: join and split screen buttons added (%d items)", count + 2);
+	log_printf("menus: main_specops: join and split screen buttons added (%d items)%s", count + 2, online ? "; the online button ends a split screen lobby first" : "");
 }
 
 // No Russian in Mission Select (owner, 2026-11-04): the PC game's Act I list holds Trainer, Roadkill, Cliffhanger and Favela but not the airport mission. A button for it is cloned from
@@ -2105,11 +2135,13 @@ static void find_start(int specops)
 
 static void find_f(void)
 {
+	split_lobby_drop("Join");
 	find_start(0);
 }
 
 static void find_so_f(void)
 {
+	split_lobby_drop("Join (Special Ops)");
 	find_start(1);
 }
 
@@ -2642,6 +2674,27 @@ static void host_lobby(const char *map)
 static void split_menu_f(void)
 {
 	host_menu_open(1);
+}
+
+// What is left of a split screen lobby that was left (Back) ends at once when another lobby is opened from the menus: the online Special Ops button (its own
+// action runs after mw2coop_split_drop, patch_specops_menu) and the Join buttons. The tick's own check waits until the party has been gone for 3 s, and an
+// online lobby opened sooner was taken for a split screen one: its title, and its Start started a split screen game (a tester, 1.7.4: the online button
+// opened split screen and the next try worked; reproduced with the online lobby 0.7 s after the split one was left).
+static void update_texts(void);
+static void split_lobby_drop(const char *why)
+{
+	if (native_split_active() || InterlockedCompareExchange(&split_lobby_returning, 0, 0))
+		return;
+	InterlockedExchange(&split_pending, 0);
+	if (!InterlockedExchange(&split_mode, 0))
+		return;
+	devices_end();
+	update_texts();
+	log_printf("menus: %s: the split screen lobby left a moment ago is over (its devices and difficulties are dropped)", why);
+}
+static void split_drop_f(void)
+{
+	split_lobby_drop("the online Special Ops button");
 }
 
 // mw2coop_split_specops: the split screen button of Special Ops' menu. The lobby is Spec Ops' own (Change Op, difficulty), with the second player on this PC.
@@ -4303,6 +4356,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_open_url", NULL, NULL, open_url_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_iw4x_mp", NULL, NULL, iw4x_mp_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_split_specops", NULL, NULL, split_specops_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_split_drop", NULL, NULL, split_drop_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_host_go", NULL, NULL, host_go_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_host_new", NULL, NULL, host_new_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_host_pick", NULL, NULL, host_pick_f CMD_NODE_FLAG},
