@@ -148,8 +148,9 @@ Settings -> Enhanced -> Upscaler (the DirectX version becomes 12 by itself). The
 Other folders: fsr3_dir / dlss_dir under [display] in mw2coop\settings.ini. Why an upscaler did not start: the lines of
 mw2coop\mw2coop.log that begin with "fsr3:" or "dlss:".
 
-Not affiliated with or endorsed by Activision or Infinity Ward. mw2coop's own code is MIT
-licensed (LICENSE.txt). No game files are included.
+Not affiliated with or endorsed by Activision or Infinity Ward. mw2coop's own code is free
+software under the GNU GPL, version 3 or later (LICENSE.txt, mw2coop\NOTICE.txt); its source:
+https://github.com/stxlvn/mw2_enhanced. No game files are included.
 
 Developer console: press the key left of 1 (` or ~) in the game to open it over the top of the picture; "help" lists what it
 knows (game commands, dvar values, cmdlist, dvarlist, dvardump, find, condump, Tab completion). The same key closes it.

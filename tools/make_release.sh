@@ -40,6 +40,10 @@ cp "$SDL" "$OUT/mw2coop/SDL3.dll"
 cp "$(dirname "$SDL")/LICENSE.txt" "$OUT/mw2coop/SDL3-LICENSE.txt"
 sed "s/{VERSION}/$VERSION/" $INSTALL | sed 's/$/\r/' > "$OUT/INSTALL.txt"
 sed 's/$/\r/' LICENSE > "$OUT/LICENSE.txt"
+# GPL-3.0-or-later after v1.7.5: its notice with the section 7 permission, and the MIT notice of the code up to v1.7.5, inside mw2coop\ (the in-game updater of
+# 1.6.0 to 1.7.5 takes only its known files at the top of an archive, src/updcore.c upd_safe_path)
+sed 's/$/\r/' NOTICE > "$OUT/mw2coop/NOTICE.txt"
+sed 's/$/\r/' LICENSE-MIT > "$OUT/mw2coop/LICENSE-MIT.txt"
 # the manifest the in-game updater reads (src/update.c): the release, then "<sha256> <path>" for every file of the archive; the next update moves out a file
 # this release had and the next one has not (when the player did not change it)
 python -I -c "

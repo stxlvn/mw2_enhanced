@@ -1,11 +1,13 @@
 mw2coop_dlss.dll: the DLSS bridge of Modern Warfare 2 Enhanced
 https://github.com/stxlvn/mw2_enhanced
 
-This DLL is the mod's own bridge code (source: src/dlss in the repository above, MIT) built together with
-object code of NVIDIA's DLSS / NGX SDK (nvsdk_ngx_s.lib), which is copyright NVIDIA Corporation and is
-licensed under the NVIDIA RTX SDKs License (https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt). It is
-distributed only as a part of Modern Warfare 2 Enhanced. By using it you agree to these terms for the NVIDIA
-portions:
+This DLL is the mod's own bridge code (source: src/dlss in the repository above; GNU GPL, version 3
+or later, LICENSE.txt, with the additional permission in the mod's NOTICE to combine it with NVIDIA's
+SDK) built together with object code of NVIDIA's DLSS / NGX SDK (nvsdk_ngx_s.lib), which is copyright
+NVIDIA Corporation and is licensed under the NVIDIA RTX SDKs License
+(https://github.com/NVIDIA/DLSS/blob/main/LICENSE.txt); the GPL does not apply to those NVIDIA portions.
+It is distributed only as a part of Modern Warfare 2 Enhanced. By using it you agree to these terms for
+the NVIDIA portions:
 
 - Use them only together with Modern Warfare 2 Enhanced.
 - Do not copy, sell, rent, sublicense, transfer, distribute or modify them on their own, and do not use them
@@ -24,10 +26,12 @@ NVIDIA's own terms.
 
 mw2coop_dlss.dll: мост DLSS для Modern Warfare 2 Enhanced
 
-Эта DLL — собственный код моста мода (исходники: src/dlss в репозитории выше, MIT), собранный вместе с
-объектным кодом DLSS / NGX SDK от NVIDIA (nvsdk_ngx_s.lib). Права на него принадлежат NVIDIA Corporation,
-он распространяется по лицензии NVIDIA RTX SDKs License (ссылка выше) и только как часть Modern Warfare 2
-Enhanced. Используя её, вы принимаете для частей NVIDIA эти условия:
+Эта DLL — собственный код моста мода (исходники: src/dlss в репозитории выше; GNU GPL версии 3 или
+более поздней, LICENSE.txt, с дополнительным разрешением из NOTICE мода сочетать его с SDK от NVIDIA),
+собранный вместе с объектным кодом DLSS / NGX SDK от NVIDIA (nvsdk_ngx_s.lib). Права на него принадлежат
+NVIDIA Corporation, он распространяется по лицензии NVIDIA RTX SDKs License (ссылка выше) и только как
+часть Modern Warfare 2 Enhanced; GPL на него не распространяется. Используя её, вы принимаете для частей
+NVIDIA эти условия:
 
 - Используйте их только вместе с Modern Warfare 2 Enhanced.
 - Не копируйте, не продавайте, не сдавайте в аренду, не сублицензируйте, не передавайте, не распространяйте

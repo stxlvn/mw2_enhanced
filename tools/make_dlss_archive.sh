@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the separate DLSS archive of a release (owner, 2026-11-18: the bridge goes to players as its own archive in the releases):
-# dist/mw2coop-dlss-<version>.zip with mw2coop\dlss\mw2coop_dlss.dll, INSTALL-DLSS.txt and NOTICE-DLSS.txt, and its .sha256.
+# dist/mw2coop-dlss-<version>.zip with mw2coop\dlss\mw2coop_dlss.dll, INSTALL-DLSS.txt, NOTICE-DLSS.txt and LICENSE.txt, and its .sha256.
 # Usage: tools/make_dlss_archive.sh <version>        e.g. tools/make_dlss_archive.sh v1.0.2
 #   DLSS_SDK  NVIDIA's DLSS SDK (a checkout of https://github.com/NVIDIA/DLSS; default ../third-party/dlss): needed to build the bridge (src/dlss/README.md).
 # The bridge links NVIDIA's static NGX library, so the archive follows the NVIDIA RTX SDKs License (src/dlss/README.md): it is a part of the mod, never NVIDIA's SDK on its own; NVIDIA's
@@ -23,6 +23,8 @@ mkdir -p "$OUT/mw2coop/dlss"
 cp $DLL "$OUT/mw2coop/dlss/"
 sed "s/{VERSION}/$VERSION/" content/release/dlss/INSTALL-DLSS.txt | sed 's/$/\r/' > "$OUT/INSTALL-DLSS.txt"
 sed 's/$/\r/' content/release/dlss/NOTICE-DLSS.txt > "$OUT/NOTICE-DLSS.txt"
+# the bridge's own code is GPL-3.0-or-later: the license goes with it (the same LICENSE.txt as the main archive's)
+sed 's/$/\r/' LICENSE > "$OUT/LICENSE.txt"
 # never NVIDIA's own files
 if ls -R "$OUT" | grep -i -q 'nvngx\|nvsdk'; then
 	echo "an NVIDIA SDK file is in the archive"; exit 1

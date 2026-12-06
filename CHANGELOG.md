@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **License: GNU GPL, version 3 or later** (owner, 2026-12-07). The mod's own code is now free software under GPL-3.0-or-later (`LICENSE`), with an additional permission (GPL section 7) to combine it with NVIDIA's DLSS SDK and AMD's FidelityFX runtime libraries, which the DLSS bridge and FSR 3 use (`NOTICE`). Releases up to v1.7.5 stay under the MIT license (`LICENSE-MIT`). The archives carry `mw2coop\NOTICE.txt` and `mw2coop\LICENSE-MIT.txt` (inside `mw2coop`, where the in-game updater of earlier releases takes new files), and the DLSS archive also `LICENSE.txt`.
+
 ## v1.7.5 (2026-12-07)
 
 The release notes: the changes since v1.7.4.

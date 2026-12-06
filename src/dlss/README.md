@@ -9,7 +9,8 @@ Among other things it does not let the SDK be distributed as source, or become s
 when NVIDIA's binaries are passed on (2c). So:
 
 - nothing from NVIDIA's SDK is in this repository, and the main `winmm.dll` has no NVIDIA code in it: it only loads `mw2coop_dlss.dll` at run time (`dlss_dir`);
-- `dlss_bridge.cpp` and `msvc_shims.c` here are the mod's own code (MIT) and include NVIDIA's headers only at build time, from a local copy of the SDK;
+- `dlss_bridge.cpp` and `msvc_shims.c` here are the mod's own code (GPL-3.0-or-later like the rest of the mod; the GPL section 7 permission in `NOTICE` lets the bridge be
+  conveyed linked with NVIDIA's library, which stays under NVIDIA's license) and include NVIDIA's headers only at build time, from a local copy of the SDK;
 - the GitHub nightly build fetches the SDK only to build the bridge (NVIDIA/DLSS at the commit pinned in `.github/workflows/nightly.yml`, its headers and the one static
   library checked against [`sdk.sha256`](sdk.sha256), the repository's bytes) and never publishes it;
 - the bridge DLL is not part of the default release archives: it is a separate archive of the release, `mw2coop-dlss-<version>.zip` (owner, 2026-11-18), made by

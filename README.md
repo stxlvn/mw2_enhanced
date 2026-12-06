@@ -10,7 +10,7 @@
   <img alt="Status: release" src="https://img.shields.io/badge/status-release-78c020">
   <img alt="Players: 2" src="https://img.shields.io/badge/players-2-4a4a4a">
   <img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-4a4a4a">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-4a4a4a"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-4a4a4a"></a>
 </p>
 
 <h3 align="center">Modern Warfare 2 (2009), made better. Play the whole campaign with a friend.</h3>
@@ -243,6 +243,6 @@ Modern Warfare 2 Enhanced (`mw2coop` inside: the folder, the DLL's scripts and s
 
 - **Single player only.** The mod works only in the single-player game: `iw4sp.exe`, and `iw4x-sp.exe` of the iw4x-sp client. It does not touch multiplayer: when another program loads its `winmm.dll` from the game folder (the multiplayer `iw4mp.exe`, IW4x), the DLL only passes the system's winmm calls through and does nothing else. The main menu's Multiplayer button only starts the official multiplayer or IW4x's own launcher.
 - **Not a cheat.** No aim help, no wallhack, no advantage over other players. The co-op is the game's own Spec Ops co-op, between players who agree to play together; no anti-cheat is touched or bypassed.
-- **No game code and no game files.** This repository holds the mod's own code. It is not a decompilation or re-implementation of the game's executable: the mod finds the game's functions in the running game (addresses and short byte signatures) and changes what they do in memory, as DLL mods do. No game files, assets or game source code are included; you need your own copy of the game. Patch files quote short lines of the game's scripts only to say where a change goes; those lines belong to their owners and are not covered by the MIT license.
-- Not affiliated with or endorsed by Activision or Infinity Ward. Call of Duty and Modern Warfare are trademarks of Activision; the banner uses the game's Steam artwork and logo as a fan work. The mod's own code is MIT licensed (see `LICENSE`).
+- **No game code and no game files.** This repository holds the mod's own code. It is not a decompilation or re-implementation of the game's executable: the mod finds the game's functions in the running game (addresses and short byte signatures) and changes what they do in memory, as DLL mods do. No game files, assets or game source code are included; you need your own copy of the game. Patch files quote short lines of the game's scripts only to say where a change goes; those lines belong to their owners and are not covered by the mod's license.
+- Not affiliated with or endorsed by Activision or Infinity Ward. Call of Duty and Modern Warfare are trademarks of Activision; the banner uses the game's Steam artwork and logo as a fan work. The mod's own code is free software under the GNU GPL, version 3 or later (`LICENSE`), with an additional permission to combine it with NVIDIA's DLSS and AMD's FidelityFX libraries (`NOTICE`); releases up to v1.7.5 are under the MIT license (`LICENSE-MIT`).
 - If you hold rights to something here and want it changed or removed, open an issue: it will be dealt with promptly.

@@ -61,7 +61,8 @@ iw4x-sp.exe as usual; the mod recognises the client by itself. Set your nickname
 Checked with bots on the iw4x-sp client: online co-op of two copies on one PC (the Trainer), the split screen (the
 Trainer, Just Like Old Times to the Museum), the checkpoints after a failed mission.
 
-Not affiliated with or endorsed by Activision or Infinity Ward. mw2coop's own code is MIT licensed (LICENSE.txt).
+Not affiliated with or endorsed by Activision or Infinity Ward. mw2coop's own code is free software under the GNU GPL,
+version 3 or later (LICENSE.txt, mw2coop\NOTICE.txt); its source: https://github.com/stxlvn/mw2_enhanced.
 No game files are included.
 
 Developer console: press the key left of 1 (` or ~) in the game to open it over the top of the picture; "help" lists what it

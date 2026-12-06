@@ -1,5 +1,5 @@
 // The 12 symbols NVIDIA's MSVC static library (nvsdk_ngx_s.lib) wants from the MSVC runtime, so it links into a MinGW build (llvm-mingw): the stack cookie, the thread-safe
-// statics support, MSVC-mangled operator new / delete and two STL failure helpers. Our own code, MIT like the rest of the mod; it only provides what the library imports.
+// statics support, MSVC-mangled operator new / delete and two STL failure helpers. Our own code, GPL-3.0-or-later like the rest of the mod (NOTICE: the permission to link NVIDIA's library); it only provides what the library imports.
 // (Found with a probe on 2026-11-08: with /nodefaultlib for the MSVC runtime these were the only unresolved symbols.)
 #include <windows.h>
 #include <stdint.h>
