@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <a href="https://discord.gg/uCvu82XHX"><img alt="Присоединяйтесь к нашему Discord-серверу" src="https://img.shields.io/badge/%D0%9F%D1%80%D0%B8%D1%81%D0%BE%D0%B5%D0%B4%D0%B8%D0%BD%D1%8F%D0%B9%D1%82%D0%B5%D1%81%D1%8C_%D0%BA_%D0%BD%D0%B0%D1%88%D0%B5%D0%BC%D1%83_Discord--%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D1%83-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="52"></a>
+  <a href="https://discord.gg/5cyCznrVw"><img alt="Присоединяйтесь к нашему Discord-серверу" src="https://img.shields.io/badge/%D0%9F%D1%80%D0%B8%D1%81%D0%BE%D0%B5%D0%B4%D0%B8%D0%BD%D1%8F%D0%B9%D1%82%D0%B5%D1%81%D1%8C_%D0%BA_%D0%BD%D0%B0%D1%88%D0%B5%D0%BC%D1%83_Discord--%D1%81%D0%B5%D1%80%D0%B2%D0%B5%D1%80%D1%83-5865F2?style=for-the-badge&logo=discord&logoColor=white" height="52"></a>
 </p>
 
 ---
