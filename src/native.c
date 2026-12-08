@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "progress.h"
+#include "addr.h"
 #include "dx/natboot.h"
 #include "game.h"
 #include "pads.h"
@@ -4146,6 +4147,7 @@ void native_light_cache_early(void)
 		DWORD old;
 		if (!VirtualProtect(p, sites[i].len, PAGE_EXECUTE_READWRITE, &old))
 			continue;
+		addr_note_own_patch(p, p, sites[i].plen); // (the 32-bit build is known by its code's hash, taken after this: the hash reads the game's bytes here)
 		memcpy(p, put, sites[i].plen);
 		VirtualProtect(p, sites[i].len, old, &old);
 		FlushInstructionCache(GetCurrentProcess(), p, sites[i].len);

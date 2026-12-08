@@ -66,6 +66,7 @@ void hook_jump(uint8_t *target, size_t len, const void *replacement, uint8_t fil
 	memset(patch, filler, len);
 	jump_bytes(patch, target, replacement);
 	DWORD old;
+	addr_note_own_patch(target, target, (int)len); // (before the build is identified: its code hash reads the game's bytes here, addr.h)
 	VirtualProtect(target, len, PAGE_EXECUTE_READWRITE, &old);
 	memcpy(target, patch, len);
 	VirtualProtect(target, len, old, &old);
@@ -159,6 +160,7 @@ int hook_function_near(uint8_t *target, const uint8_t *expected, size_t len, voi
 	patch[0] = 0xe9;
 	const int32_t rel = (int32_t)to_stub;
 	memcpy(patch + 1, &rel, 4);
+	addr_note_own_patch(target, target, 8);
 	VirtualProtect(target, 8, PAGE_EXECUTE_READWRITE, &old);
 	if (((uintptr_t)target & 7) == 0) {
 		LONG64 q;
@@ -191,6 +193,7 @@ int hook_call(uint8_t *site, void *replacement, void **original)
 		return 0;
 	*original = site + 5 + rel;
 	int32_t new_rel = (int32_t)to_stub;
+	addr_note_own_patch(site, site, 5);
 	VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old);
 	memcpy(site + 1, &new_rel, 4);
 	VirtualProtect(site, 5, old, &old);
@@ -212,6 +215,7 @@ int hook_call(uint8_t *site, void *replacement, void **original)
 	*original = site + 5 + rel;
 	int32_t new_rel = (int32_t)((uint8_t *)replacement - (site + 5));
 	DWORD old;
+	addr_note_own_patch(site, site, 5); // (the draw gate's present hook goes in at the device's creation, before the build is identified: addr.h)
 	VirtualProtect(site, 5, PAGE_EXECUTE_READWRITE, &old);
 	memcpy(site + 1, &new_rel, 4);
 	VirtualProtect(site, 5, old, &old);

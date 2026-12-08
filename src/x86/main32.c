@@ -6,6 +6,7 @@
 #include <bcrypt.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "game.h"
@@ -75,7 +76,8 @@ static void hex_of(const uint8_t digest[32], char out[65])
 	out[64] = 0;
 }
 
-// SHA-256 of every executable section of the running exe, as it is in memory: 64 hex characters.
+// SHA-256 of every executable section of the running exe, as it is in memory: 64 hex characters. Where the mod changed the code itself before this (addr_note_own_patch:
+// the light cache size, DllMain), the game's own bytes are hashed.
 static int sha256_code(char out[65], unsigned *bytes)
 {
 	const uint8_t *base = (const uint8_t *)GetModuleHandleW(NULL);
@@ -90,9 +92,18 @@ static int sha256_code(char out[65], unsigned *bytes)
 		for (int i = 0; i < nt->FileHeader.NumberOfSections; i++) {
 			if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
 				continue;
-			if (BCryptHashData(hash, (PUCHAR)(base + sec[i].VirtualAddress), sec[i].Misc.VirtualSize, 0) != 0)
+			const uint8_t *data = base + sec[i].VirtualAddress;
+			const uint32_t size = sec[i].Misc.VirtualSize;
+			uint8_t *copy = addr_own_patch_in(data, size) ? malloc(size) : NULL;
+			if (copy) {
+				memcpy(copy, data, size);
+				addr_own_patches_undo(data, size, copy);
+				data = copy;
+			}
+			if (BCryptHashData(hash, (PUCHAR)data, size, 0) != 0)
 				ok = 0;
-			*bytes += sec[i].Misc.VirtualSize;
+			free(copy);
+			*bytes += size;
 		}
 		uint8_t digest[32];
 		if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0)
@@ -252,9 +263,12 @@ static void dump_image(void)
 	log_printf("main32: image of %lu bytes written to %s (%lu bytes readable)", (unsigned long)size, out, (unsigned long)readable);
 }
 
+static DWORD identify_start; // (GetTickCount when identify began to wait for the window)
+
 // the modules of the mod, in the order they have always been installed
 static void install_all(void)
 {
+	addr_own_patches_close(); // (identified: the mod's own patches from here on are not the game's code)
 	game_init();
 	crash_install();
 	addr_scratch_check("after crash_install");
@@ -321,16 +335,17 @@ static void install_all(void)
 	addr_scratch_check("after console_install");
 	control_start();
 	addr_scratch_check("after control_start");
+	log_printf("main32: the mod is in, %lu ms after the start of the wait for the window", GetTickCount() - identify_start);
 }
 
 static DWORD WINAPI identify(LPVOID unused)
 {
 	(void)unused;
 	crash_stack_watch(); // (a start that hangs before the window can still be asked for its stacks)
-	DWORD start = GetTickCount();
+	DWORD start = identify_start = GetTickCount();
 	HWND game = NULL;
 	while (!game && GetTickCount() - start < 120000) {
-		Sleep(100);
+		Sleep(10); // (was 100 ms: the mod came in up to 0.1 s after the window)
 		menus_iw4x_mp_early(0); // (the client's loader may fill the exe's imports in after DllMain)
 		EnumWindows(find_game_window, (LPARAM)&game);
 	}
@@ -340,7 +355,37 @@ static DWORD WINAPI identify(LPVOID unused)
 	}
 	log_printf("main32: game window %p after %lu ms", (void *)game, GetTickCount() - start);
 	menus_iw4x_mp_early(1);
-	Sleep(3000); // the wrapper has unpacked the code by now; a few seconds more for the game's own start
+	// The code is unpacked once the game has a window (Steam's wrapper unpacks it before the game's own start runs; the iw4x-sp client patches it before it calls the game), so
+	// the build is identified and the mod put in at once, as the 64-bit build always did. Until v1.7.5 this waited 3 s here (from the first 32-bit slice, 2026-10-25, which
+	// only identified the build): the menus showed without the mod for those seconds, and a click on Multiplayer or a co-op button in them went to the game's own action.
+	// QA: MW2COOP_QA_CODEWATCH=<ms> hashes the code every 250 ms for that long before going on and logs each change (does anything patch the code after the window?);
+	// MW2COOP_STARTWAIT=<ms> waits that long first (the old behaviour: 3000).
+	{
+		char v[16];
+		DWORD watch = GetEnvironmentVariableA("MW2COOP_QA_CODEWATCH", v, sizeof(v)) ? (DWORD)strtoul(v, NULL, 10) : 0;
+		if (watch) {
+			const DWORD at_window = GetTickCount();
+			char first[65] = "", now[65] = "";
+			unsigned b = 0;
+			sha256_code(first, &b);
+			log_printf("main32: codewatch: code SHA-256 at the window %s", first);
+			int changes = 0;
+			for (DWORD t0 = GetTickCount(); GetTickCount() - t0 < watch;) {
+				Sleep(250);
+				if (sha256_code(now, &b) && strcmp(now, first) != 0) {
+					log_printf("main32: codewatch: the code changed %lu ms after the window: %s", GetTickCount() - at_window, now);
+					memcpy(first, now, sizeof(first));
+					changes++;
+				}
+			}
+			log_printf("main32: codewatch: %d change(s) in the %lu ms after the window", changes, (unsigned long)watch);
+		}
+		DWORD wait = GetEnvironmentVariableA("MW2COOP_STARTWAIT", v, sizeof(v)) ? (DWORD)strtoul(v, NULL, 10) : 0;
+		if (wait) {
+			log_printf("main32: MW2COOP_STARTWAIT: %lu ms before the mod goes in", (unsigned long)wait);
+			Sleep(wait);
+		}
+	}
 	dump_image();
 	char hex[65] = "";
 	unsigned bytes = 0;

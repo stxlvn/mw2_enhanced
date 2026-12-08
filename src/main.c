@@ -73,7 +73,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 	DWORD start = GetTickCount();
 	HWND game = NULL;
 	while (!game && GetTickCount() - start < 120000) {
-		Sleep(100);
+		Sleep(10); // (was 100 ms: the mod came in up to 0.1 s after the window)
 		EnumWindows(find_game_window, (LPARAM)&game);
 	}
 	if (!game) {
@@ -81,6 +81,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		return 0;
 	}
 	log_printf("main: game window %p after %lu ms", (void *)game, GetTickCount() - start);
+	addr_own_patches_close(); // (the 64-bit build is known by its exe's time stamp, not by its code: addr.h)
 	if (game_init()) {
 		crash_install();
 		addr_scratch_check("after crash_install");
@@ -145,6 +146,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		console_install();
 		addr_scratch_check("after console_install");
 		control_start();
+		log_printf("main: the mod is in, %lu ms after the start of the wait for the window", GetTickCount() - start);
 	}
 	return 0;
 }

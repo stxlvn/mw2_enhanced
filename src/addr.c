@@ -607,6 +607,61 @@ int addr_resolved(unsigned ref)
 	return 0;
 }
 
+// The mod's own code patches before the build is identified (addr.h): where, and the game's bytes there. Written by whichever thread patches (the device's creation runs on
+// the game's main thread while main32's identify hashes the code on its own): an entry is complete before own_n counts it, and the record goes before the code is written,
+// so a hash sees either both or neither.
+static struct {
+	const uint8_t *at;
+	uint8_t orig[32];
+	int len;
+} own[16];
+static volatile LONG own_n, own_closed;
+static SRWLOCK own_lock = SRWLOCK_INIT;
+
+void addr_note_own_patch(const void *at, const uint8_t *orig, int len)
+{
+	if (!at || len <= 0 || len > (int)sizeof(own[0].orig) || own_closed)
+		return;
+	AcquireSRWLockExclusive(&own_lock);
+	int n = own_n, i;
+	for (i = 0; i < n; i++)
+		if (own[i].at == at) // (the same place again: the first record has the game's bytes)
+			break;
+	if (i == n && n < (int)(sizeof(own) / sizeof(own[0])) && !own_closed) {
+		own[n].at = (const uint8_t *)at;
+		memcpy(own[n].orig, orig, (size_t)len);
+		own[n].len = len;
+		InterlockedExchange(&own_n, n + 1);
+	}
+	ReleaseSRWLockExclusive(&own_lock);
+}
+
+void addr_own_patches_close(void)
+{
+	InterlockedExchange(&own_closed, 1);
+}
+
+int addr_own_patch_in(const uint8_t *base, uint32_t size)
+{
+	const int n = (int)InterlockedCompareExchange(&own_n, 0, 0);
+	for (int i = 0; i < n; i++)
+		if (own[i].at < base + size && own[i].at + own[i].len > base)
+			return 1;
+	return 0;
+}
+
+int addr_own_patches_undo(const uint8_t *base, uint32_t size, uint8_t *dst)
+{
+	const int n = (int)InterlockedCompareExchange(&own_n, 0, 0);
+	int done = 0;
+	for (int i = 0; i < n; i++)
+		if (own[i].at >= base && own[i].at + own[i].len <= base + size) {
+			memcpy(dst + (own[i].at - base), own[i].orig, (size_t)own[i].len);
+			done++;
+		}
+	return done;
+}
+
 int addr_resolve_running(int *total)
 {
 	char path[MAX_PATH];
@@ -640,6 +695,7 @@ int addr_resolve_running(int *total)
 	const IMAGE_NT_HEADERS *nt = (const IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
 	const IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt);
 	AddrSection secs[16];
+	uint8_t *undone[16] = {0}; // (a section with the mod's own early patch is searched as a copy with the game's bytes back)
 	int nsecs = 0;
 	for (int i = 0; i < nt->FileHeader.NumberOfSections && nsecs < 16; i++) {
 		if (!(sec[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
@@ -647,6 +703,11 @@ int addr_resolve_running(int *total)
 		secs[nsecs].data = base + sec[i].VirtualAddress;
 		secs[nsecs].rva = sec[i].VirtualAddress;
 		secs[nsecs].size = sec[i].Misc.VirtualSize;
+		if (addr_own_patch_in(secs[nsecs].data, secs[nsecs].size) && (undone[nsecs] = malloc(secs[nsecs].size)) != NULL) {
+			memcpy(undone[nsecs], secs[nsecs].data, secs[nsecs].size);
+			addr_own_patches_undo(secs[nsecs].data, secs[nsecs].size, undone[nsecs]);
+			secs[nsecs].data = undone[nsecs];
+		}
 		nsecs++;
 	}
 	ref_code_n = 0;
@@ -663,6 +724,8 @@ int addr_resolve_running(int *total)
 	AddrResult res;
 	int n = addr_resolve(text, secs, nsecs, (uint64_t)(uintptr_t)base, &res);
 	free(text);
+	for (int i = 0; i < nsecs; i++)
+		free(undone[i]);
 	*total = n + res.nmissing;
 	log_printf("addr: %d of %d addresses of this build found by their signatures in %lu ms (%s)", n, *total, (unsigned long)(GetTickCount() - t0), path);
 	log_printf("addr: code %d of %d, data %d of %d", res.code_found, res.code_total, res.data_found, res.data_total);

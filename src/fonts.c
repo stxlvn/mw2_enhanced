@@ -133,6 +133,7 @@ static LONG face_weight[FACE_COUNT];
 static BYTE face_italic[FACE_COUNT];
 static BYTE face_is_private[FACE_COUNT];
 static int face_width_percent[FACE_COUNT];
+static uint64_t face_file_hash[FACE_COUNT]; // (the atlas cache's key: a private face's file, FNV-1a 64 of its bytes and size)
 static void *font_memory[FACE_COUNT];
 static HANDLE font_memory_handles[FACE_COUNT];
 static wchar_t system_fallback_family[LF_FACESIZE];
@@ -620,6 +621,12 @@ static int load_faces_unlocked(void)
             continue;
         }
 
+        {
+            uint64_t h = 14695981039346656037ull ^ (uint64_t)source_size;
+            for (size_t k = 0; k < source_size; k++)
+                h = (h ^ source[k]) * 1099511628211ull;
+            face_file_hash[i] = h;
+        }
         LOGFONTW descriptor = {0};
         if (!get_font_face_from_data(source, source_size, &descriptor)) {
             log_printf("fonts: could not read weight/style from %ls", files[i]);
@@ -955,6 +962,15 @@ static void encode_block(const uint8_t *alpha, int stride, uint8_t out[16])
 			if (a < mn)
 				mn = a;
 		}
+	if (mx == mn) { // one value in the whole block (most of the atlas: the empty space): every index 0, the same bytes the search below gives, without it
+		out[0] = (uint8_t)mx;
+		out[1] = (uint8_t)mn;
+		memset(out + 2, 0, 6);
+		out[8] = 0xff;
+		out[9] = 0xff;
+		memset(out + 10, 0, 6);
+		return;
+	}
 	int pal[8];
 	pal[0] = mx;
 	pal[1] = mn;
@@ -1129,42 +1145,404 @@ static void fonts_keep_replaced(void *tex)
 	replaced[replaced_n++] = tex;
 }
 
-static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atlas_material)
+// ---- the atlas cache ---------------------------------------------------------------------------------------
+// GDI draws the 9 fonts' 4272 glyphs (4x) in 0.3-0.6 s, and that ran on the game's main thread, inside the asset lookup that first met a font, before the main menu could
+// show. GDI does not get faster on more threads (2026-12-08, the three faces of the mod: 1998 glyphs 200-300 ms on one thread, 150 ms on four, no better on eight), so the
+// finished atlas is kept: mw2coop\cache\fonts.bin holds its 8-bit alpha (runs of zeros packed), its size, each font's grid and glyph records, behind a key that lists
+// everything they were made from: the mod's build (version and compile time: another build draws again), each face (its file's bytes, weight, style, width, or the system face that stands
+// in for it), each font's height and letters, and the texture limits. The key is stored whole and compared byte for byte. A start with the same key makes the texture from the
+// file and draws nothing. QA: MW2COOP_NOFONTCACHE=1 neither reads nor writes it; MW2COOP_FONTCACHE_CHECK=1 draws the atlas anyway when the file has it and logs whether the
+// two are the same.
+#define CACHE_MAGIC "MW2FATL1"
+
+typedef struct {
+	uint8_t *p;
+	size_t n, cap;
+	int failed;
+} Buf;
+
+static void buf_put(Buf *b, const void *data, size_t n)
 {
-	if (!load_faces()) {
-		log_printf("fonts: GDI font context is unavailable; will retry on the next font asset");
+	if (b->failed)
+		return;
+	if (b->n + n > b->cap) {
+		size_t cap = b->cap ? b->cap : 4096;
+		while (cap < b->n + n)
+			cap *= 2;
+		uint8_t *p = realloc(b->p, cap);
+		if (!p) {
+			b->failed = 1;
+			return;
+		}
+		b->p = p;
+		b->cap = cap;
+	}
+	memcpy(b->p + b->n, data, n);
+	b->n += n;
+}
+
+static void buf_u32(Buf *b, uint32_t v)
+{
+	buf_put(b, &v, 4);
+}
+
+static void buf_varint(Buf *b, size_t v)
+{
+	uint8_t t[10];
+	int n = 0;
+	do {
+		t[n] = (uint8_t)(v & 0x7f);
+		v >>= 7;
+		if (v)
+			t[n] |= 0x80;
+		n++;
+	} while (v);
+	buf_put(b, t, (size_t)n);
+}
+
+static uint64_t fnv64(const uint8_t *p, size_t n, uint64_t h)
+{
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ p[i]) * 1099511628211ull;
+	return h;
+}
+
+static int cache_path(wchar_t *path, size_t count, int make_dir)
+{
+	DWORD n = GetModuleFileNameW(NULL, path, (DWORD)count);
+	if (!n || n >= count)
+		return 0;
+	while (n > 0 && path[n - 1] != L'\\' && path[n - 1] != L'/')
+		n--;
+	if (!n || n + 40 > count)
+		return 0;
+	lstrcpyW(path + n, L"mw2coop\\cache");
+	if (make_dir)
+		CreateDirectoryW(path, NULL);
+	lstrcatW(path, L"\\fonts.bin");
+	return 1;
+}
+
+static void cache_key(Buf *k, const FontJob *jobs, int njobs, int max_width, int max_height)
+{
+	// the build of the mod: its version and when this file was compiled (build.sh compiles every file each time: any new DLL draws again). Not the DLL file's time: a copy of
+	// the same DLL would draw again, and the QA tools copy it in before each run.
+#ifdef MW2COOP_VERSION
+	static const char build[] = MW2COOP_VERSION " " __DATE__ " " __TIME__;
+#else
+	static const char build[] = "? " __DATE__ " " __TIME__;
+#endif
+	buf_put(k, build, sizeof(build));
+	buf_put(k, system_fallback_family, (wcslen(system_fallback_family) + 1) * sizeof(wchar_t));
+	buf_u32(k, (uint32_t)system_fallback_width_percent);
+	for (int i = 0; i < FACE_COUNT; i++) {
+		buf_u32(k, face_is_private[i]);
+		buf_u32(k, (uint32_t)face_weight[i]);
+		buf_u32(k, face_italic[i]);
+		buf_u32(k, (uint32_t)face_width_percent[i]);
+		if (face_is_private[i]) // (the private family name holds the process id: the file's bytes instead)
+			buf_put(k, &face_file_hash[i], sizeof(face_file_hash[i]));
+		else
+			buf_put(k, family[i], (wcslen(family[i]) + 1) * sizeof(wchar_t));
+	}
+	buf_u32(k, (uint32_t)max_width);
+	buf_u32(k, (uint32_t)max_height);
+	buf_u32(k, (uint32_t)njobs);
+	for (int n = 0; n < njobs; n++) {
+		const FontJob *j = &jobs[n];
+		buf_u32(k, (uint32_t)j->plan_index);
+		buf_u32(k, (uint32_t)j->count);
+		buf_u32(k, (uint32_t)j->pixel_height);
+		buf_u32(k, (uint32_t)j->face);
+		const uint8_t *glyphs = *(const uint8_t *const *)(j->font + FONT_GLYPHS);
+		for (int i = 0; i < j->count; i++)
+			buf_put(k, glyphs + (size_t)i * GLYPH_SIZE, 2); // (the letter: the patch never writes it)
+	}
+}
+
+typedef struct {
+	int atlas_width, atlas_h, content_h;
+	int m[16];
+	const uint8_t *records[16]; // each job's glyph records (count * GLYPH_SIZE), inside data
+	uint8_t *alpha;             // atlas_width * atlas_h
+	uint8_t *data;
+	size_t size;
+} Cached;
+
+static void cached_free(Cached *c)
+{
+	free(c->alpha);
+	free(c->data);
+	memset(c, 0, sizeof(*c));
+}
+
+static int cache_load(const Buf *key, const FontJob *jobs, int njobs, int max_width, int max_height, Cached *c)
+{
+	memset(c, 0, sizeof(*c));
+	wchar_t path[MAX_PATH];
+	if (!cache_path(path, MAX_PATH, 0))
+		return 0;
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return 0;
+	LARGE_INTEGER size;
+	DWORD got = 0;
+	if (!GetFileSizeEx(f, &size) || size.QuadPart < 32 || size.QuadPart > (64 << 20) || !(c->data = malloc((size_t)size.QuadPart)) ||
+	    !ReadFile(f, c->data, (DWORD)size.QuadPart, &got, NULL) || got != (DWORD)size.QuadPart) {
+		CloseHandle(f);
+		cached_free(c);
+		return 0;
+	}
+	CloseHandle(f);
+	c->size = (size_t)size.QuadPart;
+	const uint8_t *p = c->data, *end = c->data + c->size - 8;
+	uint64_t sum;
+	memcpy(&sum, end, 8);
+	uint32_t klen;
+	const char *why = NULL;
+	if (memcmp(p, CACHE_MAGIC, 8) != 0)
+		why = "another format";
+	else if (fnv64(c->data, c->size - 8, 14695981039346656037ull) != sum)
+		why = "damaged";
+	else if ((memcpy(&klen, p + 8, 4), klen != key->n) || (size_t)(end - (p + 12)) < klen || memcmp(p + 12, key->p, klen) != 0)
+		why = "made from other fonts, another build of the mod or other texture limits";
+	if (why) {
+		log_printf("fonts: the atlas cache is not for this start (%s): the glyphs are drawn", why);
+		cached_free(c);
+		return 0;
+	}
+	p += 12 + klen;
+	uint32_t dims[3];
+	if (end - p < 12) {
+		cached_free(c);
+		return 0;
+	}
+	memcpy(dims, p, 12);
+	p += 12;
+	c->atlas_width = (int)dims[0];
+	c->atlas_h = (int)dims[1];
+	c->content_h = (int)dims[2];
+	if (c->atlas_width < 16 || c->atlas_width > max_width || c->atlas_width % 16 || c->atlas_h < 16 || c->atlas_h > max_height || (c->atlas_h & (c->atlas_h - 1)) ||
+	    c->content_h <= 0 || c->content_h > c->atlas_h) {
+		cached_free(c);
+		return 0;
+	}
+	for (int n = 0; n < njobs; n++) {
+		uint32_t m;
+		const size_t bytes = (size_t)jobs[n].count * GLYPH_SIZE;
+		if (end - p < 4 || (memcpy(&m, p, 4), m != 1 && m != 2 && m != 4) || (size_t)(end - (p + 4)) < bytes) {
+			cached_free(c);
+			return 0;
+		}
+		c->m[n] = (int)m;
+		c->records[n] = p + 4;
+		p += 4 + bytes;
+	}
+	c->alpha = calloc((size_t)c->atlas_width * c->atlas_h, 1);
+	if (!c->alpha) {
+		cached_free(c);
+		return 0;
+	}
+	// the alpha of the content rows: (zeros, literal count, literal bytes) with the counts as 7-bit varints
+	const size_t total = (size_t)c->atlas_width * c->content_h;
+	size_t at = 0;
+	while (at < total && p < end) {
+		size_t run[2] = {0, 0};
+		for (int r = 0; r < 2; r++)
+			for (int shift = 0;; shift += 7) {
+				if (p >= end || shift > 35) {
+					cached_free(c);
+					return 0;
+				}
+				const uint8_t b = *p++;
+				run[r] |= (size_t)(b & 0x7f) << shift;
+				if (!(b & 0x80))
+					break;
+			}
+		if (run[0] > total - at || run[1] > total - at - run[0] || (size_t)(end - p) < run[1]) {
+			cached_free(c);
+			return 0;
+		}
+		at += run[0];
+		memcpy(c->alpha + at, p, run[1]);
+		at += run[1];
+		p += run[1];
+	}
+	if (at != total || p != end) {
+		cached_free(c);
+		return 0;
+	}
+	return 1;
+}
+
+static void cache_save(const Buf *key, const FontJob *jobs, int njobs, int atlas_width, int atlas_h, int content_h, const uint8_t *alpha)
+{
+	Buf f = {0};
+	buf_put(&f, CACHE_MAGIC, 8);
+	buf_u32(&f, (uint32_t)key->n);
+	buf_put(&f, key->p, key->n);
+	buf_u32(&f, (uint32_t)atlas_width);
+	buf_u32(&f, (uint32_t)atlas_h);
+	buf_u32(&f, (uint32_t)content_h);
+	for (int n = 0; n < njobs; n++) {
+		buf_u32(&f, (uint32_t)jobs[n].m);
+		buf_put(&f, *(const uint8_t *const *)(jobs[n].font + FONT_GLYPHS), (size_t)jobs[n].count * GLYPH_SIZE); // (as the patch wrote them)
+	}
+	const size_t total = (size_t)atlas_width * content_h;
+	for (size_t i = 0; i < total;) {
+		size_t z = i;
+		while (z < total && !alpha[z])
+			z++;
+		size_t l = z;
+		while (l < total) { // a literal run takes in gaps of fewer than 8 zeros (inside a glyph's row)
+			if (alpha[l]) {
+				l++;
+				continue;
+			}
+			size_t e = l;
+			while (e < total && !alpha[e] && e - l < 8)
+				e++;
+			if (e < total && alpha[e] && e - l < 8) {
+				l = e;
+				continue;
+			}
+			break;
+		}
+		buf_varint(&f, z - i);
+		buf_varint(&f, l - z);
+		buf_put(&f, alpha + z, l - z);
+		i = l;
+	}
+	uint64_t sum = fnv64(f.p, f.n, 14695981039346656037ull);
+	buf_put(&f, &sum, 8);
+	wchar_t path[MAX_PATH], tmp[MAX_PATH + 8];
+	if (f.failed || !cache_path(path, MAX_PATH, 1)) {
+		free(f.p);
 		return;
 	}
+	_snwprintf(tmp, MAX_PATH + 8, L"%ls.tmp", path);
+	tmp[MAX_PATH + 7] = 0;
+	HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	DWORD wrote = 0;
+	int ok = h != INVALID_HANDLE_VALUE && WriteFile(h, f.p, (DWORD)f.n, &wrote, NULL) && wrote == (DWORD)f.n;
+	if (h != INVALID_HANDLE_VALUE)
+		CloseHandle(h);
+	ok = ok && MoveFileExW(tmp, path, MOVEFILE_REPLACE_EXISTING);
+	if (!ok)
+		DeleteFileW(tmp);
+	log_printf(ok ? "fonts: the atlas is kept for the next start (mw2coop\\cache\\fonts.bin, %lu KB)" : "fonts: the atlas could not be kept for the next start (%lu KB)",
+		   (unsigned long)(f.n / 1024));
+	free(f.p);
+}
+
+// The DXT5 texture of an 8-bit alpha atlas on the game's device: ATLAS_MIPS levels, each texel of a smaller level the average of the 2 x 2 above it. NULL when it fails (logged).
+static IDirect3DTexture9 *atlas_texture(IDirect3DTexture9 *old_tex, const uint8_t *alpha, int atlas_width, int atlas_h)
+{
+	IDirect3DTexture9 *tex = modtex_create(old_tex, atlas_width, atlas_h, ATLAS_MIPS, D3DFMT_DXT5);
+	if (!tex) {
+		log_printf("fonts: cannot create the replacement atlas texture (hr=0x%08lx); will retry on the next font asset", (unsigned long)E_FAIL);
+		return NULL;
+	}
+	D3DLOCKED_RECT r;
+	if (FAILED(modtex_lock(tex, 0, &r, 0))) {
+		log_printf("fonts: cannot lock the replacement atlas texture");
+		modtex_release(tex);
+		return NULL;
+	}
+	for (int by = 0; by < atlas_h / 4; by++)
+		for (int bx = 0; bx < atlas_width / 4; bx++)
+			encode_block(alpha + (size_t)(by * 4) * atlas_width + bx * 4, atlas_width, (uint8_t *)r.pBits + (size_t)by * r.Pitch + (size_t)bx * 16);
+	if (FAILED(modtex_unlock(tex, 0))) {
+		log_printf("fonts: cannot unlock the replacement atlas texture");
+		modtex_release(tex);
+		return NULL;
+	}
+	int lw = atlas_width, lh = atlas_h;
+	const uint8_t *prev = alpha;
+	uint8_t *own = NULL;
+	for (int lvl = 1; lvl < ATLAS_MIPS; lvl++) {
+		int nw = lw / 2, nh = lh / 2;
+		uint8_t *next = malloc((size_t)nw * nh);
+		D3DLOCKED_RECT mr;
+		if (!next || FAILED(modtex_lock(tex, lvl, &mr, 0))) {
+			log_printf("fonts: cannot build mip level %d of the atlas; the text is drawn without it", lvl);
+			free(next);
+			break;
+		}
+		for (int y = 0; y < nh; y++)
+			for (int x = 0; x < nw; x++) {
+				const uint8_t *q = prev + (size_t)(2 * y) * lw + 2 * x;
+				next[(size_t)y * nw + x] = (uint8_t)((q[0] + q[1] + q[lw] + q[lw + 1] + 2) / 4);
+			}
+		for (int by = 0; by < nh / 4; by++)
+			for (int bx = 0; bx < nw / 4; bx++)
+				encode_block(next + (size_t)(by * 4) * nw + bx * 4, nw, (uint8_t *)mr.pBits + (size_t)by * mr.Pitch + (size_t)bx * 16);
+		modtex_unlock(tex, lvl);
+		free(own);
+		own = next;
+		prev = next;
+		lw = nw;
+		lh = nh;
+	}
+	free(own);
+	return tex;
+}
+
+// The glyph tables hold the mod's glyphs: the new texture goes into the game's image, and what was patched is remembered (fonts_seen sees a change by it).
+static void atlas_install(uint8_t *image, const uint8_t *atlas_material, IDirect3DTexture9 *old_tex, IDirect3DTexture9 *tex, int atlas_width, int atlas_h, const FontJob *jobs,
+			  int njobs)
+{
+	if (old_tex && old_tex != tex) // (the game lets go of what its image holds, the mod's atlas: its own goes with the device, fonts_device_gone)
+		fonts_keep_replaced(old_tex);
+	*(IDirect3DTexture9 **)image = tex;
+	*(uint16_t *)(image + IMAGE_DIMS) = (uint16_t)atlas_width;
+	*(uint16_t *)(image + IMAGE_DIMS + 2) = (uint16_t)atlas_h;
+	uint32_t texture_bytes = (uint32_t)atlas_width * (uint32_t)atlas_h;
+	*(uint32_t *)(image + IMAGE_DATALEN) = texture_bytes;
+	*(uint32_t *)(image + IMAGE_DATALEN + 4) = texture_bytes;
+	{
+		uint8_t *table = *(uint8_t *const *)(atlas_material + MATERIAL_TABLE);
+		uint8_t before = table[6];
+		// The material's texture def says "no mip filter" (state 0xe2: bits 0-1 the filter, linear; bits 2-3 the mip mode, off; bits 5-7 clamp), so the new levels
+		// were never read, and the game's r_texFilterMipMode does not reach this sampler. Bits 2-3 = 2 is linear between the levels ([display] fontmip=0 leaves it).
+		if (settings_fontmip())
+			table[6] = (uint8_t)((table[6] & ~0x0c) | 0x08);
+		log_printf("fonts: atlas texture def sampler state 0x%02x -> 0x%02x (mip filter %s)", before, table[6], settings_fontmip() ? "linear" : "as the game has it");
+	}
+	patched_image = image;
+	patched_texture = tex;
+	for (int n = 0; n < njobs; n++) {
+		const FontJob *j = &jobs[n];
+		int p = j->plan_index;
+		patched_fonts[p] = j->font;
+		patched_glyphs[p] = *(uint8_t **)(j->font + FONT_GLYPHS);
+		patched_materials[p] = *(const uint8_t **)(j->font + FONT_MATERIAL);
+		patched_counts[p] = j->count;
+		patched_signatures[p] = hash_bytes(patched_glyphs[p], (size_t)j->count * GLYPH_SIZE, 2166136261u);
+	}
+	patched = 1;
+	log_printf("fonts: %d fonts now use the mod's glyphs (bank.ttf, default.otf, defaultBold.otf)", njobs);
+}
+
+// A font's height and grid as the patch writes them (the table's pixelHeight is the game's own times m: see finish_job).
+static void job_apply_height(FontJob *j)
+{
+	*(int *)(j->font + FONT_HEIGHT) = j->pixel_height * j->m;
+	height_applied[j->plan_index] = j->pixel_height * j->m;
+}
+
+// The atlas drawn with GDI (the way it always was), the glyph tables written, the texture installed; kept in the cache when keep is set. With check (the cache's atlas,
+// MW2COOP_FONTCACHE_CHECK), the drawn one is compared with it and the log says whether they are the same.
+static void patch_render(FontJob *jobs, int njobs, uint8_t *image, IDirect3DTexture9 *old_tex, int max_width, int max_height, const uint8_t *atlas_material, const Buf *key,
+			 int keep, const Cached *check)
+{
 	double ratio[FACE_COUNT];
 	for (int i = 0; i < FACE_COUNT; i++)
 		ratio[i] = cap_ratio(i);
-	FontJob jobs[16];
-	int njobs = 0;
-	for (int p = 0; p < PLAN_COUNT && njobs < 16; p++) {
-		uint8_t *f = find(24, plan[p].name);
-		if (!f || !readable(f, 0x30) || *(const uint8_t *const *)(f + FONT_MATERIAL) != atlas_material)
-			continue;
-		FontJob *j = &jobs[njobs++];
-		j->font = f;
-		j->count = *(const int *)(f + FONT_COUNT);
-		j->pixel_height = *(const int *)(f + FONT_HEIGHT);
-		if (height_font[p] == (void *)f && height_applied[p] && j->pixel_height == height_applied[p])
-			j->pixel_height = height_original[p]; // this table was patched before: its height is the one we wrote
-		else {
-			height_font[p] = f;
-			height_original[p] = j->pixel_height;
-			height_applied[p] = 0;
-		}
-		j->face = plan[p].face;
-		j->plan_index = p;
-		j->m = 1;
-		j->q = FONT_RENDER_SCALE;
-		const uint8_t *glyphs = *(const uint8_t *const *)(f + FONT_GLYPHS);
-		if (j->count <= 0 || j->count > 4096 || j->pixel_height <= 0 || !readable(glyphs, (size_t)j->count * GLYPH_SIZE)) {
-			njobs--;
-			log_printf("fonts: invalid glyph data for %s", plan[p].name);
-			continue;
-		}
+	for (int n = 0; n < njobs; n++) {
+		FontJob *j = &jobs[n];
+		const int p = j->plan_index;
+		const uint8_t *glyphs = *(const uint8_t *const *)(j->font + FONT_GLYPHS);
 		j->bitmap_of = malloc((size_t)j->count * sizeof(int));
 		if (!j->bitmap_of) {
 			log_printf("fonts: out of memory allocating glyph map for %s", plan[p].name);
@@ -1261,11 +1639,6 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 			return;
 		}
 	}
-	if (!njobs) {
-		log_printf("fonts: none of the planned fonts lives on the shared atlas; will retry on the next font asset");
-		free_bitmaps();
-		return;
-	}
 	// Identical bitmaps (including Latin letters and their Cyrillic look-alikes) are stored once.
 	int *unique = malloc((size_t)bitmap_count * sizeof(int));
 	if (!unique) {
@@ -1291,20 +1664,6 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 			unique[nuniq++] = i;
 	}
 	qsort(unique, (size_t)nuniq, sizeof(int), cmp_height);
-	uint8_t *image = material_image(atlas_material);
-	IDirect3DTexture9 *old_tex = image ? *(IDirect3DTexture9 **)image : NULL;
-	int tex_max_w = 0, tex_max_h = 0;
-	if (old_tex)
-		modtex_max_size(old_tex, &tex_max_w, &tex_max_h);
-	if (!old_tex || tex_max_w <= 0 || tex_max_h <= 0) {
-		log_printf("fonts: cannot query the renderer texture limits");
-		free(unique);
-		free_jobs(jobs, njobs);
-		free_bitmaps();
-		return;
-	}
-	int max_width = tex_max_w < ATLAS_MAX_SIZE ? tex_max_w : ATLAS_MAX_SIZE;
-	int max_height = tex_max_h < ATLAS_MAX_SIZE ? tex_max_h : ATLAS_MAX_SIZE;
 	int widths[] = {ATLAS_MIN_WIDTH, 2048, ATLAS_MAX_SIZE};
 	int atlas_width = 0, atlas_h = 0, content_h = 0;
 	for (int i = 0; i < (int)(sizeof(widths) / sizeof(widths[0])); i++) {
@@ -1344,79 +1703,21 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 			memcpy(alpha + (size_t)(b->y + y) * atlas_width + b->x, b->alpha + (size_t)y * b->w, (size_t)b->w);
 	}
 	// Create the texture on the game's own device.
-	IDirect3DTexture9 *tex = modtex_create(old_tex, atlas_width, atlas_h, ATLAS_MIPS, D3DFMT_DXT5);
-	const HRESULT hr = tex ? S_OK : E_FAIL;
-	if (FAILED(hr) || !tex) {
-		log_printf("fonts: cannot create the replacement atlas texture (hr=0x%08lx); will retry on the next font asset", (unsigned long)hr);
+	IDirect3DTexture9 *tex = atlas_texture(old_tex, alpha, atlas_width, atlas_h);
+	if (!tex) {
 		free(alpha);
 		free(unique);
 		free_jobs(jobs, njobs);
 		free_bitmaps();
 		return;
 	}
-	D3DLOCKED_RECT r;
-	if (FAILED(modtex_lock(tex, 0, &r, 0))) {
-		log_printf("fonts: cannot lock the replacement atlas texture");
-		free(alpha);
-		free(unique);
-		free_jobs(jobs, njobs);
-		free_bitmaps();
-		modtex_release(tex);
-		return;
-	}
-	for (int by = 0; by < atlas_h / 4; by++)
-		for (int bx = 0; bx < atlas_width / 4; bx++)
-			encode_block(alpha + (size_t)(by * 4) * atlas_width + bx * 4, atlas_width, (uint8_t *)r.pBits + (size_t)by * r.Pitch + (size_t)bx * 16);
-	if (FAILED(modtex_unlock(tex, 0))) {
-		log_printf("fonts: cannot unlock the replacement atlas texture");
-		free(alpha);
-		free(unique);
-		free_jobs(jobs, njobs);
-		free_bitmaps();
-		modtex_release(tex);
-		return;
-	}
-	// The smaller levels: each texel the average of the 2 x 2 of the level above, encoded like level 0.
-	{
-		int lw = atlas_width, lh = atlas_h;
-		uint8_t *prev = alpha;
-		for (int lvl = 1; lvl < ATLAS_MIPS; lvl++) {
-			int nw = lw / 2, nh = lh / 2;
-			uint8_t *next = malloc((size_t)nw * nh);
-			D3DLOCKED_RECT mr;
-			if (!next || FAILED(modtex_lock(tex, lvl, &mr, 0))) {
-				log_printf("fonts: cannot build mip level %d of the atlas; the text is drawn without it", lvl);
-				free(next);
-				break;
-			}
-			for (int y = 0; y < nh; y++)
-				for (int x = 0; x < nw; x++) {
-					const uint8_t *q = prev + (size_t)(2 * y) * lw + 2 * x;
-					next[(size_t)y * nw + x] = (uint8_t)((q[0] + q[1] + q[lw] + q[lw + 1] + 2) / 4);
-				}
-			for (int by = 0; by < nh / 4; by++)
-				for (int bx = 0; bx < nw / 4; bx++)
-					encode_block(next + (size_t)(by * 4) * nw + bx * 4, nw, (uint8_t *)mr.pBits + (size_t)by * mr.Pitch + (size_t)bx * 16);
-			modtex_unlock(tex, lvl);
-			if (prev != alpha)
-				free(prev);
-			prev = next;
-			lw = nw;
-			lh = nh;
-		}
-		if (prev != alpha)
-			free(prev);
-	}
-	// Keep the renderer's sampler state unchanged; font filtering must be changed in the rendering path.
-	free(alpha);
 	// Update the glyph tables, then install the new texture.
 	int yoff_clamped = 0; // glyphs whose y0 does not fit the game's s8 (they would be drawn off by the clamp)
 	for (int n = 0; n < njobs; n++) {
 		FontJob *j = &jobs[n];
 		uint8_t *glyphs = *(uint8_t **)(j->font + FONT_GLYPHS);
 		// The table's grid is 1 / m of a logical pixel (finish_job): the engine scales text by the font's pixelHeight, so the height goes up by m with all the units.
-		*(int *)(j->font + FONT_HEIGHT) = j->pixel_height * j->m;
-		height_applied[j->plan_index] = j->pixel_height * j->m;
+		job_apply_height(j);
 		int baseline = j->base;
 		for (int i = 0; i < j->count; i++) {
 			Bitmap *b = &bitmaps[j->bitmap_of[i]];
@@ -1455,38 +1756,106 @@ static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atla
 	if (yoff_clamped)
 		log_printf("fonts: %d glyphs have a vertical offset outside the game's glyph record range and were clamped", yoff_clamped);
 	free_jobs(jobs, njobs);
-	if (old_tex && old_tex != tex) // (the game lets go of what its image holds, the mod's atlas: its own goes with the device, fonts_device_gone)
-		fonts_keep_replaced(old_tex);
-	*(IDirect3DTexture9 **)image = tex;
-	*(uint16_t *)(image + IMAGE_DIMS) = (uint16_t)atlas_width;
-	*(uint16_t *)(image + IMAGE_DIMS + 2) = (uint16_t)atlas_h;
-	uint32_t texture_bytes = (uint32_t)atlas_width * (uint32_t)atlas_h;
-	*(uint32_t *)(image + IMAGE_DATALEN) = texture_bytes;
-	*(uint32_t *)(image + IMAGE_DATALEN + 4) = texture_bytes;
-	{
-		uint8_t *table = *(uint8_t *const *)(atlas_material + MATERIAL_TABLE);
-		uint8_t before = table[6];
-		// The material's texture def says "no mip filter" (state 0xe2: bits 0-1 the filter, linear; bits 2-3 the mip mode, off; bits 5-7 clamp), so the new levels
-		// were never read, and the game's r_texFilterMipMode does not reach this sampler. Bits 2-3 = 2 is linear between the levels ([display] fontmip=0 leaves it).
-		if (settings_fontmip())
-			table[6] = (uint8_t)((table[6] & ~0x0c) | 0x08);
-		log_printf("fonts: atlas texture def sampler state 0x%02x -> 0x%02x (mip filter %s)", before, table[6], settings_fontmip() ? "linear" : "as the game has it");
+	if (check) { // QA: the cache's atlas against the one drawn now
+		int same = check->atlas_width == atlas_width && check->atlas_h == atlas_h && check->content_h == content_h &&
+			   !memcmp(check->alpha, alpha, (size_t)atlas_width * atlas_h);
+		int records_same = 1;
+		for (int n = 0; n < njobs; n++)
+			if (check->m[n] != jobs[n].m || memcmp(check->records[n], *(const uint8_t *const *)(jobs[n].font + FONT_GLYPHS), (size_t)jobs[n].count * GLYPH_SIZE) != 0)
+				records_same = 0;
+		log_printf("fonts: cache check: the cached atlas %s the drawn one, the cached glyph records %s the written ones", same ? "IS the same as" : "DIFFERS from",
+			   records_same ? "ARE the same as" : "DIFFER from");
 	}
-	patched_image = image;
-	patched_texture = tex;
-	for (int n = 0; n < njobs; n++) {
-		FontJob *j = &jobs[n];
-		int p = j->plan_index;
-		patched_fonts[p] = j->font;
-		patched_glyphs[p] = *(uint8_t **)(j->font + FONT_GLYPHS);
-		patched_materials[p] = *(const uint8_t **)(j->font + FONT_MATERIAL);
-		patched_counts[p] = j->count;
-		patched_signatures[p] = hash_bytes(patched_glyphs[p], (size_t)j->count * GLYPH_SIZE, 2166136261u);
-	}
-	patched = 1;
-	log_printf("fonts: %d fonts now use the mod's glyphs (bank.ttf, default.otf, defaultBold.otf)", njobs);
+	atlas_install(image, atlas_material, old_tex, tex, atlas_width, atlas_h, jobs, njobs);
+	if (keep)
+		cache_save(key, jobs, njobs, atlas_width, atlas_h, content_h, alpha);
+	free(alpha);
 	free_bitmaps();
 	free(unique);
+}
+
+static void patch_all_impl(void *(*find)(int, const char *), const uint8_t *atlas_material)
+{
+	if (!load_faces()) {
+		log_printf("fonts: GDI font context is unavailable; will retry on the next font asset");
+		return;
+	}
+	const DWORD t0 = GetTickCount();
+	FontJob jobs[16];
+	memset(jobs, 0, sizeof(jobs));
+	int njobs = 0;
+	for (int p = 0; p < PLAN_COUNT && njobs < 16; p++) {
+		uint8_t *f = find(24, plan[p].name);
+		if (!f || !readable(f, 0x30) || *(const uint8_t *const *)(f + FONT_MATERIAL) != atlas_material)
+			continue;
+		FontJob *j = &jobs[njobs++];
+		j->font = f;
+		j->count = *(const int *)(f + FONT_COUNT);
+		j->pixel_height = *(const int *)(f + FONT_HEIGHT);
+		if (height_font[p] == (void *)f && height_applied[p] && j->pixel_height == height_applied[p])
+			j->pixel_height = height_original[p]; // this table was patched before: its height is the one we wrote
+		else {
+			height_font[p] = f;
+			height_original[p] = j->pixel_height;
+			height_applied[p] = 0;
+		}
+		j->face = plan[p].face;
+		j->plan_index = p;
+		j->m = 1;
+		j->q = FONT_RENDER_SCALE;
+		const uint8_t *glyphs = *(const uint8_t *const *)(f + FONT_GLYPHS);
+		if (j->count <= 0 || j->count > 4096 || j->pixel_height <= 0 || !readable(glyphs, (size_t)j->count * GLYPH_SIZE)) {
+			njobs--;
+			log_printf("fonts: invalid glyph data for %s", plan[p].name);
+			continue;
+		}
+	}
+	if (!njobs) {
+		log_printf("fonts: none of the planned fonts lives on the shared atlas; will retry on the next font asset");
+		free_bitmaps();
+		return;
+	}
+	uint8_t *image = material_image(atlas_material);
+	IDirect3DTexture9 *old_tex = image ? *(IDirect3DTexture9 **)image : NULL;
+	int tex_max_w = 0, tex_max_h = 0;
+	if (old_tex)
+		modtex_max_size(old_tex, &tex_max_w, &tex_max_h);
+	if (!old_tex || tex_max_w <= 0 || tex_max_h <= 0) {
+		log_printf("fonts: cannot query the renderer texture limits");
+		return;
+	}
+	const int max_width = tex_max_w < ATLAS_MAX_SIZE ? tex_max_w : ATLAS_MAX_SIZE;
+	const int max_height = tex_max_h < ATLAS_MAX_SIZE ? tex_max_h : ATLAS_MAX_SIZE;
+	Buf key = {0};
+	const int use_cache = !getenv("MW2COOP_NOFONTCACHE");
+	if (use_cache)
+		cache_key(&key, jobs, njobs, max_width, max_height);
+	Cached cached;
+	memset(&cached, 0, sizeof(cached));
+	const int have = use_cache && !key.failed && cache_load(&key, jobs, njobs, max_width, max_height, &cached);
+	if (have && !getenv("MW2COOP_FONTCACHE_CHECK")) {
+		IDirect3DTexture9 *tex = atlas_texture(old_tex, cached.alpha, cached.atlas_width, cached.atlas_h);
+		if (tex) {
+			for (int n = 0; n < njobs; n++) {
+				FontJob *j = &jobs[n];
+				uint8_t *glyphs = *(uint8_t **)(j->font + FONT_GLYPHS);
+				j->m = cached.m[n];
+				job_apply_height(j);
+				for (int i = 0; i < j->count; i++) // (all but the letter, which the key holds)
+					memcpy(glyphs + (size_t)i * GLYPH_SIZE + 2, cached.records[n] + (size_t)i * GLYPH_SIZE + 2, GLYPH_SIZE - 2);
+			}
+			log_printf("fonts: the atlas of the last start is used (mw2coop\\cache\\fonts.bin: %d fonts, atlas %d x %d, %lu ms)", njobs, cached.atlas_width, cached.atlas_h,
+				   (unsigned long)(GetTickCount() - t0));
+			atlas_install(image, atlas_material, old_tex, tex, cached.atlas_width, cached.atlas_h, jobs, njobs);
+		}
+		cached_free(&cached);
+		free(key.p);
+		return;
+	}
+	patch_render(jobs, njobs, image, old_tex, max_width, max_height, atlas_material, &key, use_cache && !key.failed && !have, have ? &cached : NULL);
+	log_printf("fonts: drawn in %lu ms", (unsigned long)(GetTickCount() - t0));
+	cached_free(&cached);
+	free(key.p);
 }
 
 void fonts_device_gone(void)
