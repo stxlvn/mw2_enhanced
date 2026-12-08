@@ -19,7 +19,7 @@ mw2coop patch for maps/_load.gsc (Modern Warfare 2, 64-bit Steam build)
 			ai[ i ] SetGoalEntity( maps\_mw2coop::seek_player( ai[ i ].origin ) );
 @@@ end
 
-2. Checkpoints: handle_starts() runs each start point's section function (add_start's fourth
+3. Checkpoints: handle_starts() runs each start point's section function (add_start's fourth
    argument) in order, each until its section is done; entering one means the players reached
    that start point. maps\_mw2coop::section_reached makes it the co-op checkpoint (the level
    restarts there when the mission fails). Levels that run their sections themselves call it
@@ -29,4 +29,29 @@ mw2coop patch for maps/_load.gsc (Modern Warfare 2, 64-bit Steam build)
 @@@ to
 		maps\_mw2coop::section_reached( start_array[ "name" ] );
 		[[ start_array[ "logic_func" ] ]]();
+@@@ end
+
+4. The death hints of single player (a grenade's icon and its pointer, the icon of a burning car, barrel or
+   other destructible, the two lines of a grenade held too long) are marked with the sort 1.0078125, as the
+   title lines are (the same order: these are foreground elements). The native split screen lays a marked
+   element out once over the whole picture, at its single player size (src/native.c, hudelem_hook): under the
+   one death quote of a failed co-op mission (src/deadquote.c), where single player puts them, instead of one
+   in each half at the half's scale (owner, 2026-12-08: "the original shows the grenade's icon too").
+@@@ subst grenade_death_indicator_hudelement
+overlay.foreground = true;
+@@@ to
+overlay.foreground = true;
+	overlay.sort = 1.0078125;
+@@@ end
+@@@ subst special_death_indicator_hudelement
+overlay.foreground = true;
+@@@ to
+overlay.foreground = true;
+	overlay.sort = 1.0078125;
+@@@ end
+@@@ subst grenade_death_text_hudelement
+fontElem.foreground = true;
+@@@ to
+fontElem.foreground = true;
+	fontElem.sort = 1.0078125;
 @@@ end

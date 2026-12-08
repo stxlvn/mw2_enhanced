@@ -40,6 +40,7 @@
 #include "settings.h"
 #include "netwatch.h"
 #include "markers.h"
+#include "deadquote.h"
 #include "enhopts.h"
 #include "shot.h"
 
@@ -141,6 +142,8 @@ static void script_request(const char *cmd)
 		const char *at = strchr(cmd, '@');
 		if (at)
 			saves_note_restart_request(atoi(at + 1));
+		if (deadquote_hold_restart()) // a failed mission: after the game's own reload time, g_deathDelay (deadquote.c runs the fast_restart then)
+			return;
 		game_cbuf_addtext("fast_restart\n"); // SV_MapRestart sends coopRestart to the client; after a failed mission both load the last checkpoint (saves.c)
 	} else if (strncmp(cmd, "checkpoint ", 11) == 0) {
 		char map[64] = "", start[64] = "", spot[64] = "";
@@ -443,6 +446,7 @@ static void script_channel_poll(void)
 	enhopts_level_tick(); // the options page's field of view is held while a level runs (the menus' tick does not run then)
 	netwatch_poll(); // the partner's silence and the games going apart (network co-op)
 	markers_poll();  // QA: the scenarios' questions about the drawn markers (markers.c)
+	deadquote_poll(); // a failed co-op mission's death quote on this PC's screen (deadquote.c)
 	// a scenario asks both machines for a frame (mw2coop_qa_shot "<name>"): each saves its own. In the native split screen the frame is taken at Present (the composed
 	// picture of both halves: EndScene runs several times per frame there), as weaponfov.c does
 	if (game_dvar_raw("mw2coop_qa_shot", v, sizeof(v)) && v[0] && strcmp(v, last_shot) != 0) {
@@ -973,6 +977,7 @@ void control_start(void)
 	game_add_command(&dbg_players_cmd);
 	game_add_command(&dbg_flags_cmd);
 	game_add_command(&dbg_ai_cmd);
+	deadquote_install(); // its console command: the main thread sets the dead screen's time (deadquote.c)
 	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
 	while (n > 0 && path[n - 1] != '\\')
 		n--;

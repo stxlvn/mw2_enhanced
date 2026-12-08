@@ -423,14 +423,16 @@ static uintptr_t (*commit_write_orig)(void *); // (32 bits: cdecl, the slot push
 // the level's main() set in its first frames, which the load then threw away (a continued session): the split screen never showed both halves (main() sets
 // mw2coop_split_view 0 and leaves the 1 to a thread of the intro; QA snapsave in split screen, 2026-11-17). Their values at each checkpoint are kept (with
 // the snapshot too) and set again once G_LoadGame is done (g_load_hook). Lockstep: the same values on both PCs.
-static const char *const kept_names[] = {"mw2coop_split_view", "mw2coop_hide_names", "mw2coop_ride", "mw2coop_fov_pilot"};
-static char kept[400]; // "set <name> \"<value>\"\n" for each, ready for the command buffer
+// ui_deadquote and mw2coop_deadscreen: a failed mission's death quote and the mark that opened the dead screen (maps\_mw2coop::mission_failed, deadquote.c) go
+// back to the checkpoint's (none, or a hint the level set ahead), which closes the dead screen after "back to the last checkpoint".
+static const char *const kept_names[] = {"mw2coop_split_view", "mw2coop_hide_names", "mw2coop_ride", "mw2coop_fov_pilot", "ui_deadquote", "mw2coop_deadscreen"};
+static char kept[1024]; // "set <name> \"<value>\"\n" for each, ready for the command buffer
 static void keep_dvars(void)
 {
 	int n = 0;
 	kept[0] = 0;
 	for (size_t i = 0; i < sizeof(kept_names) / sizeof(kept_names[0]); i++) {
-		char v[64] = "";
+		char v[128] = "";
 		game_dvar_raw(kept_names[i], v, sizeof(v));
 		v[strcspn(v, "\"\r\n;")] = 0;
 		n += snprintf(kept + n, sizeof(kept) - (size_t)n, "set %s \"%s\"\n", kept_names[i], v);

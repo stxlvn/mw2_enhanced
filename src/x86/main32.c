@@ -457,6 +457,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	log_open();
 	console_com_maxfps_capture_config(); // snapshot before the engine can rewrite config.cfg
 	settings_load(); // before the game registers net_port
+	enhopts_intro_first_start(); // before the game runs players\config.cfg: its intro off, once (owner, 2026-12-08)
 	SYSTEMTIME day;
 	GetLocalTime(&day);
 	log_printf("main32: %04d-%02d-%02d, 32-bit proxy attached, pid %lu", day.wYear, day.wMonth, day.wDay,

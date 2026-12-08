@@ -34,6 +34,10 @@
 //   crashwalk - (dcemp, default start, pair) real Forward/Back presses at the crash site once the scene lets the players move: can each player go back
 //   oilrigambush - (oilrig, start "heli", pair) hostages alive and the ambush flags every 2 s for 90 s
 //   framesevery - (any level and start) a frame of both players (a composed one in split screen) every second for 40 s: mw2coop\shots\fe-<n>.bmp, with both players' positions in the report
+//   deadquote - (any level, split screen or pair) 12 s in the mission is failed (maps\_mw2coop::mission_failed): the death quote and the dead screen's mark
+//   downboth - (any level, split screen or pair; MW2COOP_PRE "set mw2coop_god 0;set mw2coop_qa downboth") both players take a lethal hit in one frame: the game downs one, spares the other for its buffer time; a second hit downs him too and the mission fails for both
+//               at 1.5, 3 and 4.2 s, with frames dq-1..3 (both PCs must show the same quote; MW2COOP_PRE "set mw2coop_qa_dq <quote>": a reason of the level's own);
+//               after the restart both dvars must be empty again, frame dq-after
 //   failspin - (split screen, any level) 12 s in the mission is failed (maps\_mw2coop::mission_failed); after the restart a frame every second for 20 s with player 2's yaw: does his half turn by itself (testers: after a failed mission his camera spins)?
 //   weapnexttest - (pair, any level) the script asks for player 2's weapon key (dvar mw2coop_p2_weapnext): the client's DLL must press it, player 2's current weapon changes (issue 13)
 //   hop - (any level, split screen or pair) 15 s after the level starts the mission is completed (the next mission is started the way the game does it); the scenario goes on in the next level: a chain of missions without a lobby (memory and crashes across loads)
@@ -503,6 +507,12 @@ main()
 		case "failspin":
 		case "failspinkill":
 			failspin();
+			break;
+		case "deadquote":
+			deadquote();
+			break;
+		case "downboth":
+			downboth();
 			break;
 		case "failspindown":
 			failspindown();
@@ -5482,6 +5492,100 @@ failspin()
 		report( "after the restart, frame " + i + ": p2 yaw " + int( level.player2 GetPlayerAngles()[ 1 ] ) + " pitch " + int( level.player2 GetPlayerAngles()[ 0 ] ) + ", p1 yaw " + int( level.player GetPlayerAngles()[ 1 ] ) );
 	}
 	report( "done" );
+}
+
+// deadquote: the shared death quote of a failed co-op mission (src/deadquote.c, maps\_mw2coop::mission_failed)
+deadquote()
+{
+	level.mw2coop_no_follow = true;
+	wait 12;
+	if ( GetDvar( "mw2coop_qa_failed" ) == "1" )	// after the restart, or the checkpoint load (this thread goes on from its place in the save)
+	{
+		SetDvar( "mw2coop_qa_shot", "dq-after" );
+		check( GetDvar( "ui_deadquote" ) == "" && GetDvar( "mw2coop_deadscreen" ) == "" && GetDvar( "hud_missionFailed" ) == "0" && GetDvar( "mw2coop_hide_names" ) == "", "deadquote: after the restart no quote, no mark, the HUD and the names back (quote '" + GetDvar( "ui_deadquote" ) + "' mark '" + GetDvar( "mw2coop_deadscreen" ) + "' hud_missionFailed " + GetDvar( "hud_missionFailed" ) + " mw2coop_hide_names '" + GetDvar( "mw2coop_hide_names" ) + "')" );
+		report( "done" );
+		return;
+	}
+	SetDvar( "mw2coop_qa_failed", "1" );
+	death = GetDvar( "mw2coop_qa_dq" ) == "grenade";
+	if ( death )	// a grenade death (maps\_load::player_special_death_hint): its quote, and its icon and pointer 1.5 s after the death; the dead screen comes 1.7 s after it
+	{
+		SetDvar( "ui_deadquote", "@SCRIPT_GRENADE_DEATH" );
+		level thread maps\_load::grenade_death_indicator_hudelement();
+	}
+	else
+		SetDvar( "ui_deadquote", GetDvar( "mw2coop_qa_dq" ) );	// "": no reason of the level's own, a random quote of the game's
+	how = "";
+	if ( death )
+		how = ", a death";
+	report( "deadquote: failing the mission (preset quote '" + GetDvar( "ui_deadquote" ) + "'" + how + ")" );
+	level thread maps\_mw2coop::mission_failed( death );
+	lead = 0;
+	if ( death )
+	{
+		wait 1.65;
+		SetDvar( "mw2coop_qa_shot", "dq-0" );	// the grenade's icon before the dead screen
+		mark = GetDvar( "mw2coop_deadscreen" );	// read once: report() takes a frame, and 0.05 s later the 1.7 s are over
+		report( "deadquote: 1.65 s after the death: mark '" + mark + "'" );
+		check( mark == "", "deadquote: after a death the dead screen waits 1.7 s, as in single player (mark '" + mark + "' at 1.65 s)" );
+		lead = 0.05;	// (1.7 s)
+	}
+	// (the game's MissionFailed() slows the time down to a tenth over g_deathDelay, the level's clock too: the restart, 3 s of real time on, comes at its 1.65 s)
+	wait 1 + lead;
+	SetDvar( "mw2coop_qa_shot", "dq-1" );
+	report( "deadquote: 1 s: quote '" + GetDvar( "ui_deadquote" ) + "' mark '" + GetDvar( "mw2coop_deadscreen" ) + "' g_reloading " + GetDvar( "g_reloading" ) );
+	wait 0.4;
+	SetDvar( "mw2coop_qa_shot", "dq-2" );
+	report( "deadquote: 1.4 s: quote '" + GetDvar( "ui_deadquote" ) + "' mark '" + GetDvar( "mw2coop_deadscreen" ) + "'" );
+	check( GetDvar( "hud_missionFailed" ) == "1" && GetDvar( "mw2coop_hide_names" ) == "1", "deadquote: the HUD and the partner's name are hidden while the quote shows (hud_missionFailed " + GetDvar( "hud_missionFailed" ) + ", mw2coop_hide_names '" + GetDvar( "mw2coop_hide_names" ) + "')" );
+	wait 0.2;	// (the restart comes right after this frame)
+	SetDvar( "mw2coop_qa_shot", "dq-3" );
+	report( "deadquote: 1.6 s: quote '" + GetDvar( "ui_deadquote" ) + "' mark '" + GetDvar( "mw2coop_deadscreen" ) + "'" );
+}
+
+// downboth (owner 2026-12-08: "what if both players die at the same time in the real game?"): both players take a lethal hit in the same frame. In co-op a lethal hit
+// downs a player (maps\_coop: the death shield, then the revive prompt), and the game's downed_player_manager downs only one of the players hit in one frame, the
+// one hit harder, and keeps the other up for the difficulty's buffer time (normal 2 s, hardened 1.5 s, veteran 0). A hit after that downs him too: both are down,
+// and the mission fails for both (maps\_mw2coop::mission_failed): the failure screen on both halves, one quote. Run with mw2coop_god 0.
+downboth()
+{
+	level.mw2coop_no_follow = true;
+	wait 12;
+	if ( GetDvar( "mw2coop_qa_failed" ) == "1" )	// after the restart, or the checkpoint load
+	{
+		SetDvar( "mw2coop_qa_shot", "db-after" );
+		check( !maps\_mw2coop::is_downed( level.player ) && !maps\_mw2coop::is_downed( level.player2 ) && GetDvar( "mw2coop_deadscreen" ) == "" && GetDvar( "hud_missionFailed" ) == "0",
+			"downboth: after the restart both are up, no mark, the HUD back (mark '" + GetDvar( "mw2coop_deadscreen" ) + "' hud_missionFailed " + GetDvar( "hud_missionFailed" ) + ")" );
+		report( "done" );
+		return;
+	}
+	SetDvar( "mw2coop_qa_failed", "1" );
+	foreach ( player in level.players )
+		player DisableInvulnerability();
+	buffer = 2;
+	if ( isdefined( level.player_downed_death_buffer_time ) )
+		buffer = level.player_downed_death_buffer_time;
+	report( "downboth: health " + level.player.health + " / " + level.player2.health + ", buffer " + buffer + " s: both hit in this frame" );
+	level.player DoDamage( level.player.health + 1000, level.player.origin + ( 0, 0, 40 ) );
+	level.player2 DoDamage( level.player2.health + 500, level.player2.origin + ( 0, 0, 40 ) );
+	wait 0.5;
+	down1 = maps\_mw2coop::is_downed( level.player );
+	down2 = maps\_mw2coop::is_downed( level.player2 );
+	SetDvar( "mw2coop_qa_shot", "db-0" );
+	report( "downboth: 0.5 s: player 1 down " + down1 + ", player 2 down " + down2 + ", alive " + IsAlive( level.player ) + " " + IsAlive( level.player2 ) + ", failing " + level.mw2coop.failing );
+	check( down1 != down2 && !level.mw2coop.failing, "downboth: one hit in one frame downs one player, the other stays up for now, the mission goes on" );
+	wait buffer + 0.5;
+	other = level.player2;
+	if ( down2 )
+		other = level.player;
+	other DoDamage( other.health + 1000, other.origin + ( 0, 0, 40 ) );
+	wait 0.5;
+	report( "downboth: the second hit: down " + maps\_mw2coop::is_downed( level.player ) + " " + maps\_mw2coop::is_downed( level.player2 ) + ", failing " + level.mw2coop.failing
+		+ ", quote '" + GetDvar( "ui_deadquote" ) + "' mark '" + GetDvar( "mw2coop_deadscreen" ) + "'" );
+	check( level.mw2coop.failing && GetDvar( "mw2coop_deadscreen" ) != "", "downboth: both down: the mission fails for both, the dead screen opens" );
+	wait 0.6;
+	SetDvar( "mw2coop_qa_shot", "db-1" );
+	report( "downboth: the dead screen: quote '" + GetDvar( "ui_deadquote" ) + "' hud_missionFailed " + GetDvar( "hud_missionFailed" ) );
 }
 
 allyrestore()

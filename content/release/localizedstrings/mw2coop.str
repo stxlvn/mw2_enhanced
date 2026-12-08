@@ -541,6 +541,10 @@ REFERENCE           MW2COOP_ENH_UPDATE
 LANG_ENGLISH        "Check for updates"
 LANG_RUSSIAN        "Проверять обновления"
 
+REFERENCE           MW2COOP_ENH_SKIPINTRO
+LANG_ENGLISH        "Skip the intro"
+LANG_RUSSIAN        "Пропускать интро"
+
 REFERENCE           MW2COOP_ENH_G_MOD
 LANG_ENGLISH        "Mod"
 LANG_RUSSIAN        "Мод"
@@ -882,7 +886,28 @@ LANG_RUSSIAN        " задании будет утрачен."
 
 // Global, case-sensitive literal replacements: REPLACE_* runs on localization entries; REPLACE_*_DRAW also catches hard-coded renderer text.
 REPLACE_RUSSIAN     "Мактавиш :" "Мактавиш:"
-REPLACE_RUSSIAN_DRAW "МUSEUM" "МУЗЕЙ"
+// (the stock Mission Select menu draws its Museum entry as plain "MUSEUM", not as MENU_SP_MUSEUM_CAPS: its Russian is the game's own «МУЗЕЙ»)
+REPLACE_RUSSIAN_DRAW "MUSEUM" "МУЗЕЙ"
+
+// The co-op lobby's NAT row and hint (owner, 2026-12-08: "Your NAT Type" in English): the Russian of the game's own localization (zone/russian/patch.ff)
+REFERENCE           NETWORK_YOURNATTYPE
+LANG_RUSSIAN        "Ваш тип доступа к сети:"
+
+REFERENCE           NETWORK_OPEN
+LANG_RUSSIAN        "Открытый"
+
+REFERENCE           NETWORK_MODERATE
+LANG_RUSSIAN        "Средний"
+
+REFERENCE           NETWORK_STRICT
+LANG_RUSSIAN        "Закрытый"
+
+REFERENCE           PATCH_STRICTHINT
+LANG_RUSSIAN        "Посетите ^2www.infinityward.com/nat^7, чтобы установить ОТКРЫТЫЙ доступ для вашего маршрутизатора."
+
+REFERENCE           MENU_SP_MUSEUM_CAPS
+LANG_ENGLISH        "MUSEUM"
+LANG_RUSSIAN        "МУЗЕЙ"
 
 REFERENCE           MENU_SP_SP_AF_CAVES
 LANG_RUSSIAN        "Как в прежние времена"

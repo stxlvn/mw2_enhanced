@@ -24,6 +24,7 @@
 #include "scrdebug_stack.h"
 #include "native.h"
 #include "chat.h"
+#include "deadquote.h"
 #include "ping.h"
 #include "console.h"
 #include "control.h"
@@ -3294,6 +3295,7 @@ static void p0dump_diff(const char *what, const uint8_t *a, const uint8_t *b, in
 }
 static float p0cnt_draw_org[3], p0cnt_draw_org_b[3]; // the two origins the last two adds of entity 0 were given (5th argument and the pose at rdx) // [native] p0cnt=1: context 1's draws, and the adds of entity 0's DObj to its scene, per second
 static void cg_draw_hook_inner(unsigned local_client, int a, int b);
+static int p2_view_drawn; // the last cgame draw drew player 2's view of the mode 11 split screen (its frame is the one open after the draw)
 static void animleaf_log(const char *where, int ent, const uint8_t *dobj); // (QA, before dobj_add_hook)
 #ifdef _WIN64
 static double lag_now(void);
@@ -3994,8 +3996,10 @@ static void cg_draw_hook(unsigned local_client, int a, int b)
 	if (svslice_orig && ++svslice_draws % 400 == 0)
 		log_printf("native: svslice calls in %ld frames: context 0 %ld, context 1 %ld", svslice_draws, svslice_calls[0], svslice_calls[1]);
 #endif
+	p2_view_drawn = 0;
 	cg_draw_hook_inner(local_client, a, b);
 	chat_draw(); // the co-op text chat's open line (chat.c; network co-op only: one cgame draw a frame there)
+	deadquote_draw(); // the split screen's one death quote of a failed mission, over the whole screen (deadquote.c)
 	{ // [native] burn=<ms>: busy-wait this long after every cgame draw (QA: does a longer frame alone make the plain game jitter like the split screen?)
 		static int burn = -1;
 		if (burn < 0)
@@ -4521,6 +4525,7 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 				split_smc_redirect(fd);
 		}
 		if (p2draw) {
+			p2_view_drawn = 1; // (deadquote.c: this cgame draw ends in player 2's frame)
 			exp11_view(1, vrect);
 #ifdef _WIN64
 			if (CFG_ONCE("flipwatch", 0))
@@ -4642,20 +4647,17 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 // G_InitGame stores the number of local players (rva 0x3c3eb0) as the immediate 1 of `mov dword [rip+x], 1` (c7 05 <rel32> 01 00 00 00 at rva 0x1714a6) when the co-op byte is 0.
 // settings.ini [native] players=2 makes it 2: the server then makes two clients and two player entities, with no network and no co-op session. The client side has one
 // element of each array, so this only shows what the server side does alone.
-// Player 2's server commands in the split screen (64-bit, [native] p2cmds=0 off): the server queues them for client 1 and they reach context 1's cgame, which runs the ones that
+// Player 2's server commands in the split screen (64 and 32 bits, [native] p2cmds=0 off): the server queues them for client 1 and they reach context 1's cgame, which runs the ones that
 // belong to a player (p2cmd_allowed). Without them every per-player command a script sent player 2 was lost: VisionSetNakedForPlayer and the night / thermal / missile camera / pain
 // vision sets (the Predator's and the AC-130's views when he is the operator), SetBlurForPlayer, the screen fade, water drops, PlayLocalSound, the lock-on reticle, Show/HideViewModel.
 // The Xbox 360 hands every local client its own commands (its CG_ServerCommand 0x82108618 runs per client and keeps only "s" and "checksound" for client 0).
 static int p2cmd_filter_ok; // (only with the filter in place: unfiltered, context 1 would run the whole game's commands a second time)
 static int p2cmds_on(void)
 {
-#ifdef _WIN64
+	// 32 bits too since 2026-12-08: the port (2026-11-17) was off ([native] p2cmds32) because no command reached context 1's cgame. The cause was sv_add_command, which
+	// read the engine's own local player count (1 in 32 bits) and so dropped every command for client 1 (sv_local_players). The server's loop that hands out each client's
+	// commands (VA 0x42d110) reads the patched count and empties client 1's queue every frame, as client 0's.
 	return native_active && ctx_on && ctx1_ready && p2cmd_filter_ok && CFG_ONCE("p2cmds", 1);
-#else
-	// 32 bits: off unless [native] p2cmds32=1. The port installs (QA p2cmds on mw2-32, 2026-11-17) but no command reached context 1's cgame, and while client 1's
-	// commands are queued without being handed out the server's ring could run over ("Server command overflow"); not shipped on until that is understood.
-	return native_active && ctx_on && ctx1_ready && p2cmd_filter_ok && CFG_ONCE("p2cmds32", 0);
-#endif
 }
 static void sv_queue(uint8_t *cl, const char *text);
 // Player 2's weapon switches: a script's SwitchToWeapon and every loadout's switch are the server command "sw <weapon index>" (G_SelectWeaponIndex, 64-bit rva 0x1a1f50), and
@@ -4676,10 +4678,31 @@ static void p2_sw_flush(void)
 	sv_queue(base + RVA_SV_CLIENTS + SV_CLIENT_STRIDE, sw);
 	log_printf("native: p2cmds: player 2's weapon switch from before his context took commands sent now (%s)", sw);
 }
+#ifndef _WIN64
+static int32_t n_server_copy; // (client_n_install, below)
+#endif
+// The number of local players the server works with. 32 bits: the engine's own count stays 1 for the client code that cannot be patched, and the server's reads of it point
+// at n_server_copy (client_n_install, players_apply), which holds the session's number. The game's own SV_AddServerCommand reads the copy too (VA 0x40a579); this replacement read
+// the engine's 1, so every command for client 1 was dropped as "not in use" and player 2's view never got one (32-bit split screen: no blur on his half when a mission failed,
+// 2026-12-08; with [native] p2cmdlog=1 the log said "in use 0" for each).
+static int sv_local_players(void)
+{
+#ifdef _WIN64
+	return *(int *)(base + RVA_LOCAL_PLAYERS);
+#else
+	return n_server_copy ? n_server_copy : *(int *)(base + RVA_LOCAL_PLAYERS);
+#endif
+}
 static void sv_add_command(uint8_t *cl, const char *text)
 {
 	int idx = (int)((cl - (base + RVA_SV_CLIENTS)) / SV_CLIENT_STRIDE);
-	int in_use = *(base + RVA_COOP_BYTE) ? *(int *)(base + RVA_COOP_SLOTS + idx * SLOT_STRIDE) == 2 : idx < *(int *)(base + RVA_LOCAL_PLAYERS);
+	int in_use = *(base + RVA_COOP_BYTE) ? *(int *)(base + RVA_COOP_SLOTS + idx * SLOT_STRIDE) == 2 : idx < sv_local_players();
+	if (idx == 1 && !*(base + RVA_COOP_BYTE)) { // QA ([native] p2cmdlog=1): what the server sends player 2 and whether it is kept
+		static unsigned logged;
+		if (CFG_ONCE("p2cmdlog", 0) && logged++ < 100)
+			log_printf("native: p2cmds: the server queues for client 1 '%.60s' (%s; seq %d ack %d)", text,
+				   !in_use ? "dropped: not in use" : p2cmds_on() ? "kept" : "dropped: no context for him yet", ((int *)cl)[2], ((int *)cl)[3]);
+	}
 	if (!in_use)
 		return;
 	if (idx == 1 && !*(base + RVA_COOP_BYTE)) {
@@ -6306,11 +6329,19 @@ static void ps_publish_hook(unsigned lc, const void *ps)
 	memcpy(dest, ps, PS_SIZE);
 }
 
+// The first number of the commands delivered to context 1 since its cgame last ran them (0: none): cg_exec_hook starts there when its counter is out of the window
+static int p2c_first_pending;
+
 static void server_cmds_hook(uintptr_t lc, int *msg)
 {
 	hook_counts[5]++;
 	if ((int)lc == 1 && p2cmds_on()) { // player 2's commands into context 1's client connection (its cgame takes them in its own frame, filtered by p2cmd_allowed)
 		int was1 = ctx_current;
+		static unsigned logged;
+		if (msg[1] != msg[2] && CFG_ONCE("p2cmdlog", 0) && logged++ < 100)
+			log_printf("native: p2cmds: client 1's commands %d..%d (%d bytes) into context 1 (live context %d)", msg[2] + 1, msg[1], msg[0], was1);
+		if (msg[1] != msg[2] && !p2c_first_pending)
+			p2c_first_pending = msg[2] + 1;
 		if (was1 != 1)
 			ctx_swap_hand(1);
 		server_cmds_original(0, msg);
@@ -6376,7 +6407,11 @@ static void cg_scmd_hook(int lc)
 // The cgame runs the server commands up to the number the snapshot names (rva 0xb5ea0(lc, latest), called at 0xb8a7d with cgs+4, rva 0x40cab4). Both contexts parse the
 // same snapshot, client 0's, so context 1 asked its own connection for client 0's command numbers and ran nothing. In context 1 the latest is its own connection's newest
 // command (clc +0x547850), and its counter of executed commands (0x40cab0, copied from context 0 when context 1 was made) is kept inside the last delivery's window
-// (clc's acknowledged number +0x547854 .. the newest): older numbers point into a buffer the next delivery overwrote.
+// (clc's acknowledged number +0x547854 .. the newest): older numbers point into a buffer the next delivery overwrote. A counter out of that window starts at the first
+// command delivered since this cgame last ran (p2c_first_pending), not at the acknowledged number: after a checkpoint load or a restart the server numbers client 1's
+// commands from 1 again, and the server's next (empty) delivery acknowledges them before this cgame runs, so starting at the acknowledged number skipped the restart's
+// first batch, its vision set and fog among them (QA 2026-12-08, both builds: done 28, newest 19, ack 19 after the restart's commands 1..19). Its text stays in the
+// connection's buffer until a run fetches the newest command (0x62f50 then empties it), so the batch can still be run.
 static void (*cg_exec_original)(int, int);
 static void cg_exec_hook(int lc, int latest)
 {
@@ -6384,9 +6419,18 @@ static void cg_exec_hook(int lc, int latest)
 		p2_sw_flush(); // (a weapon switch from before this context took commands: to the server's queue, run in a later frame)
 		int *done = (int *)(base + XR(P2C_CGS_DONE));
 		const int newest = *(int *)(base + XR(P2C_CLC_NEWEST)), ack = *(int *)(base + XR(P2C_CLC_ACK));
-		if (*done < ack || *done > newest)
-			*done = ack;
-		latest = newest;
+		static int last_newest = -1;
+		static unsigned logged;
+		if (newest != last_newest && CFG_ONCE("p2cmdlog", 0) && logged++ < 100)
+			log_printf("native: p2cmds: context 1's cgame: done %d, clc newest %d ack %d (the snapshot's latest %d, lc %d)", *done, newest, ack, latest, lc);
+		last_newest = newest;
+		if (*done < ack || *done > newest) {
+			const int first = p2c_first_pending - 1; // (within the 128 numbers the connection keeps)
+			*done = p2c_first_pending && first <= ack && first >= 0 && newest - first <= 128 ? first : ack;
+		}
+		cg_exec_original(lc, newest);
+		p2c_first_pending = 0;
+		return;
 	}
 	cg_exec_original(lc, latest);
 }
@@ -12593,6 +12637,20 @@ void *native_ctx_addr(int ctx, unsigned rva)
 int native_live_ctx(void)
 {
 	return native_active && ctx_on && ctx_current == 1 ? 1 : 0;
+}
+
+// deadquote.c: after a cgame draw that drew player 2's view (his frame is still the open one, its 2D placed relative to his view and cut to it), where that view starts in
+// the virtual units of the whole screen's 2D (480 high), as the title lines move his copy (hudelem_hook, exp11titles). 0 when this draw drew no view of his.
+int native_p2_view_offset(float *x, float *y)
+{
+	if (!native_active || !split_on || mode != 11 || !p2_view_drawn)
+		return 0;
+	float vr[4];
+	exp11_view(1, vr);
+	const int sw = *(const int *)(base + M11_PLACE_SW), sh = *(const int *)(base + M11_PLACE_SH);
+	*y = vr[1] * 480.0f;
+	*x = sw > 0 && sh > 0 && vr[0] > 0.0f ? vr[0] * (float)sw * 480.0f / (float)sh : 0.0f;
+	return 1;
 }
 
 int native_render_player(void)

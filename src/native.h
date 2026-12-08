@@ -33,6 +33,7 @@ void *native_ctx_addr(int ctx, unsigned rva);
 int native_live_ctx(void); // the local client whose client state is live on the main thread now (1 while player 2's runs in the split screen), else 0
 int native_view_model_owner(const void *dobj); // whose view model a client DObj is in the split screen (0: player 1's, handles 0x800/0x801; 1: player 2's, 0x802/0x803), -1 for any other
 int native_render_player(void); // whose view the render thread draws in the mode 11 split screen (0, 1), -1 outside one
+int native_p2_view_offset(float *x, float *y); // deadquote.c: after a cgame draw that drew player 2's view, where it starts (virtual units of the whole screen, 480 high); else 0
 // One key press (down and up) through the engine's key event, for the split screen lobby's pad
 void native_menu_key(int key);
 // The Start of a split screen lobby: the game becomes a two local players game; the caller launches the mission. pad: the XInput pad of the second player, -1 none. Returns 1 on success.

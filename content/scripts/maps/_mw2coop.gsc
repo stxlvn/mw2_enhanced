@@ -103,6 +103,17 @@ main()
 	// a scene hid the partner's name (maps\_mw2coop_knife::lead_decided()): show it again
 	SetDvar( "mw2coop_hide_names", "" );
 
+	// A co-op failure's death quote stays in ui_deadquote while the game's dead screen shows it (mission_failed), and dvars outlive a restart: the level starts
+	// without one, so that a later failure that sets none of its own is not taken for this one's. A checkpoint load sets both to their values at the checkpoint
+	// (src/saves.c). hud_missionFailed (a saved dvar: hud.menu hides the ammo, the compass and the action slots while it is set) is the failure's too, set by
+	// mission_failed and by the game's own friendly fire failure (maps\_friendlyfire); whether a restart clears it is unknown.
+	SetDvar( "mw2coop_deadscreen", "" );
+	if ( is_campaign_coop() )
+	{
+		SetDvar( "ui_deadquote", "" );
+		SetSavedDvar( "hud_missionFailed", 0 );
+	}
+
 	// The objectives' markers and distances on screen ("objectiveHide": a saved dvar, so it outlives the level). A slow-motion breach hides them for its slow motion and
 	// shows them again only at the very end of its own thread; in co-op that thread can end early, and the markers stayed hidden for the rest of the level and the
 	// next one (owner, 2026-11-16: no distance markers in Endgame after Just Like Old Times). Every level starts with them shown.
@@ -2227,7 +2238,7 @@ fail_on_death()
 		state( "player 2 died" );
 	else
 		state( "player 1 died" );
-	level thread mission_failed();
+	level thread mission_failed( true );
 }
 
 // maps\_friendlyfire::friendly_fire_think, a player's damage to a friendly or a civilian (_friendlyfire.gsc.patch): what it was, for the log if the mission
@@ -2268,21 +2279,53 @@ ff_note( entity, attacker, damage, method, weapon, killed )
 	level.mw2coop_ff_note = text;
 }
 
-// Replaces MissionFailed() in a co-op campaign session.
-mission_failed()
+// The death quote a co-op failure shows (owner, 2026-12-08: the black screen alone was too plain; both players must see the same one). What the level or the game
+// set for this failure: the reason a script failed the mission for, a hint for the way player 1 died (maps\_load::player_special_death_hint: a grenade, a burning
+// car) or the random quote maps\_quotes::setDeadQuote gave his death. Else a random one of the game's quotes, as single player shows when the player dies.
+// Lockstep: both PCs read the same dvar and draw the same random number, so both show the same quote. A grenade held too long shows no quote, as in single player:
+// the hint (maps\_load::grenade_death_text_hudelement) clears it, marks player 1 failingMission and shows its two lines in the middle of the screen instead.
+fail_quote()
+{
+	quote = GetDvar( "ui_deadquote" );
+	if ( quote != "" )
+		return quote;
+	if ( isdefined( level.player.failingMission ) && level.player.failingMission )
+		return "";
+	size = Int( TableLookup( "sp/deathQuoteTable.csv", 1, "size", 0 ) );
+	if ( size <= 0 )
+		return "";
+	return maps\_quotes::lookupDeathQuote( RandomInt( size ) );
+}
+
+// Replaces MissionFailed() in a co-op campaign session. death: a player died (fail_on_death), and the dead screen comes 1.7 s later, as after a death in single player.
+mission_failed( death )
 {
 	if ( level.mw2coop.failing || level.mw2coop.completing )
 		return;
 	level.mw2coop.failing = true;
 	level notify( "mw2coop_level_end" );
 	flag_set( "special_op_terminated" );
-	// both machines run this in lockstep: their DLLs read mw2coop_retry when the host's fast_restart (and the coopRestart it sends the client) runs, 3 s from now
+	// What maps\_utility::missionFailedWrapper() sets before it comes here; a player's death (fail_on_death) and both players down (maps\_coop) come straight here. The
+	// game's own threads wait for them: the "You are hurt. Get to cover!" hint fades out (maps\_gameskill::destroy_warning_elem_when_mission_failed; it stayed over the
+	// quote when both players were down, QA downboth 2026-12-08), autosaves stop, and the random quote of maps\_quotes::setDeadQuote is not picked.
+	level.MissionFailed = true;
+	flag_set( "missionfailed" );
+	restored = restored_flags_failed();	// (the level's own reason, before the death hints below: those are no failure of the level's script)
+	// A player's death wakes the game's own death hint threads in this frame too (maps\_load::player_special_death_hint): their quote is read after them, and
+	// maps\_quotes::setDeadQuote, still waiting for player 1's death, does not put a random one over it later.
+	waittillframeend;
+	level notify( "new_quote_string" );
+	reason = GetDvar( "ui_deadquote" );
+	quote = fail_quote();
+	// both machines run this in lockstep: their DLLs read mw2coop_retry when the host's fast_restart (and the coopRestart it sends the client) runs, g_deathDelay from now
 	// one state line (two in one frame: the DLL logs only the last)
-	why = "deadquote '" + GetDvar( "ui_deadquote" ) + "'";
-	if ( isdefined( level.mw2coop_ff_note ) && ( IsSubStr( GetDvar( "ui_deadquote" ), "MISSIONFAIL_KILL" ) || IsSubStr( GetDvar( "ui_deadquote" ), "CIVILIAN" ) ) )
+	why = "deadquote '" + reason + "'";
+	if ( quote != reason )
+		why += ", shown '" + quote + "'";
+	if ( isdefined( level.mw2coop_ff_note ) && ( IsSubStr( reason, "MISSIONFAIL_KILL" ) || IsSubStr( reason, "CIVILIAN" ) ) )
 		why += "; friendly fire: " + level.mw2coop_ff_note;
 	level.mw2coop_ff_note = undefined;
-	if ( restored_flags_failed() )
+	if ( restored )
 	{
 		SetDvar( "mw2coop_cp_fname", "" );
 		SetDvar( "mw2coop_retry", "restart" );
@@ -2299,18 +2342,31 @@ mission_failed()
 		SetDvar( "mw2coop_retry", "restart" );
 		state( "mission failed (" + why + "), restart at '" + GetDvar( "start" ) + "'" );
 	}
-	// a co-op failure shows no death quote (the screen goes black): cleared, so that a later failure that sets none does not log this one's
-	SetDvar( "ui_deadquote", "" );
+	// The game's own failure, as single player shows it (owner, 2026-12-08: "take the original's logic whole and use it"; until then the screen only went black and
+	// the quote was cleared). MissionFailed() (rva 0x1939f0 -> 0x15f980) sends every client what a death in single player sends: the sound fades out over
+	// g_deathDelay (3000 ms), the picture blurs, the time slows down to a tenth, and the dead screen fades ui_deadquote in. Both PCs run it in the same lockstep
+	// frame. Its reload never comes in a co-op session (the frame's reload check, rva 0x170e60, ends at once in the so game mode): the host restarts both PCs
+	// (request below), and its DLL holds that restart until g_deathDelay has passed since the failure, as the engine's own timer would (src/deadquote.c). The
+	// restart undoes it all, as after a death (rva 0x170db0 from fast_restart and the map's start: the sound back, no blur, the normal time, "closedeadscreen").
+	// The mark tells the DLLs the screen is the co-op's: one quote across the split screen, no subtitles over it. hud_missionFailed hides the HUD as the game's
+	// own failures that are no death do (maps\_friendlyfire), and the co-op names hide with it.
+	SetSavedDvar( "hud_missionFailed", 1 );
+	SetDvar( "mw2coop_hide_names", "1" );	// (main() shows them again at the restart; a checkpoint load restores it)
 	foreach ( player in level.players )
 	{
 		player EnableInvulnerability();
 		player FreezeControls( true );
-		overlay = create_client_overlay( "black", 0, player );
-		overlay FadeOverTime( 2 );
-		overlay.alpha = 1;
 	}
-	wait 3;
-	request( "restart" );	// the host runs fast_restart; the engine sends coopRestart to the client
+	// After a death single player opens the screen 1700 ms of level time later (the player's death, rva 0x1691a0, sets level time + 0x6a4, and the client's
+	// think, 0x15be30, calls the screen's function once it is past; in this session that call comes too, and MissionFailed() below then finds g_reloading set and
+	// adds nothing): the game's death hints, which start at the death and wait 1.5 s (a grenade's icon and pointer), come up before the time slows down
+	// (owner, 2026-12-08: "the grenade comes too late", when the screen came at the death itself).
+	if ( isdefined( death ) && death )
+		wait 1.7;
+	SetDvar( "ui_deadquote", quote );
+	SetDvar( "mw2coop_deadscreen", "" + GetTime() );
+	MissionFailed();
+	request( "restart" );	// the host runs fast_restart once g_deathDelay is over; the engine sends coopRestart to the client
 }
 
 // --------------------------------------------------------------------------------------------

@@ -257,6 +257,7 @@ All 94 references to 0x738c6c in 32 bits: 35 client reads (table above) and 59 o
 ### SV_AddServerCommand - 64-bit rva 0x232c30 (native.c line 1617, `sv_add_command`, replaced by `jhook_jump(..., 14, ...)`)
 - 32-bit: **VA 0x40a550 (rva 0xa550)**, `void (client_t *cl, const char *text)`, cdecl (stack arguments). Bytes `56 8b 74 24 08 8b ce 81 e9 88 39 b2 01 b8 bd ab` (first instruction pair is 5 bytes: a 5-byte `jmp` overwrite is clean). Callers: 0x46ce50 (two calls, 0x46ce8c / 0x46cebb; 64: 0x233bf0).
 - layout identical to 64 (observed): `cl + 4` write offset, `cl + 8` sequence (incremented first), `cl + 0xc` acknowledge, text at `cl + 0x10` (0x1000), offset of command n at `cl + 0x1010 + (n & 0x7f) * 4` with n = the incremented sequence; `%` is replaced by `.`; overflow messages "Server command overflow" / "Reliable command buffer overflow" through Com_Error. `idx = (cl - 0x1b23988) / 0x1674`; in-use test `coop ? slot[idx].type == 2 : idx < count` with slots at `0x88f560 + idx * 0x263c`.
+- the in-use test's count read (VA 0x40a579) is one of the server reads `client_n_install` points at `n_server_copy`: a replacement must read that copy too (`sv_local_players`). Reading the engine's own count (1 in 32 bits) dropped every command for client 1, so no command ever reached context 1 (found 2026-12-08 with `[native] p2cmdlog=1`).
 - one difference: before each Com_Error the 32-bit function calls `0x45d4a0(cl)` (a debug dump of the client's commands; no counterpart in `native.c`, safe to leave out).
 - confidence: verified
 

@@ -1137,6 +1137,14 @@ static void patch_main_menu(void)
 			continue;
 		if (name && !strcmp(name, "options"))
 			*(const char **)(ci[i] + ITEM_TEXT) = "@MW2COOP_SETTINGS";
+		{ // the page's title: main_text's is "For the Record" (MENU_SP_FOR_THE_RECORD: the Russian game's "Личное дело", the mod's translation "«Историю пишет
+		  // победитель»"); this page is the Campaign, its card on main_selection says so too (owner, 2026-12-08: the title showed the translation, not "КАМПАНИЯ")
+			const char *text = *(const char **)(ci[i] + ITEM_TEXT);
+			if (text && !strcmp(text, "@MENU_SP_FOR_THE_RECORD")) {
+				*(const char **)(ci[i] + ITEM_TEXT) = "@MENU_SP_CAMPAIGN";
+				*(void **)(ci[i] + ITEM_TEXT_EXP) = NULL;
+			}
+		}
 		if (*(float *)(ci[i] + ITEM_RECT_Y) >= level_y + BUTTON_HEIGHT - 0.5f && *(float *)(ci[i] + ITEM_RECT_Y) < 1000) {
 			*(float *)(ci[i] + ITEM_RECT_Y) += extra * BUTTON_HEIGHT + campaign_group_gap;
 			*(float *)(ci[i] + ITEM_RECT_CLIENT_Y) += extra * BUTTON_HEIGHT + campaign_group_gap;
@@ -2323,7 +2331,7 @@ static void open_url_f(void)
 {
 	static const char *const urls[] = {"https://github.com/stxlvn/mw2_enhanced", "https://www.nexusmods.com/codmw2/mods/99",
 					   "https://www.playground.ru/call_of_duty_modern_warfare_2/file/call_of_duty_modern_warfare_2_mw2_coop_kooperativnaya_kampaniya_0_5_0_beta-1883975",
-					   "https://discord.gg/q882kMMEY"};
+					   "https://discord.gg/5cyCznrVw"};
 	int k = game_cmd_argc() > 1 ? atoi(game_cmd_argv(1)) : 0;
 	if (k < 1 || k > 4) {
 		log_printf("menus: mw2coop_open_url %d: no such page", k);
@@ -3403,7 +3411,7 @@ static void patch_lobby_mission(uint8_t *menu, int campaign)
 	static char material[96], text[96], desc_key[112];
 	snprintf(material, sizeof(material), "levelshot_mw2_%s", shown);
 	if (museum) {
-		lstrcpynA(text, "MUSEUM", sizeof(text));
+		lstrcpynA(text, "@MENU_SP_MUSEUM_CAPS", sizeof(text)); // the game's own name of it, which its Russian localization translates (the stock menu itself draws plain "MUSEUM")
 		lstrcpynA(desc_key, "MW2COOP_MUSEUM_DESC", sizeof(desc_key));
 	} else {
 		int n = snprintf(text, sizeof(text), "@MENU_SP_SP_");

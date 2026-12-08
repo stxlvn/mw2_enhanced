@@ -8,3 +8,6 @@ void enhopts_level_tick(void);
 void enhopts_install(void); // its console command (the main thread's share of the level tick)
 // The sharpening the page holds (0-100), -1 before the page's dvars exist.
 int enhopts_sharpness(void);
+// At process attach, after settings_load: once (settings.ini [startup] intro_done), players\config.cfg gets seta intro "0", so the game skips its intro (the logo and
+// the legal screen); afterwards the Enhanced page's "Skip the intro" row and the console decide.
+void enhopts_intro_first_start(void);

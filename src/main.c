@@ -217,6 +217,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	fpslog_install(); // (QA: MW2COOP_FPSLOG)
 	console_com_maxfps_capture_config(); // snapshot before the engine can rewrite config.cfg
 	settings_load(); // before the game registers net_port
+	enhopts_intro_first_start(); // before the game runs players\config.cfg: its intro off, once (owner, 2026-12-08)
 
 	char exe[MAX_PATH];
 	GetModuleFileNameA(NULL, exe, MAX_PATH);

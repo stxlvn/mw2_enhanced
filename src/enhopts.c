@@ -15,6 +15,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "enhopts.h"
 #include "addr.h"
@@ -66,7 +67,7 @@
 #define ITEM_RECT_CLIENT_ALIGN_V (ITEM_RECT_CLIENT_Y + 0x0d)
 
 enum { K_SLIDER, K_YESNO, K_UPSCALER, K_DIRECTX, K_UPQUALITY }; // K_UPSCALER, K_DIRECTX and K_UPQUALITY: choice rows
-enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL, LIVE_CINEMA, LIVE_SSAO };
+enum { LIVE_NONE, LIVE_SHARP, LIVE_HUDTEXT, LIVE_NAMETAG, LIVE_FALL, LIVE_CINEMA, LIVE_SSAO, LIVE_INTRO }; // LIVE_INTRO: the row mirrors the game's dvar intro (follow_intro)
 // What a row applies to; the page lists the rows by these groups (in this order), each under its name, not by how a change takes effect.
 enum { GROUP_PICTURE, GROUP_WINDOW, GROUP_UPSCALING, GROUP_HUD, GROUP_CONTROLS, GROUP_COOP, GROUP_MOD, GROUPS };
 static const char *const group_names[GROUPS] = {"@MW2COOP_ENH_G_PICTURE", "@MW2COOP_ENH_G_WINDOW", "@MW2COOP_ENH_G_UPSCALING", "@MW2COOP_ENH_G_HUD", "@MW2COOP_ENH_G_CONTROLS", "@MW2COOP_ENH_G_COOP", "@MW2COOP_ENH_G_MOD"};
@@ -118,6 +119,8 @@ static const opt_t opts[] = {
 #endif
     {"mw2coop_opt_borderless", "@MW2COOP_ENH_BORDERLESS", K_YESNO, 0, 1, 1, "display", "borderless", 1, LIVE_NONE, 1, "Enhanced: full screen as a borderless window (next start)", GROUP_WINDOW},
     {"mw2coop_opt_darktitle", "@MW2COOP_ENH_DARKTITLE", K_YESNO, 0, 1, 1, "display", "darktitle", 1, LIVE_NONE, 1, "Enhanced: dark title bar (next start)", GROUP_WINDOW},
+    // the game's intro at start, the other way round: Yes = the game's dvar intro is 0 (owner, 2026-12-08: "skip the intro automatically, on by default"; see intro_first_start)
+    {"mw2coop_opt_skipintro", "@MW2COOP_ENH_SKIPINTRO", K_YESNO, 0, 1, 1, NULL, NULL, 1, LIVE_INTRO, 0, "Enhanced: skip the intro at start, the Infinity Ward logo and the legal screen (the game's dvar intro the other way round: 1 = intro 0)", GROUP_MOD},
     {"mw2coop_opt_update", "@MW2COOP_ENH_UPDATE", K_YESNO, 0, 1, 1, "update", "check", 1, LIVE_NONE, 0, "Enhanced: ask GitHub for a newer release of the mod at start and offer it at the main menu", GROUP_MOD},
 };
 #define OPTS ((int)(sizeof(opts) / sizeof(opts[0])))
@@ -218,12 +221,17 @@ static void register_dvars(void)
 			v = (float)settings_upscale_quality();
 		else if (t->kind == K_DIRECTX)
 			v = settings_directx12() ? 3.0f : settings_directx11() ? 2.0f : settings_d3d9ex() && !settings_d3d9on12() ? 1.0f : 0.0f; // (the Direct3D 9 on 12 layer, [display] d3d9on12, has no row: it shows as 9; FSR 3 and DLSS pick 12)
-		else if (t->section) { // the file's value, else the default
+		else if (t->live == LIVE_INTRO) { // the game's own dvar decides (it is in players\config.cfg); follow_intro keeps the two together from here on
+			dvar_t *in = game_find_dvar("intro");
+			if (in && in->type == DVAR_TYPE_BOOL)
+				v = in->current.enabled ? 0.0f : 1.0f;
+		} else if (t->section) { // the file's value, else the default
 			int iv = (int)GetPrivateProfileIntA(t->section, t->key, (int)t->def, path);
 			if ((float)iv >= t->lo && (float)iv <= t->hi)
 				v = (float)iv;
 		}
-		const unsigned flags = t->section ? 0 : DVAR_ARCHIVE; // a settings.ini value is saved there, not in the game's config too
+		// a settings.ini value is saved there, not in the game's config too; the intro row's value is the game's dvar intro, which the game saves itself
+		const unsigned flags = t->section || t->live == LIVE_INTRO ? 0 : DVAR_ARCHIVE;
 		dvars[o] = t->kind == K_YESNO ? reg_bool(t->dvar, v != 0, flags, t->description) : reg_float(t->dvar, v, t->lo, t->hi, flags, t->description);
 		last[o] = value_of(o);
 		started[o] = last[o];
@@ -251,6 +259,40 @@ static void keep_upscaler_and_directx(int changed_upscaler, int changed_directx)
 	} else {
 		game_cbuf_addtext("set mw2coop_opt_directx 3\n");
 		log_printf("enhopts: FSR 3 / DLSS needs DirectX 12: the DirectX row is set to 12");
+	}
+}
+
+// The intro row and the game's dvar intro, kept together both ways: the player switching the row sets intro (seta: the game writes it to players\config.cfg itself);
+// intro changed anywhere else (the console, the config the game ran at start) moves the row. Until the game's dvar has the value the row asked for (the command waits in
+// the command buffer for a frame), the dvar is not read back, or the row would jump back for that frame.
+static void follow_intro(int o)
+{
+	static int wanted = -1; // the value of intro the row asked for, -1: none waiting
+	static DWORD wanted_at;
+	dvar_t *in = game_find_dvar("intro");
+	if (!dvars[o] || !in || in->type != DVAR_TYPE_BOOL)
+		return;
+	const int skip = value_of(o) != 0.0f, intro_on = in->current.enabled != 0;
+	if ((float)skip != last[o]) { // the player switched the row
+		last[o] = (float)skip;
+		wanted = !skip;
+		wanted_at = GetTickCount();
+		char cmd[32];
+		snprintf(cmd, sizeof(cmd), "seta intro %d\n", wanted);
+		game_cbuf_addtext(cmd);
+		log_printf("enhopts: the intro row: %s (seta intro %d)", skip ? "skipped" : "played", wanted);
+		return;
+	}
+	if (wanted >= 0) {
+		if (intro_on == wanted || GetTickCount() - wanted_at > 3000)
+			wanted = -1;
+		return;
+	}
+	if (skip == intro_on) { // they disagree: intro was changed elsewhere
+		dvars[o]->current.enabled = !intro_on;
+		dvars[o]->modified = 1;
+		last[o] = value_of(o);
+		log_printf("enhopts: the intro row follows the game's dvar intro %d (%s)", intro_on, intro_on ? "played" : "skipped");
 	}
 }
 
@@ -282,6 +324,10 @@ static void follow_changes(void)
 				}
 			}
 			continue; // engine-owned rows are updated by the game; the Enhanced Max FPS page commits its value on close
+		}
+		if (t->live == LIVE_INTRO) {
+			follow_intro(o);
+			continue;
 		}
 		float v = value_of(o);
 		if (t->kind != K_YESNO)
@@ -998,4 +1044,95 @@ void enhopts_tick(int ui_state)
 	if (!registered)
 		return;
 	follow_all();
+}
+
+// The intro at start (owner, 2026-12-08: "add an automatic skip of the intro to the mod's settings, on by default: at the very first start set seta intro "0" in
+// config.cfg; if the player then turns it back, the mod no longer interferes"). The game's dvar intro ("Intro movie should play", on, ARCHIVE: registered at rva
+// 0x1fc7b0) makes Com_Init (rva 0x1fd458) play "autocinematic IW_logo" and then the legal screen. Com_Init runs "exec default.cfg" and then players\config.cfg before that
+// check (rva 0x1fcec8), so a line seta intro "0" in the config, written here at process attach (before the game starts), is enough. Once: settings.ini [startup]
+// intro_done=1 records it; from then on the Enhanced page's row (follow_intro) and the console decide, and the mod leaves the dvar alone. [startup] skip_intro=0: never.
+static int is_intro_line(const char *s, size_t n)
+{
+	while (n && (*s == ' ' || *s == '\t'))
+		s++, n--;
+	const size_t k = n >= 5 && !_strnicmp(s, "seta ", 5) ? 5 : n >= 4 && !_strnicmp(s, "set ", 4) ? 4 : 0;
+	if (!k)
+		return 0;
+	s += k, n -= k;
+	while (n && (*s == ' ' || *s == '\t'))
+		s++, n--;
+	return n > 5 && !_strnicmp(s, "intro", 5) && (s[5] == ' ' || s[5] == '\t');
+}
+
+void enhopts_intro_first_start(void)
+{
+	const char *ini = settings_ini_path();
+	if (!ini || !ini[0] || GetPrivateProfileIntA("startup", "intro_done", 0, ini))
+		return;
+	if (!GetPrivateProfileIntA("startup", "skip_intro", 1, ini)) {
+		log_printf("enhopts: the intro: settings.ini [startup] skip_intro=0, the game's config is left as it is");
+		return;
+	}
+	char path[MAX_PATH], tmp[MAX_PATH + 16];
+	DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
+	char *slash = n && n < sizeof(path) ? strrchr(path, '\\') : NULL;
+	if (!slash || (size_t)(slash + 1 - path) + sizeof("players\\config.cfg") > sizeof(path))
+		return;
+	strcpy(slash + 1, "players");
+	CreateDirectoryA(path, NULL); // (a game that was never started has no players folder yet: the game runs default.cfg, then this one line)
+	strcat(path, "\\config.cfg");
+	char *old = NULL;
+	size_t len = 0;
+	FILE *f = fopen(path, "rb");
+	const int had_file = f != NULL;
+	if (f) {
+		if (!fseek(f, 0, SEEK_END)) {
+			const long size = ftell(f);
+			if (size > 0 && size < 4 * 1024 * 1024 && !fseek(f, 0, SEEK_SET) && (old = malloc((size_t)size + 1)) != NULL) {
+				len = fread(old, 1, (size_t)size, f);
+				old[len] = 0;
+			}
+		}
+		fclose(f);
+	}
+	const char *eol = old && strstr(old, "\r\n") ? "\r\n" : "\n";
+	static const char line[] = "seta intro \"0\"";
+	char was[64] = "";
+	snprintf(tmp, sizeof(tmp), "%s.mw2coop-new", path);
+	FILE *out = fopen(tmp, "wb");
+	int ok = out != NULL, found = 0;
+	for (size_t i = 0; ok && i < len;) { // every line as it is, but a "seta intro" line becomes seta intro "0"
+		size_t e = i;
+		while (e < len && old[e] != '\n')
+			e++;
+		size_t body = e;
+		if (body > i && old[body - 1] == '\r')
+			body--;
+		if (is_intro_line(old + i, body - i)) {
+			if (!found)
+				snprintf(was, sizeof(was), "%.*s", (int)(body - i), old + i);
+			found = 1;
+			ok &= fputs(line, out) >= 0 && fwrite(old + body, 1, e - body, out) == e - body;
+		} else
+			ok &= fwrite(old + i, 1, body - i, out) == body - i && fwrite(old + body, 1, e - body, out) == e - body;
+		if (e < len)
+			ok &= fputc('\n', out) != EOF;
+		i = e + 1;
+	}
+	if (ok && !found) { // no line: one at the end
+		if (len && old[len - 1] != '\n')
+			ok &= fputs(eol, out) >= 0;
+		ok &= fputs(line, out) >= 0 && fputs(eol, out) >= 0;
+	}
+	if (out)
+		ok &= fclose(out) == 0;
+	free(old);
+	if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		log_printf("enhopts: the intro: players\\config.cfg could not be written (error %lu); the intro plays, the next start tries again", GetLastError());
+		DeleteFileA(tmp);
+		return;
+	}
+	const int marked = WritePrivateProfileStringA("startup", "intro_done", "1", ini) != 0;
+	log_printf("enhopts: the intro is skipped from this start on: players\\config.cfg has seta intro \"0\" (%s%s); settings.ini [startup] intro_done=1%s",
+		   found ? "was: " : had_file ? "no line before" : "a new file", found ? was : "", marked ? "" : " NOT written");
 }
