@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/stxlvn/mw2_enhanced/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/stxlvn/mw2_enhanced?include_prereleases&label=release&color=78c020"></a>
+  <a href="https://github.com/stxlvn/mw2_enhanced/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/stxlvn/mw2_enhanced?label=release&color=78c020"></a>
   <a href="https://www.nexusmods.com/codmw2/mods/99"><img alt="Nexus Mods" src="https://img.shields.io/badge/Nexus_Mods-MW2_Campaign_Co--op-d98f40"></a>
   <img alt="Status: release" src="https://img.shields.io/badge/status-release-78c020">
   <img alt="Players: 2" src="https://img.shields.io/badge/players-2-4a4a4a">
@@ -13,10 +13,10 @@
   <a href="LICENSE"><img alt="License: GPL-3.0-or-later" src="https://img.shields.io/badge/license-GPL--3.0--or--later-4a4a4a"></a>
 </p>
 
-<h3 align="center">Modern Warfare 2 (2009), made better. Play the whole campaign with a friend.</h3>
+<h3 align="center">Call of Duty: Modern Warfare 2 (2009), made better. Play the whole campaign with a friend.</h3>
 
 <p align="center">
-  <b>Modern Warfare 2 Enhanced (ex. MW2 Campaign Co-op Mod)</b> is a mod for the original 2009 game on the current <b>64-bit Steam build</b>, in the spirit of <a href="https://github.com/alicealys/h2-mod">h2-mod</a>. It starts with what the game lacks most: <b>two-player co-op for the whole campaign</b>, online or on one PC in <b>split screen</b> (new, experimental), built on the co-op netcode the game already ships for Spec Ops. Fixes and improvements of the game itself are added as they are found.<br>
+  <b>Modern Warfare 2 Enhanced</b> (formerly MW2 Campaign Co-op Mod) is a mod for the original 2009 game on Steam, in the spirit of <a href="https://github.com/alicealys/h2-mod">h2-mod</a>. It adds what the game lacks most: <b>two-player co-op for the whole campaign</b>, over the network or on one PC in <b>split screen</b>, and fixes and improves the game itself along the way. From the author of <a href="https://github.com/stxlvn/cod4_enhanced">Call of Duty 4: Modern Warfare Enhanced</a>.<br>
   <a href="https://github.com/stxlvn/mw2_enhanced/releases/latest"><b>⬇ Download the latest release</b></a> · <a href="https://www.nexusmods.com/codmw2/mods/99">Nexus Mods</a> · <a href="#install">Install</a> · <a href="#known-issues">Known issues</a>
 </p>
 
@@ -31,120 +31,168 @@
 ### 🤝 Co-op campaign
 
 - 🤝 **The real campaign, for two.** Both PCs run the same level in lockstep, so the world, the enemies and every scripted scene are shared, not faked.
-- 🎬 **Every set piece reworked for two players**: vehicles, turrets, climbs, swims, cutscenes and the final knife fight. Nobody is left behind or thrown out of a scene.
+- 🎬 **Every set piece reworked for two players**: vehicles, turrets, climbs, swims, cutscenes and the final knife fight. The [list](#missions) is below.
 - 🎯 **Enemies fight both of you**, and scenes that protect the player protect both.
-- 📍 **Markers for the partner (new)**: tap Z (a pad's Back) to mark what you look at for both of you: an enemy (a red marker over him that follows him), an enemy vehicle or gunner, a grenade or a mine, a barrel or car that explodes, a weapon on the ground (by name) or ammunition, or a place; twice quickly marks danger, pressed again on your own marker it goes away. Hold Z for the wheel: enemy, attacking, going here, wait here, danger, fall back, watching, covering; move the mouse (a pad's right stick) to one and let go, the view stays still meanwhile. A line on the screen says who marked what, and the marker speaks in your squad's own battle chatter ("contact at your 3 o'clock", "grenade!", the orders to suppress and to move), you and your partner in different voices. The key is set in `settings.ini` (`[input] ping_key`) or with `bind <key> +mw2coop_ping` in the console.
-- 🩹 **Downs and revives** with the game's own revive system; both down means a restart together.
-- 🎚 **Difficulty**: online, the one the host picks in the lobby, for both; in split screen each player picks his own (the rows Alpha and Bravo, like the console game's two difficulty buttons).
-- 🔫 **Friendly fire switch**: the host turns damage between the players on or off in the lobby (on by default).
-- 🚩 **The game's own checkpoints**: a failed mission goes back to the last checkpoint, as in single player, with the level, the enemies, the objectives and both players' weapons as they were (64-bit game and the iw4x-sp client; the older 32-bit game restarts at the section of the level instead).
-- 🧭 **Hosting and joining in the game's menus**: Campaign → co-op lobby, mission select, open / Steam friends only / password, a list of games on the network, join by address or Steam invite.
-- 🌐 **Online made easy**: an in-game Windows Firewall prompt and automatic UPnP port forwarding for the host.
-- 🧭 **Where the partner is (new)**: the game's own arrow to him at the edge of the screen shows his distance in metres, so does his health icon while he needs reviving, and so do the marker wheel's markers ([display] marker_distance=0 in settings.ini: the icons alone). The marker wheel has **On me** (brings the partner beside you, outside the story's scenes) and **Need ammo** (your partner presses Use on you to hand over a magazine).
-- 🎙 **Push-to-talk voice (new)**: hold CapsLock (`[voice] talk_key`) to talk to your partner in network co-op, no Discord needed.
-- 💬 **Text chat (new)**: press T in a network co-op level, type, and Enter sends the line to your partner (Esc closes it, Ctrl+V pastes); both of you see it at the left of the screen. The key is set in `settings.ini` (`[chat] key`) or with `bind <key> mw2coop_chat` in the console.
-- 🐞 **Report a bug (new)**: the pause menu's REPORT A BUG makes a zip in `mw2coop\reports` with both PCs' logs, a screenshot and the crash dump, private paths removed: attach it to an issue.
-- 🔁 **Back after a broken connection (new)**: when the link breaks in a network mission, or one game closes or crashes, the host's lobby waits with the playthrough, the partner's game joins it again by itself, and both go on from the last checkpoint after a 5-second count (what was played since that checkpoint is lost, as after a failed mission). A game that closed meanwhile asks at its next start, within 30 minutes, whether to go on.
-- 🖥 **Split screen on one PC (new, experimental)**: Campaign → Split screen puts both players in one game window, cut top and bottom like the Xbox 360 version, each half with its own view, weapon, HUD and effects. Each player picks his device in the lobby by pressing a button on it (keyboard and mouse, or a gamepad); a gamepad gets the console layout, aim assist, vibration, its buttons in the hints and its own options page. The names over the players read Alpha and Bravo. Each player is drawn in a renderer frame of his own, as on the console; Spec Ops runs in split screen too, with the console game's split-screen HUD, and Settings → Enhanced → "Players in opposite corners (as on consoles)" gives the console's own layout of two offset boxes.
-- 🎮 **A gamepad everywhere (new)**: an Xbox, PlayStation, Switch or 8BitDo pad plays next to the keyboard and mouse in single player and in online co-op, on each player's PC, with the console layout, aim assist, vibration, its buttons in the hints and its own options page (Options → Controls → Gamepad: Alpha); A, B and Start work the menus. `[native] solopad=0` turns it off.
-- 🎞 **Loads like single player**: the campaign's loading screen with the mission's briefing film; online, the level waits for the film until it ends or either player skips it.
-- 💾 **Saves for each playthrough, kept by the host**: each save remembers who played it. "Continue" goes on from the game's last checkpoint on both PCs, with the partner the playthrough was played with (64-bit game and the iw4x-sp client); "Pick a save" lists the playthroughs (mission and players); anyone else is offered a new game. Both move on to the next mission together, and each player's own campaign records (missions unlocked, difficulty, achievements) are written as in single player.
+- 🩹 **Downs and revives** with the game's own Spec Ops system; both down means a restart together.
+- 🚩 **The game's own checkpoints**: a failed mission takes both back to the last one, with the level, the enemies and both players' weapons as they were.
+- 💾 **A save for each playthrough**, kept by the host. It remembers who played it: "Continue" goes on with that partner from the last checkpoint, "Pick a save" lists the rest. Missions and achievements unlock for both, as in single player.
+- 🔁 **Back after a broken connection**: when the link breaks or one game crashes, the partner's game joins the host's lobby again by itself, and both go on from the last checkpoint after 5 seconds. A game that closed asks at its next start, within 30 minutes, whether to go on.
+- 🧭 **Hosting and joining in the game's menus**: a lobby with Ready and Start, the mission select, open, friends-only or password access, a list of games on the network, joining by address or Steam invite.
+- 🎚 **Difficulty**: online, the host picks one for both; in split screen each player picks their own.
+- 🔫 **Friendly fire switch** in the lobby (on by default).
+- 📍 **Markers for your partner**: tap Z to mark what you look at: an enemy, a vehicle, a grenade, a weapon or a place. Twice quickly marks danger. Hold Z for a wheel of signals, with "On me" and "Need ammo" among them. Your squad calls the marker out.
+- 📏 **Where your partner is**: an arrow at the edge of the screen shows the way and the distance in metres.
+- 💬 **Text chat**: T opens a line, Enter sends it.
+- 🎙 **Push-to-talk voice**: hold CapsLock to talk, no Discord needed.
+- 🎞 **Loads like single player**: the mission's briefing film plays for both, and either player can skip it.
+- 🌐 **Made for real connections**: a Windows Firewall prompt and UPnP port forwarding for the host, and Steam invites that get through any router.
+- 🖥 **Split screen on one PC** (experimental): two players in one window, cut top and bottom as on the Xbox 360, in the campaign and in Spec Ops. Each has their own view, weapons, HUD and difficulty, and their own aim assist and vibration on a gamepad.
+- 🐞 **Report a bug**: a row in the pause menu packs the logs of both PCs, a screenshot and the crash dump into a zip in `mw2coop\reports`.
+
 ### 🛠 Fixes and improvements of the game
 
-- 🔤 **Fonts closer to the English original (Russian game)**: the Russian build draws everything in one generic sans; the mod swaps in the H*-Mod fonts (a Bank Gothic like face for the headings, a Conduit like one for the running text, a bold one for the mission intro text; SIL OFL; `mw2coop\fonts`). Off with `fonts=0` in `settings.ini`; the English game is not touched.
-- 📝 **Russian text fixes**: the Favela Escape objective no longer names Captain Price before he has appeared in the story (wording from the h2-mod translation). More are welcome as issues.
-- 🧭 **A new main menu**: Campaign, Spec Ops, Multiplayer, Settings, Credits, About the mod, Quit, with the logo (and ENHANCED in its style) at the top of the left panel. The Campaign page has Continue, New game, Mission select, **Co-op**, **Split screen** and Statistics; Multiplayer is the game's own; About the mod lists the contributors and links to the source, Nexus Mods, PlayGround and Discord.
-- ⌨️ **Developer console**: press the key left of `1` (`~`) to open the MW2 Enhanced console (the retail game has none). It offers Enhanced and Legacy layouts, a movable and resizable window, optional pause mode, command and dvar search with Tab completion and history, output search, and pinned dvar favorites with live values. Built-in commands include `cmdlist`, `dvarlist`, `dvardump`, `find`, `condump` and `dvarcompare`; the layout, window position and size, language, pause mode and favorites are saved in `mw2coop\settings.ini`.
-- 🖼 **Windowed full screen by default (`borderless=1`)**: the game's exclusive full screen is made a borderless window of the whole screen, so Alt+Tab no longer loses the graphics device (it froze the partner in co-op, crashed the game afterwards and, in split screen, on the way back). `borderless=0` brings the game's own full screen back.
-- 🪟 **A window that fits on the screen (new, 64-bit)**: in windowed mode the game took the screen's own size, so the title bar and frame went past the edges and under the taskbar; now such a window gets the largest display mode that fits, the same shape first (`[display] window_fit=1`). The 3D view keeps its proportions in any window shape.
-- ⚡ **Faster level loads (new)**: the game makes the same Direct3D shaders again for every copy in a level and for the next level; the mod makes each once and gives it back (`[native] shadercache=1`, on by default): a level loaded again opens about a fifth faster.
-- 🔫 **cg_weaponFov (new)**: the weapon's own field of view, apart from the view's: `cg_weaponFov 65` draws the weapon as the console game does throughout the valid `cg_fov` range; 0 keeps the game's way. The default is 65. The muzzle flash stays on the barrel.
-- 🔭 **Upscalers (experimental, off by default, 64-bit only)**: the game renders below the window size and the picture is upscaled: AMD **FSR 3** (`fsr3=1`; motion vectors are rebuilt from the game's depth) or NVIDIA **DLSS** (`dlss=1`, GeForce RTX). Settings → Enhanced → Upscaler picks one. FSR 3 and DLSS run on the mod's own DirectX 12 renderer (picking one in Settings → Enhanced sets the DirectX version to 12); the older layer of the game's Direct3D 9 on top of Direct3D 12 still works with `d3d9on12=1` in the file. Measured on a laptop with an RTX 3060: they do not add FPS at 1080p, because this game is limited by the CPU there (the graphics card is about a third busy); they are for picture quality and for graphics cards that are the limit. FSR 1 was removed on 2026-11-18 (owner: "superfluous").
-  - **Where to get the DLLs** (the mod does not ship the vendors' files; put them in `mw2coop\fsr3` and `mw2coop\dlss` in the game folder, or name another folder with `fsr3_dir` / `dlss_dir` in `settings.ini`):
-    - FSR 3: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK on GitHub, folder [`Kits/FidelityFX/signedbin`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin) (checked with the SDK 2.4.0).
-    - DLSS: the mod's bridge `mw2coop_dlss.dll` is a separate archive of each release and nightly, `mw2coop-dlss-<version>.zip` (it contains NVIDIA's SDK code: its `NOTICE-DLSS.txt` has NVIDIA's terms; how it is built: [`src/dlss/README.md`](src/dlss/README.md)); NVIDIA's `nvngx_dlss.dll` from NVIDIA's DLSS SDK on GitHub, folder [`lib/Windows_x86_64/rel`](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel) (checked with DLSS 310.9.16).
-- 🧩 **The mod's own DirectX 11 and 12 renderers (experimental, off by default, 64-bit only)**: Settings → Enhanced → DirectX version, or `directx11=1` / `directx12=1` under `[display]`. They replace the game's Direct3D 9 back end and add a flip-model swap chain with tearing and low latency, HDR, forced anisotropic filtering, an anti-aliasing override with alpha to coverage, a compiled-shader cache and, on DirectX 12 only, FSR 3 and DLSS (with motion vectors for moving characters and the weapon). Checked with bots on 8 campaign maps on each; the game's own Direct3D 9 stays the default. See the [changelog](CHANGELOG.md) and [`docs/native-dx-plan.md`](docs/native-dx-plan.md).
-- 🎛 **Session options in `[gameplay]`** (fall damage, jump height, gravity; the host's values go to the other player) and a **network guard** (`guard=1`, on by default) that drops packets no co-op session sends.
-- 🧩 **Nothing of the game replaced**: one `winmm.dll` and a `mw2coop` folder; scripts are patched in memory when they load.
+- 🎮 **Gamepads**: Xbox, and PlayStation, Switch or 8BitDo through SDL 3, with the console layout, aim assist, vibration and their buttons in the hints, in single player and in co-op.
+- 🧭 **A new main menu**: Campaign, Spec Ops and Multiplayer in one place, and the mod's options in Settings → Enhanced.
+- 🖼 **Borderless full screen by default**, so Alt+Tab does not lose the graphics device. In windowed mode the window fits on the screen.
+- ⚡ **Faster level loads**: a level loaded again opens about a fifth faster.
+- 🔫 **cg_weaponFov**: the weapon keeps its normal size however wide you set the view.
+- ⌨️ **A developer console** on the `~` key, with search, Tab completion and pinned variables.
+- 🧾 **The HUD stays on the screen** while a subtitle shows, and on ultrawide monitors the menus stay off the far edges.
+- 🔭 **Upscalers and new renderers** (experimental, off by default, 64-bit): AMD FSR 3, NVIDIA DLSS, and DirectX 11 and 12 with HDR and low latency. [More](#upscalers).
+- 🔤 **Fonts closer to the English original** and corrected lines in the Russian game.
+- 🔄 **Updates from the game**: the main menu offers a newer release and installs it.
+- 🧩 **Nothing of the game replaced**: one `winmm.dll` and a `mw2coop` folder. Without a co-op session the co-op scripts stay off.
 
+<a id="missions"></a>
 ## 🎮 Missions
 
 | Mission | Reworked for two |
 |---|---|
-| S.S.D.D. | both start in the range's sandbag bay; each takes his own rifle, pistol and frags; the course's gates close once both have passed, either player's sprint counts |
-| Team Player | Shepherd's opening for both; first to the glowing seat is the gunner, the other rides along (no seat swapping); no damage between you on the ride; ride end and crash for both |
-| Cliffhanger | side-by-side ice climb with your own icepicks, the big jump (Soap catches each of you), a snowmobile each, the helicopter waits for both; both have the stealth visibility, the partner sees your whole snowmobile with you in the seat and, on the wall, your body climbing (the icepicks upright in the hands) |
-| No Russian | both in Makarov's crew look; own place in the elevator; the cover and the line of fire count for either player; the ending shoots both |
-| Takedown | both ride the opening car; each ducks on his own key |
-| Wolverines! | player 2 rides in the opening and closing Humvees; either player's smoke grenade marks the BMP |
-| The Hornet's Nest, Exodus | both start together; Exodus' laser designator goes to one random player (in split screen it comes on from a pad's d-pad) |
-| Escape from Favela | the big jump across the gap (both jump, Soap reaches for each) and the helicopter's rope ladder: the first to jump starts the scene, the other grabs the same ladder; neither sees the other's arms over his own |
-| The Only Easy Day... | an SDV each, both surface; whoever strikes first does the stealth kill; the hostage assault no longer fails while one player waits for the other; the escape helicopter takes both, side by side on the bench; in split screen both screens follow the level's colour changes (player 2 used to stay underwater-blue) |
-| The Gulag | both fly in on the helicopter's door and both get off; the explosion in the night-vision hallway and the fall in the cafeteria knock both down; the rope in the cellblock (both go down in turn) and the rope evacuation to the Pave Low (each hooks up himself), each seeing the other's body, not a second pair of hands |
-| Contingency | in split screen the Predator missile steers with a pad too |
-| Of Their Own Accord / Second Sun | Blackhawk ride for both, the Barrett for whoever takes it, both wake up in the crash and walk slowly after the EMP, side by side at the ISS, a falling helicopter chases each of you |
-| Whiskey Hotel | a flare for each player on the roof |
-| The Enemy of My Enemy | player 2 rides the UAZ's back seat into the C-130 |
-| Loose Ends | a mine each in the ambush on the way to the house; Shepherd's betrayal for both: you go through the ending as Roach, his shot hits both |
-| Just Like Old Times | the rappel at the start: the first to hook up goes down and kills the guard below, the other follows, seen as a body doing Price's rappel; the collapse at the cave exit takes both |
-| Endgame | one drives the boat, the other shoots from the bow; both are dazed after the wake-up for the whole walk; whoever strikes Shepherd first plays the knife fight, the other watches with the knife in his left fist |
+| S.S.D.D. | a rifle, a pistol and grenades for each at the range; the course's gates close once both are through, and either player's sprint counts |
+| Team Player | the first at the glowing seat is the gunner, the other rides along; you cannot hurt each other on the ride; the crash is for both |
+| Cliffhanger | you climb the ice side by side, each with your own icepicks; Soap catches each of you after the big jump; a snowmobile each; the helicopter waits for both |
+| No Russian | both are in Makarov's crew; cover and the line of fire count for either player; the ending shoots both |
+| Takedown | both ride in the opening car, each ducks on their own key |
+| Wolverines! | your partner rides in the opening and closing Humvees; either player's smoke grenade marks the BMP |
+| The Hornet's Nest | both start together; both jump the gap and Soap reaches for each; the first on the rope ladder starts the scene, the other grabs it too |
+| Exodus | both start together; the laser designator goes to one of you at random |
+| The Only Easy Day... Was Yesterday | an SDV each, both surface; whoever strikes first does the stealth kill; the hostage assault waits for both; the escape helicopter takes both |
+| The Gulag | both fly in at the helicopter's door; the explosion and the fall knock both down; the cellblock's rope in turns; each hooks up for the evacuation |
+| Of Their Own Accord | the Blackhawk ride is for both; the Barrett belongs to whoever takes it |
+| Contingency | in split screen a gamepad steers the Predator missile too |
+| Second Sun | both wake up in the crash and stand side by side at the ISS; after the blast both walk slowly, and a falling helicopter chases each of you |
+| Whiskey Hotel | a flare each on the roof |
+| Loose Ends | a mine each in the ambush on the way to the house; Shepherd's betrayal hits both |
+| The Enemy of My Enemy | your partner rides in the back seat of the UAZ into the C-130 |
+| Just Like Old Times | the first to hook up goes down and kills the guard, the other follows; the cave's collapse takes both |
+| Endgame | one drives the boat, the other shoots from the bow; whoever strikes Shepherd first plays the knife fight, the other watches with the knife in their own fist |
 
-All mission intros hold both players; the title plays only on a mission's first start.
+A mission's intro holds both players and plays only the first time it starts. Met a scene that follows player 1 only? Tell us.
 
 ## 🧭 Plans
 
-Modern Warfare 2 Enhanced grows into an improvement mod for the original game, not only a co-op one: translation and font fixes, rendering fixes (for example the sharpness of downscaled text), quality of life. There are no dates; what is done is in the [changelog](CHANGELOG.md), ideas and bug reports go to [Issues](https://github.com/stxlvn/mw2_enhanced/issues).
+Modern Warfare 2 Enhanced grows from a co-op mod into an improvement of the whole game: the translation and the fonts, the picture, quality of life. There are no dates; what is done is in the [changelog](CHANGELOG.md). Ideas and bug reports go to [Issues](https://github.com/stxlvn/mw2_enhanced/issues) or [Discord](https://discord.gg/5cyCznrVw).
 
 <a id="install"></a>
 ## 📦 Install
 
-> You both need **Call of Duty: Modern Warfare 2 (2009) on Steam**, the current **64-bit build**, and **the same version of the mod** (the host lets in only a player whose mod is the same version and tells anyone else its version; `[network] version_check=0` lets every version in). On another build of the game the mod looks its addresses up by signatures and runs when it finds 95% of them; otherwise it switches itself off.
+> You both need **Call of Duty: Modern Warfare 2 (2009) on Steam** and **the same version of the mod**.
 
-1. Download `mw2coop-<version>.zip` from [Releases](https://github.com/stxlvn/mw2_enhanced/releases/latest).
+1. Download `mw2coop-<version>.zip` from [Releases](https://github.com/stxlvn/mw2_enhanced/releases/latest). For the older 32-bit game or the iw4x-sp client take `mw2coop-<version>-x86.zip` instead.
 2. Steam → Library → Modern Warfare 2 → ⚙ Manage → **Browse local files** (the folder with `iw4sp.exe`).
-3. Copy `winmm.dll` and the `mw2coop` folder there. No game file is replaced.
-4. **Host:** Campaign → co-op. Pick the mission and access in the lobby.
-5. **Partner:** accept the host's Steam invite, or Campaign → join a game, then pick it from the list or type the host's address.
+3. Copy `winmm.dll` and the `mw2coop` folder there and start the game.
+4. **Host:** Campaign → Two players online. The lobby has the mission, the difficulty and the access.
+5. **Partner:** accept the host's Steam invite, or Campaign → Join a game: pick the host's game from the list or type the host's address.
 6. Both press **Ready**, the host presses **Start**.
 
-> **Nightly builds:** with every new commit on `main` a test build (64-bit, 32-bit and iw4x-sp archives) is published as the pre-release [nightly](https://github.com/stxlvn/mw2_enhanced/releases/tag/nightly), replacing the previous one. It is only compiled, not played: back up your `mw2coop` folder and `winmm.dll` first, and expect bugs.
+**Split screen on one PC:** Campaign → Split screen. Each player presses a button on the device they will play on (the cards Alpha and Bravo show it), then Start. Gamepad options: Settings → Controls → Gamepad: Alpha and Gamepad: Bravo.
 
-**Split screen on one PC:** Campaign → Split screen. Each player presses a button on the device he will play on (the cards Alpha and Bravo show it), then Start. The gamepad layout and options are in `INSTALL.txt`.
+**Updates:** when a newer release is out, the main menu offers it. **Update** downloads it, checks its SHA-256, puts the files in place and restarts the game; your settings, saves and logs stay, and if anything goes wrong every file is put back. The request carries nothing about you but the mod's version. Settings → Enhanced → "Check for updates" turns it off. Update both PCs.
 
-**Older 32-bit game and the iw4x-sp client:** take `mw2coop-<version>-x86.zip` (the same DLL serves both; it recognises the client by itself). Its `INSTALL.txt` says what was checked.
+> **Nightly builds:** every change of the code is published as the pre-release [nightly](https://github.com/stxlvn/mw2_enhanced/releases/tag/nightly). It is only compiled, not played: back up your `winmm.dll` and `mw2coop` folder, and expect bugs.
 
-`INSTALL.txt` in the archive says the same in English and Russian. To uninstall, delete `winmm.dll` and the `mw2coop` folder.
-
-**Updates from the game:** at start the mod asks GitHub which release is the newest; when it is newer than yours, the main menu offers it. **Update** downloads the archive of your build (and the DLSS archive if you use it), checks it against the SHA-256 GitHub gives for it, puts the files in place (your `settings.ini`, saves and logs stay) and restarts the game. If anything goes wrong, every file is put back as it was. The request carries nothing about you but the mod's version; Settings → Enhanced → "Check for updates" (`[update] check=0` in `mw2coop\settings.ini`) turns it off, and the console command `mw2coop_update` checks when you ask. Both players need the same version: update both PCs.
+**To uninstall:** delete `winmm.dll` and the `mw2coop` folder.
 
 ## 🌐 Playing over the internet
 
-The host needs UDP port **28960** reachable. The mod opens it on the router by itself when UPnP is on; otherwise forward the port or play over a shared VPN. The port can be changed in `mw2coop\settings.ini` (the same on both PCs).
+The host needs UDP port **28960** reachable from outside. The mod asks your router to open it (UPnP) and offers to add the rule to the Windows Firewall. If the router does not do UPnP, forward the port by hand.
 
-No port forwarding, or a provider that does not allow it? Join through a Steam invite: when nothing comes back from the host's address within 3 seconds, the join goes through Steam by itself, behind any router (the host accepts this from his Steam friends; `steam_fallback=0` under `[network]` in `mw2coop\settings.ini` turns it off). `steam_relay=1` on both PCs sends a Steam invite's traffic through Steam from the start; two players have played a mission this way. The older 32-bit game has it too (its Steam library of 2010 lacks these calls, so the mod asks the PC's Steam client for the newer ones); the iw4x-sp client has no Steam path: use a VPN there.
+No way to forward the port? Join through a **Steam invite**: when the host does not answer within 3 seconds, the join goes through Steam by itself, behind any router. Or use a shared VPN such as Radmin VPN: the host's game shows up in the partner's list, or the partner types the host's VPN address. The iw4x-sp client has no Steam path: use a VPN there.
 
-Joining stops at "Joining game, attempt 1" and ends about 20 s later with an error that no signal came from the other player for 12 seconds? The joining PC's packets do not reach the host. Most often the host's router or provider lets nothing in: the lobby's NAT type says Strict, or the provider gives no public IPv4 address of its own (CGNAT, DS-Lite); UPnP cannot open a port there. Join through a Steam invite (on the 64-bit game it falls back to Steam by itself) or set `steam_relay=1` on both PCs, as above. Over a VPN such as Radmin VPN, join through Campaign → Join a game (the host's lobby in the list, or the host's VPN address in the list's last row; console: `mw2coop_join <address>`), not with the console's `connect`, which skips the mod's join step and waits for ever. Each player needs his own Steam account: the host ignores a join from its own Steam ID. (Reproduced on one PC on 2026-11-17: a host that never answers gives exactly this error; a join by a Radmin address and a join through a port-changing relay both reached the mission.)
-
-Something wrong? Send `mw2coop\mw2coop.log` from both PCs, and see [how to write an issue](docs/reporting-issues.md).
+Something wrong? Open the pause menu → **Report a bug** and attach the zip to an [issue](https://github.com/stxlvn/mw2_enhanced/issues) ([how to write one](docs/reporting-issues.md)). If the join never gets through, see [below](#joining).
 
 <a id="known-issues"></a>
 ## ⚠️ Known issues
 
-- Slow motion plays on both screens, whoever triggers it: both PCs run one game clock, so it cannot be shown to one player only.
-- The older official 32-bit game: a failed mission restarts at the level's section, not at the game's last checkpoint (its own integrity check stops the game whenever a save is loaded with the mod in). The 64-bit game and the iw4x-sp client load the last checkpoint.
-- Joining over the internet when the host's router or provider lets nothing in (NAT type Strict, CGNAT, DS-Lite): a Steam invite's join now switches to Steam by itself (see [Playing over the internet](#-playing-over-the-internet)); this was checked on one PC with a stand-in for Steam, not yet between two real Steam accounts. The iw4x-sp client cannot be reached this way: use a VPN and join through JOIN A GAME, not with the console's `connect`.
-- Split screen: one keyboard and mouse plus gamepads (a second keyboard and mouse is not supported); two sound listeners, each sound is heard from the nearer player's place, as on the console.
-- Gamepads other than Xbox pads (PlayStation, Switch, 8BitDo through SDL 3) are checked with simulated pads only, not yet with a real PlayStation pad: tell us how yours works.
-- Upscalers (experimental, 64-bit, DirectX 12 only) are not faster than the game's own picture on the tested laptop (an RTX 3060 laptop with a 1080p screen): the game's scene costs that graphics card about 2 ms at 1280x720 and 3 ms at 2560x1440, and the upscaler's own pass 1.6 ms (FSR 3) to 2.4 ms (DLSS), about as much as the pixels it saves. At 1080p: about 200 fps without, 184-189 with FSR 3 at performance, 163-173 with DLSS (2026-12-02). At a 2560x1440 output the performance mode is faster than the same upscaler at native resolution (FSR 3 163 against 132 fps, DLSS 144 against 130), so they can pay off where the graphics card is the limit (4K, slower cards; not measured). FSR 3 is somewhat softer than the game's own picture in a camera turn. The 32-bit and iw4x-sp builds have no upscaler.
-- The mod's own DirectX 11 and 12 renderers (experimental) were checked with bots on all 19 campaign levels each (split screen, 80 s a level: no crash, no renderer failure, 2026-12-02), not by people playing whole missions on them.
-- The older official 32-bit game with the Discord overlay on froze at about one level load in ten on the joining PC (the loading screen stayed). Since 2026-12-02 the mod keeps the game's shader creation apart from its drawing and presenting, where the overlay's hook waited (`[native] drawgate`): no freeze in 15 test loads since, but a rare fault cannot be ruled out by tests. If the loading screen still stays, turn Discord's in-game overlay off for the game and tell us.
-- The campaign has been played through by two people (the developer and a friend), but on older builds and not every mission in full: tell us how far you got.
+- **Not every mission has been played to its end by people.** Two players went through the campaign, on older builds; the rest is tested by bots. Tell us how far you got.
+- Not tried for real yet: a PlayStation, Switch or 8BitDo pad, any gamepad outside the split screen, and a Steam invite that switches to Steam by itself (tested with a stand-in for Steam).
+- The older 32-bit game: a failed mission starts again at the level's section, not at the last checkpoint, because the game's own integrity check stops it when a save loads. It used to freeze on a loading screen with Discord's overlay on; 15 test loads since the fix were clean, but if it still happens, turn the overlay off and tell us.
+- Split screen: one keyboard and mouse, the rest are gamepads. Each sound is heard from the nearer player's place.
+- Slow motion plays on both screens, whoever triggers it.
+- The DirectX 11 and 12 renderers were tested by bots on all 19 levels, not yet by people in whole missions.
+- Upscalers do not add frames where the processor is the limit, as at 1080p on our RTX 3060 laptop.
 
 ## 🧪 How it's tested
 
-Two copies of the game on one PC (host + client), driven by in-game bots: each check scenario runs on both machines and reports PASS or FAIL. Bots press real buttons through the game's key bindings where it matters, and a level tour visits every start point with frames from both screens. The split screen is checked with frames of the game window and with scripted scenarios on simulated gamepads. Every fix comes with a test that failed before it and passes after. On GitHub every pull request runs a check of the patch files, the scripts and the repository's contents and builds the three archives, and every push to `main` builds the nightly archives; whether the patches apply to the game's own scripts is checked on the developer's PC (the game's files are not in the repository).
+Two copies of the game on one PC (host and partner), or one copy in split screen, driven by in-game bots. Each check runs on both machines and reports PASS or FAIL; the bots press real buttons where it matters, and a level tour visits every start point and takes pictures of both screens. Every fix comes with a test that failed before it and passes after. On GitHub every pull request checks the patches and scripts and builds the mod.
 
 ---
+
+<a id="keys"></a>
+<details>
+<summary>⌨ <b>Keys and settings</b></summary>
+
+| What | Key | How to change it |
+|---|---|---|
+| mark what you look at; hold for the wheel | Z (a pad's Back) | `[input] ping_key`, or `bind <key> +mw2coop_ping` in the console |
+| talk to your partner | CapsLock | `[voice] talk_key`; `[voice] enabled=0` turns the voice off |
+| text chat (Esc closes it, Ctrl+V pastes) | T | `[chat] key`, or `bind <key> mw2coop_chat` in the console |
+| the developer console | `~` | |
+
+The wheel of markers: enemy, attacking, going here, wait here, danger, fall back, watching, covering, On me (brings your partner to you, outside the story's scenes), Need ammo (your partner presses Use on you to hand over a magazine).
+
+Some switches in `mw2coop\settings.ini`, which you edit with the game closed:
+
+- `[gameplay]`: fall damage, jump height and gravity; the host's values go to both players.
+- `[display] borderless=0`: the game's own full screen. `window_fit=0`: windows as the game makes them. `marker_distance=0`: no distances on the markers. `fonts=0`: the Russian game's own fonts.
+- `[native] solopad=0`: no gamepad outside the split screen.
+- `[network] version_check=0`: the host lets in a partner with another version of the mod. `steam_fallback=0`: a join never switches to Steam. `steam_relay=1` on both PCs: a Steam invite goes through Steam from the start.
+
+All of them, with their defaults: [docs/settings-reference.md](docs/settings-reference.md).
+
+</details>
+
+<a id="joining"></a>
+<details>
+<summary>🌐 <b>If joining does not work</b></summary>
+
+**"Joining game, attempt 1", then an error after about 20 seconds that no signal came from the other player:** the partner's packets do not reach the host. Most often the host's router or provider lets nothing in: the lobby's NAT type says Strict, or the provider gives no public IPv4 address (CGNAT, DS-Lite), and UPnP cannot open a port there.
+
+- Join through a Steam invite, or set `steam_relay=1` on both PCs. The older 32-bit game has it too; the iw4x-sp client does not.
+- Over a VPN join through Campaign → Join a game, or `mw2coop_join <address>` in the console. The game's own `connect` skips the mod's join step and waits for ever.
+- Each player needs their own Steam account: the host ignores a join from its own Steam ID.
+- The port can be changed in `mw2coop\settings.ini`, the same on both PCs.
+
+Still nothing? Send `mw2coop\mw2coop.log` from both PCs.
+
+</details>
+
+<a id="upscalers"></a>
+<details>
+<summary>🔭 <b>Upscalers and the DirectX 11 and 12 renderers</b></summary>
+
+Experimental, off by default, in the 64-bit game only.
+
+**Renderers:** Settings → Enhanced → DirectX version (`[display] directx11=1` or `directx12=1`). They replace the game's Direct3D 9 drawing and add tearing and low latency, HDR, forced anisotropic filtering, an anti-aliasing override and a shader cache. See [docs/native-dx-plan.md](docs/native-dx-plan.md).
+
+**Upscalers:** Settings → Enhanced → Upscaler. The game renders below the window's size and AMD **FSR 3** or NVIDIA **DLSS** (GeForce RTX) scales the picture up, on the DirectX 12 renderer. They pay off where the graphics card is the limit. On an RTX 3060 laptop at 1080p, where the processor is, they cost frames: about 200 fps without, 184–189 with FSR 3 and 163–173 with DLSS.
+
+The mod does not ship the vendors' files. Put them in `mw2coop\fsr3` and `mw2coop\dlss` in the game folder (or name other folders with `fsr3_dir` and `dlss_dir`):
+
+- FSR 3: `amd_fidelityfx_loader_dx12.dll` and `amd_fidelityfx_upscaler_dx12.dll` from AMD's FidelityFX SDK, folder [`Kits/FidelityFX/signedbin`](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX/signedbin) (checked with the SDK 2.4.0).
+- DLSS: `mw2coop_dlss.dll` from `mw2coop-dlss-<version>.zip` of the same release (it contains NVIDIA's SDK code, under NVIDIA's terms in its `NOTICE-DLSS.txt`; [how it is built](src/dlss/README.md)), and `nvngx_dlss.dll` from NVIDIA's DLSS SDK, folder [`lib/Windows_x86_64/rel`](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel) (checked with DLSS 310.9.16).
+
+</details>
 
 <details>
 <summary>🛠 <b>For developers: how it works</b></summary>
@@ -205,7 +253,7 @@ Needs [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) and a POSIX shell (Gi
 ```
 LLVM_MINGW=/path/to/llvm-mingw-ucrt-x86_64 ./build.sh release
 ```
-`tools/make_release.sh <version> [x86]` builds the release DLL (checked for local paths) and packs `dist/mw2coop-<version>.zip` with the scripts, patches and `content/release` (`INSTALL.txt`, `settings.ini`, the firewall helper), plus its SHA-256; `x86` packs `mw2coop-<version>-x86.zip` (the older 32-bit game and the iw4x-sp client) `mw2coop-<version>-iw4x.zip` (the iw4x-sp client). `tools/gen_winmm_proxy.py` regenerates the export stubs from the system `winmm.dll`.
+`tools/make_release.sh <version> [x86]` builds the release DLL (checked for local paths) and packs `dist/mw2coop-<version>.zip` with the scripts, patches and `content/release` (`INSTALL.txt`, `settings.ini`, the firewall helper), plus its SHA-256; `x86` packs `mw2coop-<version>-x86.zip` (the older 32-bit game and the iw4x-sp client). `tools/gen_winmm_proxy.py` regenerates the export stubs from the system `winmm.dll`.
 
 Testers: use a **copy** of the game folder, not your Steam install, and start it with `SteamAppId=10180` and `SteamGameId=10180` set (without them the Steam DRM wrapper exits and Steam starts your **real** install instead); `tools/run_test.ps1` does this and kills any `iw4sp.exe` outside the test folder.
 
@@ -233,21 +281,44 @@ A scenario can press a player's buttons for real: `press( player, "activate", ms
 
 ## 🙏 Credits
 
-Modern Warfare 2 Enhanced (`mw2coop` inside: the folder, the DLL's scripts and settings keep that name) is our own code, but it stands on other people's work:
+Modern Warfare 2 Enhanced (`mw2coop` inside: the folder, the scripts and the settings keep that name) stands on other people's work:
 
-- **[h2-mod](https://github.com/alicealys/h2-mod)** by alicealys and contributors: the model for this mod, and the source of the Russian wording of the Favela Escape objective.
-- **COD-MOD** and its campaign co-op pack (`x_coop`, author unknown): the first MW2 campaign co-op, for the old 32-bit build. We checked how it handled each mission (where the players stand, the Whiskey Hotel flare) before building ours. The COD-MOD client is by momo5502 and contributors ([FreeTheTech101/cod-mod](https://github.com/FreeTheTech101/cod-mod)).
-- **H\*-Mod fonts** (Vlad Loktionov, made for [h2-mod](https://github.com/alicealys/h2-mod); suggested in issue 1): the fonts of the Russian game's new look, SIL Open Font License 1.1 as stated in the files (the notes and the license text are in `mw2coop\fonts`).
+**People**
+
+- **[VladWinner](https://github.com/VladWinner)**: developer. The speed of the single-player game, the developer console, the Russian texts and fonts, many fixes of the co-op and the split screen.
+- **Thanks to everyone who sent reports!**
+
+**The game and the projects we learned from**
+
+- **Infinity Ward**: the game, and its own Spec Ops co-op, which the mod turns into a campaign mode.
+- **[MW2 Recompiled](https://github.com/PaulCombal/mw2-recompiled)** by PaulCombal and contributors (the Xbox 360 game recompiled for PC): how the console game's split screen is built, and the ideas of the network packet guard, of making the shaders before a level starts and of the graphics options.
+- **[h2-mod](https://github.com/alicealys/h2-mod)** by alicealys and contributors: the model for this mod, and the source of the Russian wording of an objective in The Hornet's Nest.
+- **COD-MOD** and its campaign co-op pack (`x_coop`, author unknown): the first MW2 campaign co-op, for the old 32-bit build. We looked at how it handled each mission before building ours. The COD-MOD client is by momo5502 and contributors ([FreeTheTech101/cod-mod](https://github.com/FreeTheTech101/cod-mod)).
 - **[iw4x-sp](https://git.alterware.dev/alterware/iw4x-sp)** by AlterWare: read for how the engine handles player input and asset pools (reference only; no code taken).
-- **[SDL](https://libsdl.org)** (Sam Lantinga and contributors, zlib license): `SDL3.dll` reads the PlayStation, Switch and other non-Xbox pads, shipped unchanged.
-- **Infinity Ward**: the game's own Spec Ops co-op, which the mod turns into a campaign mode.
-- **[Co-op Anything](https://github.com/cranebeaker/coop-anything)**: the playbook and test tools this mod was built with.
-- Tools: [Ghidra](https://github.com/NationalSecurityAgency/ghidra) (NSA), [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Martin Storsjö), [Capstone](https://www.capstone-engine.org/), the [Steamworks documentation](https://partner.steamgames.com/doc/home), [shields.io](https://shields.io) badges.
+- **[IW4x](https://github.com/iw4x/iw4x-client)**: a reference for the console, and the multiplayer that the main menu can start.
+- **[IW4-Dump-Files](https://github.com/FreeTheTech101/IW4-Dump-Files)** by FreeTheTech101: a reference for the split screen's HUD.
+
+**Technology in the mod**
+
+- **NVIDIA**: the [DLSS SDK](https://github.com/NVIDIA/DLSS) (NVIDIA RTX SDKs License) behind DLSS and DLAA; [RTX Remix](https://github.com/NVIDIAGameWorks/rtx-remix), whose way of following moving objects the mod uses.
+- **AMD**: the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), behind FSR 3 and the sharpening (RCAS, MIT license).
+- **Microsoft**: Direct3D, [Direct3D 9 on 12](https://github.com/microsoft/D3D9On12) and the [shader compiler](https://github.com/microsoft/DirectXShaderCompiler).
+- **[SDL](https://libsdl.org)** 3 by Sam Lantinga and contributors (zlib license): the gamepads that are not Xbox pads. Unchanged.
+- **H\*-Mod fonts** by Vlad Loktionov, made for [h2-mod](https://github.com/alicealys/h2-mod): the fonts of the Russian game's new look, SIL Open Font License 1.1 (notes and license in `mw2coop\fonts`).
+
+**Tools**
+
+- **[Co-op Anything](https://github.com/cranebeaker/coop-anything)** by cranebeaker: the playbook and test tools this mod was built with.
+- **[Claude Code](https://claude.com/claude-code)** (Anthropic): much of the code was written with it.
+- [Ghidra](https://github.com/NationalSecurityAgency/ghidra) (NSA), [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) (Martin Storsjö), [Capstone](https://www.capstone-engine.org/).
+- **Valve**: Steam's networking, which connects the players, and the [Steamworks documentation](https://partner.steamgames.com/doc/home).
+
+More by the same author: [Call of Duty 4: Modern Warfare Enhanced](https://github.com/stxlvn/cod4_enhanced), [Shrek 2 Enhanced](https://github.com/stxlvn/shrek2-enhanced).
 
 ## ⚖️ Legal
 
-- **Single player only.** The mod works only in the single-player game: `iw4sp.exe`, and `iw4x-sp.exe` of the iw4x-sp client. It does not touch multiplayer: when another program loads its `winmm.dll` from the game folder (the multiplayer `iw4mp.exe`, IW4x), the DLL only passes the system's winmm calls through and does nothing else. The main menu's Multiplayer button only starts the official multiplayer or IW4x's own launcher.
-- **Not a cheat.** No aim help, no wallhack, no advantage over other players. The co-op is the game's own Spec Ops co-op, between players who agree to play together; no anti-cheat is touched or bypassed.
-- **No game code and no game files.** This repository holds the mod's own code. It is not a decompilation or re-implementation of the game's executable: the mod finds the game's functions in the running game (addresses and short byte signatures) and changes what they do in memory, as DLL mods do. No game files, assets or game source code are included; you need your own copy of the game. Patch files quote short lines of the game's scripts only to say where a change goes; those lines belong to their owners and are not covered by the mod's license.
-- Not affiliated with or endorsed by Activision or Infinity Ward. Call of Duty and Modern Warfare are trademarks of Activision; the banner uses the game's Steam artwork and logo as a fan work. The mod's own code is free software under the GNU GPL, version 3 or later (`LICENSE`), with an additional permission to combine it with NVIDIA's DLSS and AMD's FidelityFX libraries (`NOTICE`); releases up to v1.7.5 are under the MIT license (`LICENSE-MIT`).
+- **Single player only.** The mod works in the single-player game (`iw4sp.exe`, and `iw4x-sp.exe` of the iw4x-sp client) and does not touch multiplayer: in any other program its `winmm.dll` only passes the system's calls through. The main menu's Multiplayer button starts the official multiplayer or IW4x's own launcher.
+- **Not a cheat.** The co-op is the game's own Spec Ops co-op, between two players who agree to play together; no anti-cheat is touched or bypassed.
+- **No game code and no game files.** You need your own copy of the game. The mod finds the game's functions in the running game and changes what they do in memory; this repository is not a decompilation of it. Patch files quote short lines of the game's scripts only to say where a change goes; those lines belong to their owners and are not covered by the mod's license.
+- Not affiliated with or endorsed by Activision or Infinity Ward. Call of Duty and Modern Warfare are trademarks of Activision; the banner uses the game's Steam artwork and logo as a fan work. The mod's own code is free software under the [GNU GPL, version 3 or later](LICENSE), with an additional permission to combine it with NVIDIA's DLSS and AMD's FidelityFX libraries ([NOTICE](NOTICE)); releases up to v1.7.5 are under the MIT license ([LICENSE-MIT](LICENSE-MIT)).
 - If you hold rights to something here and want it changed or removed, open an issue: it will be dealt with promptly.
