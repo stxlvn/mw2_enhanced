@@ -59,12 +59,26 @@ static struct {
 static int enabled = 1, volume_pct = 100;
 static char mic_part[64];
 static volatile LONG key_down;		// +mw2coop_talk
-static volatile LONG talk_until;		// GetTickCount: the tail after the key is let go
-static volatile LONG qa_tone_until;		// QA: a tone in place of the microphone until then
+static volatile LONG talk_until;		// now_ms: the tail after the key is let go (0: never let go)
+static volatile LONG qa_tone_until;		// QA: a tone in place of the microphone until then (0: never asked)
 static volatile LONG qa_tone_hz = 440;
 static volatile LONG qa_listen_hz = 440; // QA: the frequency the partner's frames are measured at (mw2coop_voice_qa listen <hz>; not this PC's own tone)
 static volatile LONG mic_open, out_open_ok;
 static uint16_t seq_out;
+static DWORD tick_skew; // QA: MW2COOP_TICK_SKEW, ms added to this file's clock (a PC that has been up for weeks, as in issue 37)
+
+static DWORD now_ms(void)
+{
+	return GetTickCount() + tick_skew;
+}
+
+// a moment that was set and is still ahead. A moment never set is 0, and the clock minus 0 reads as a negative LONG while Windows has been up 24.9 to 49.7
+// days (sleep and the shut down of Fast Startup count, so many PCs have been): up to 1.7.5 the QA tone then went to the partner the whole session, 440 Hz
+// at -12 dBFS (issue 37: "a loud buzzing" in a Steam game, only with the mod).
+static int still_ahead(LONG until, DWORD now)
+{
+	return until && (LONG)(now - (DWORD)until) < 0;
+}
 
 // ---- IMA ADPCM
 static const int steps[89] = {7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209,
@@ -135,7 +149,7 @@ static void send_frame(const short *pcm, int last)
 	memcpy(pkt, TAG, TAG_LEN);
 	uint8_t *h = pkt + TAG_LEN;
 	const uint16_t s = seq_out++;
-	const uint32_t ms = GetTickCount();
+	const uint32_t ms = now_ms();
 	h[0] = 1, h[1] = (uint8_t)(last ? 1 : 0);
 	memcpy(h + 2, &s, 2);
 	memcpy(h + 4, &ms, 4);
@@ -165,11 +179,11 @@ static DWORD WINAPI capture_thread(LPVOID unused)
 	static short bufs[IN_BUFS][FRAME];
 	const WAVEFORMATEX fmt = {WAVE_FORMAT_PCM, 1, RATE, RATE * 2, 2, 16, 0};
 	int was_talking = 0, sent = 0;
-	DWORD stat_at = GetTickCount();
+	DWORD stat_at = now_ms();
 	for (;;) {
-		const DWORD now = GetTickCount();
-		const int tone = (LONG)(now - (DWORD)qa_tone_until) < 0;
-		const int want = (key_down || (LONG)(now - (DWORD)talk_until) < 0) && session_on();
+		const DWORD now = now_ms();
+		const int tone = still_ahead(qa_tone_until, now);
+		const int want = (key_down || still_ahead(talk_until, now)) && session_on();
 		if (tone && session_on()) { // QA: a frame of tone every 40 ms, no microphone
 			short pcm[FRAME];
 			tone_frame(pcm);
@@ -204,7 +218,7 @@ static DWORD WINAPI capture_thread(LPVOID unused)
 			WaitForSingleObject(done, 100);
 			for (int i = 0; i < IN_BUFS; i++)
 				if (hdr[i].dwFlags & WHDR_DONE) {
-					const int talking = (key_down || (LONG)(GetTickCount() - (DWORD)talk_until) < 0) && session_on();
+					const int talking = (key_down || still_ahead(talk_until, now_ms())) && session_on();
 					if (talking) {
 						send_frame((const short *)hdr[i].lpData, 0);
 						sent++;
@@ -216,11 +230,11 @@ static DWORD WINAPI capture_thread(LPVOID unused)
 				}
 		} else
 			Sleep(50);
-		if (GetTickCount() - stat_at >= 5000) {
+		if (now_ms() - stat_at >= 5000) {
 			if (sent)
 				log_printf("voice: %d frame(s) sent in 5 s (%d bytes/s)", sent, sent * (int)(TAG_LEN + HDR + CODED) / 5);
 			sent = 0;
-			stat_at = GetTickCount();
+			stat_at = now_ms();
 		}
 	}
 	return 0;
@@ -271,7 +285,7 @@ void voice_on_packet(const char *buf, int len)
 		g_total += e;
 	}
 	LeaveCriticalSection(&jlock);
-	const DWORD now = GetTickCount();
+	const DWORD now = now_ms();
 	if (now - (DWORD)talk_note_at > 3000) // the start of his talk (a pause of 3 s before it): one line
 		game_cbuf_addtext("mw2coop_voice_note\n");
 	InterlockedExchange(&talk_note_at, (LONG)now);
@@ -297,7 +311,7 @@ static DWORD WINAPI playback_thread(LPVOID unused)
 		w.out_prepare(out, &hdr[i], sizeof(hdr[i]));
 		w.out_write(out, &hdr[i], sizeof(hdr[i])); // (silence first: the ring runs from now on)
 	}
-	DWORD stat_at = GetTickCount();
+	DWORD stat_at = now_ms();
 	for (;;) {
 		WaitForSingleObject(done, 100);
 		for (int i = 0; i < OUT_BUFS; i++) {
@@ -325,7 +339,7 @@ static DWORD WINAPI playback_thread(LPVOID unused)
 			hdr[i].dwFlags &= ~WHDR_DONE;
 			w.out_write(out, &hdr[i], sizeof(hdr[i]));
 		}
-		if (GetTickCount() - stat_at >= 5000) {
+		if (now_ms() - stat_at >= 5000) {
 			EnterCriticalSection(&jlock);
 			if (rx_frames)
 				log_printf("voice: 5 s: %d frame(s) from the partner, %d lost, %d underrun(s); the share of %ld Hz in the energy %.0f%% (%.1f dBFS)", rx_frames,
@@ -334,7 +348,7 @@ static DWORD WINAPI playback_thread(LPVOID unused)
 			rx_frames = rx_lost = underruns = 0;
 			g_tone = g_total = 0;
 			LeaveCriticalSection(&jlock);
-			stat_at = GetTickCount();
+			stat_at = now_ms();
 		}
 	}
 	return 0;
@@ -350,7 +364,7 @@ static void talk_down_f(void)
 static void talk_up_f(void)
 {
 	InterlockedExchange(&key_down, 0);
-	InterlockedExchange(&talk_until, (LONG)(GetTickCount() + TAIL_MS));
+	InterlockedExchange(&talk_until, (LONG)(now_ms() + TAIL_MS));
 }
 
 // the start of the partner's talk: one line in the game's message window (this PC only)
@@ -376,7 +390,7 @@ static void qa_f(void)
 	}
 	if (game_cmd_argc() >= 4 && !strcmp(game_cmd_argv(1), "tone")) {
 		InterlockedExchange(&qa_tone_hz, atoi(game_cmd_argv(2)) > 0 ? atoi(game_cmd_argv(2)) : 440);
-		InterlockedExchange(&qa_tone_until, (LONG)(GetTickCount() + (DWORD)atoi(game_cmd_argv(3))));
+		InterlockedExchange(&qa_tone_until, (LONG)(now_ms() + (DWORD)atoi(game_cmd_argv(3))));
 		log_printf("voice: QA: a %ld Hz tone is sent for %s ms (session %s, output %s)", qa_tone_hz, game_cmd_argv(3), session_on() ? "on" : "off", out_open_ok ? "open" : "closed");
 	}
 }
@@ -445,6 +459,11 @@ void voice_install(void)
 	char *v = getenv("MW2COOP_VOICE_VOLUME"); // QA: a silent PC
 	if (v)
 		volume_pct = atoi(v);
+	v = getenv("MW2COOP_TICK_SKEW"); // QA: this PC's clock as if Windows had been up that many ms longer (2147483648: 24.9 days, issue 37)
+	if (v) {
+		tick_skew = (DWORD)strtoul(v, NULL, 0);
+		log_printf("voice: QA: the clock is skewed by %lu ms (now %lu)", (unsigned long)tick_skew, (unsigned long)now_ms());
+	}
 	for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
 		game_add_command(&commands[i]);
 	if (!enabled) {
