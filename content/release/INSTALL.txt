@@ -116,6 +116,13 @@ through Steam from the start). Over a VPN join through JOIN A GAME, not with the
 
 Uninstall: delete winmm.dll and the mw2coop folder from the game folder. Problems: attach mw2coop\mw2coop.log from both players.
 
+Gamepad: an Xbox pad (XInput), or a PlayStation, Switch or 8BitDo pad (SDL 3), plays next to the keyboard and mouse in
+single player and in online co-op, on each player's PC: the first pad connected, with the console layout of the split
+screen below, aim assist, vibration and its buttons in the hints (while it was used after the keyboard and mouse). In
+the menus A selects (after a level loads it skips the briefing film), B goes back, Start pauses; in single player Back
+held shows the objectives, in co-op it places the markers. Its options: Options -> Controls -> Gamepad: Alpha.
+[native] solopad=0 in mw2coop\settings.ini turns the pad off outside the split screen.
+
 EXPERIMENTAL: the built-in split screen (two halves of one window, one PC)
 Besides online co-op the mod has a SPLIT SCREEN mode for two players on one computer, in the campaign and in Spec
 Ops. It is newer than online co-op and may crash; online play does not need it.

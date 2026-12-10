@@ -19,12 +19,12 @@ static const struct {
 	const char *key, *label, *description;
 	float def;
 } opts[OPTS] = {
-    {"sens", "@MW2COOP_PAD_SENS", "Split screen: the gamepad's look sensitivity (1-10)", 3.0f},
-    {"invert", "@MW2COOP_PAD_INVERT", "Split screen: the gamepad's right stick looks inverted", 0},
-    {"assist", "@MW2COOP_PAD_ASSIST", "Split screen: aim assist for the gamepad", 1},
-    {"southpaw", "@MW2COOP_PAD_SOUTHPAW", "Split screen: the gamepad's sticks swapped", 0},
-    {"tactical", "@MW2COOP_PAD_TACTICAL", "Split screen: crouch on the right stick, melee on B", 0},
-    {"rumble", "@MW2COOP_PAD_RUMBLE", "Split screen: the gamepad vibrates", 1},
+    {"sens", "@MW2COOP_PAD_SENS", "The gamepad's look sensitivity (1-10)", 3.0f},
+    {"invert", "@MW2COOP_PAD_INVERT", "The gamepad's right stick looks inverted", 0},
+    {"assist", "@MW2COOP_PAD_ASSIST", "Aim assist for the gamepad", 1},
+    {"southpaw", "@MW2COOP_PAD_SOUTHPAW", "The gamepad's sticks swapped", 0},
+    {"tactical", "@MW2COOP_PAD_TACTICAL", "Crouch on the right stick, melee on B", 0},
+    {"rumble", "@MW2COOP_PAD_RUMBLE", "The gamepad vibrates", 1},
 };
 
 #ifdef _WIN64

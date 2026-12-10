@@ -2390,6 +2390,11 @@ static volatile LONG split_lobby_returning; // the local mission ended; listen i
 static volatile LONG split_lobby_return_tick;
 static volatile LONG split_lobby_return_attempts;
 static volatile LONG split_return_devices_valid;
+// native.c: the split screen lobby is up (its own pad reader has the pads: player 1's pad outside the split screen stays out meanwhile)
+int menus_split_lobby_on(void)
+{
+	return InterlockedCompareExchange(&split_mode, 0, 0) || InterlockedCompareExchange(&split_pending, 0, 0) || InterlockedCompareExchange(&split_lobby_returning, 0, 0);
+}
 static int split_return_devices[2] = {DEVICE_NONE, DEVICE_NONE};
 static char split_return_map[64];
 
@@ -4582,6 +4587,15 @@ static int brief_addresses_ok(void)
 			log_printf("menus: an address the briefing wait needs was not found in this build: no briefing wait");
 	}
 	return ok;
+}
+
+// the UI state of local client 0 (3: the pregame, where Escape skips the film; native.c gives a pad's A the same skip), -1 when its address is unknown
+int menus_ui_state(void)
+{
+	static int ok = -1;
+	if (ok < 0)
+		ok = addr_resolved(REF_UI_STATE);
+	return ok && base ? *(volatile int *)(base + RVA_UI_STATE) : -1;
 }
 #define BRIEF_MAX_MS 240000
 static DWORD brief_started, brief_last_call, brief_last_sent, brief_release_tick;

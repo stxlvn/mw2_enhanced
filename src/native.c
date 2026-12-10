@@ -21,6 +21,7 @@
 #include "log.h"
 #include "localize.h"
 #include "menus_ui.h"
+#include "menus.h"
 #include "scrdebug_stack.h"
 #include "native.h"
 #include "chat.h"
@@ -6640,12 +6641,26 @@ typedef struct {
 	WORD menu_held;
 	DWORD menu_repeat;   // when a held direction in a menu sends its key again
 	int rc_pitch, rc_yaw; // -127..127: the right stick for a remote-controlled missile (usercmd +0x3c / +0x3d, see make_cmd_hook)
+	DWORD used_at;        // GetTickCount of the last press or push (the hints show the pad's buttons while it was used after the keyboard and mouse)
 } pad_player_t;
 static pad_player_t pads[2];
-// the player whose context gets the keyboard and the mouse: player 2 only when player 1 plays on a pad and player 2 on none
+// One player's pad outside the split screen (issue 36: single player, and either PC of a network co-op game): the client frame, the usercmd maker and the server step
+// are hooked from the start (pad_early_install), and player 1's pad (the first one connected) plays next to the keyboard and mouse, with the split screen's layout,
+// options (Gamepad: Alpha), aim assist, vibration and button pictures. [native] solopad=0: no pad outside the split screen (keyboard and mouse only, as in earlier versions).
+static int pad_early;
+static const void *pad_early_fns[4]; // the hooks pad_early_install put in (the split screen's install leaves their call sites alone: a second hook would call itself)
+static int pad_early_n;
+static int pad_early_has(const void *fn)
+{
+	for (int i = 0; i < pad_early_n; i++)
+		if (pad_early_fns[i] == fn)
+			return 1;
+	return 0;
+}
+// the player whose context gets the keyboard and the mouse: player 2 only when player 1 plays on a pad and player 2 on none (a split screen session; outside one, player 1)
 static int kb_player(void)
 {
-	return pad_dev[0] >= 0 && pad_dev[1] < 0 ? 1 : 0;
+	return native_active && pad_dev[0] >= 0 && pad_dev[1] < 0 ? 1 : 0;
 }
 int native_kb_player(void)
 {
@@ -6715,9 +6730,14 @@ static void pad_key(int key, int down)
 static void (*key_event_original)(int, int, int, unsigned);
 static void pad_key(int key, int down)
 {
-	if (!key_event_original)
+	// the key event's hook goes on with the split screen session; outside one (a pad in single player or network co-op) the engine's key event itself, VA 0x4d2350,
+	// cdecl, as native_menu_key calls it
+	void (*key_event)(int, int, int, unsigned) = key_event_original;
+	if (!key_event && !native_active && addr_resolved(0xd2350))
+		key_event = (void (*)(int, int, int, unsigned))(base + XR(0xd2350));
+	if (!key_event)
 		return; // (its hook is not in on this build: the install only logged it, audit 2026-11-18, native 6)
-	key_event_original(0, key, down, (unsigned)GetTickCount());
+	key_event(0, key, down, (unsigned)GetTickCount());
 	cbuf_run_now(); // (the key's binding went into the command buffer as text)
 }
 #endif
@@ -6737,6 +6757,23 @@ static void pad_stick(float *x, float *y, float dead, float curve)
 }
 
 static int qa_noassist[2];
+// The entity of the player a pad plays: in the split screen player pl himself; outside it this PC's own player, which is 1 on the client's PC of a network co-op
+// game (0 on the host's and in single player). Both PCs of a network game run the level (lockstep: the scripts and the server step too), so the client's own
+// scripts play his rumbles on entity 1 and its own server step fills client 1's aim target list: nothing has to come from the host (QA pair, 2026-12-10).
+static int pad_ent(int pl)
+{
+	if (native_active || pl)
+		return pl;
+	static DWORD at;
+	static int ent;
+	if (!at || GetTickCount() - at >= 500) {
+		at = GetTickCount();
+		char coop[4] = "";
+		ent = !game_peek(RVA_PARTY_IS_HOST, 1) && game_dvar_raw("coop", coop, sizeof(coop)) && coop[0] == '1' ? 1 : 0;
+	}
+	return ent;
+}
+
 static int pad_read(int pl, xin_state_t *st)
 {
 	if (!xinput_get) {
@@ -6779,7 +6816,7 @@ static int pad_read(int pl, xin_state_t *st)
 		// value 1 turns the aim assist off meanwhile (a script cannot write the option's dvar: the engine refuses script writes to code dvars)
 		char name[24], v[96];
 		int g[8] = {0};
-		snprintf(name, sizeof(name), "mw2coop_qa_pad%d", pl + 1);
+		snprintf(name, sizeof(name), "mw2coop_qa_pad%d", pad_ent(pl) + 1); // (the client of a network pair: mw2coop_qa_pad2, which the QA scenarios set for player 2 on both PCs)
 		qa_noassist[pl] = 0;
 		if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d %d %d %d %d", &g[0], &g[1], &g[2], &g[3], &g[4], &g[5], &g[6], &g[7]) >= 7) {
 			st->pad.lx = (SHORT)g[0], st->pad.ly = (SHORT)g[1], st->pad.rx = (SHORT)g[2], st->pad.ry = (SHORT)g[3];
@@ -6820,8 +6857,11 @@ static void pad_menu(int pl, const xin_state_t *st)
 		static int logged;
 		if (logged++ < 300) // (a few lines per menu visit: which player's pad worked it, for reports)
 			log_printf("native: player %d's pad works the menu: key %d", pl + 1, keys[i].key);
-		pad_key(keys[i].key, 1);
-		pad_key(keys[i].key, 0);
+		int key = keys[i].key;
+		if (key == 13 && !native_active && menus_ui_state() == 3)
+			key = 27; // (the pregame after a level loads: Escape skips its film and lets the level start, Enter does nothing there; a pad player presses A)
+		pad_key(key, 1);
+		pad_key(key, 0);
 		if (i < 4)
 			p->menu_repeat = now + (was ? 120 : 400);
 	}
@@ -7245,6 +7285,9 @@ static void pad_frame_player(int pl, int play)
 		return;
 	}
 	p->active = 1;
+	if (st.pad.buttons || st.pad.lt > 64 || st.pad.rt > 64 || st.pad.lx * st.pad.lx + st.pad.ly * st.pad.ly > 12000 * 12000 ||
+	    st.pad.rx * st.pad.rx + st.pad.ry * st.pad.ry > 12000 * 12000)
+		p->used_at = GetTickCount();
 	{ // the log says when a menu takes the keys and when it gives them back (pause, objectives, options: for reports and the QA of the pads in menus)
 		static int menu_was = -1, menu_logged;
 		const int menu_now = (*(unsigned *)(base + RVA_KEY_CATCHERS) & 0x10) != 0;
@@ -7262,7 +7305,15 @@ static void pad_frame_player(int pl, int play)
 		}
 		pad_menu(pl, &st);
 		p->forward = p->right = 0;
-		rumble_frame(pl, pad_dev[pl], 0); // paused: still
+		rumble_frame(pl, pad_ent(pl), pad_dev[pl], 0); // paused: still
+		// a button pressed in the menu does not act in the game when the menu closes (QA solo pad 2026-12-10: the B that closed the pause menu crouched the player too);
+		// it acts again once let go and pressed. One let go in the menu is let go in the game then (its binding's release, below).
+		WORD in_menu = st.pad.buttons;
+		padopts_t mo;
+		padopts_get(pl, &mo);
+		if (mo.tactical && ((in_menu & 0x2000) != 0) != ((in_menu & 0x0080) != 0)) // (as the game's buttons below)
+			in_menu ^= 0x2000 | 0x0080;
+		p->held |= in_menu;
 		return;
 	}
 	p->menu_held = st.pad.buttons; // (a button that closed a menu does not act in the game too)
@@ -7270,7 +7321,7 @@ static void pad_frame_player(int pl, int play)
 		return;
 	padopts_t o; // the player's options (Options > Controls > Gamepad: Alpha / Bravo)
 	padopts_get(pl, &o);
-	rumble_frame(pl, pad_dev[pl], o.rumble);
+	rumble_frame(pl, pad_ent(pl), pad_dev[pl], o.rumble);
 	const float move_dead = CFG_ONCE("padmovedead", 18) / 100.0f, look_dead = CFG_ONCE("paddead", 22) / 100.0f;
 	const float curve = CFG_ONCE("padcurve", 160) / 100.0f, trig = CFG_ONCE("padtrigger", 30) * 255 / 100.0f;
 	float lx = st.pad.lx / 32767.0f, ly = st.pad.ly / 32767.0f, rx = st.pad.rx / 32767.0f, ry = st.pad.ry / 32767.0f;
@@ -7384,8 +7435,12 @@ static void pad_frame_player(int pl, int play)
 		int was = (p->held & map[i].mask) != 0, is = (buttons & map[i].mask) != 0;
 		if (was == is)
 			continue;
-		if (map[i].mask == 0x0020) // Back: the markers (ping_pad above: a short press marks, held it opens the wheel; the objectives are in the pause menu)
+		if (map[i].mask == 0x0020) { // Back: the markers (ping_pad above: a short press marks, held it opens the wheel; the objectives are in the pause menu)
+			char coop[4] = "";
+			if (!native_active && !(game_dvar_raw("coop", coop, sizeof(coop)) && coop[0] == '1'))
+				pad_binding(map[i].hold, is); // single player has no markers: Back held shows the objectives, as on the console
 			continue;
+		}
 		if (map[i].hold)
 			pad_binding(map[i].hold, is);
 		else if (map[i].press && is && map[i].mask == 0x0010) {
@@ -7861,6 +7916,47 @@ static void scrw_diff(const char *label, int log_it)
 #else
 static void scrw_diff(const char *label, int log_it) { (void)label; (void)log_it; }
 #endif
+static int solo_aim_on(void);
+// Player 1's pad outside the split screen (pad_early), in each client frame: the first pad connected (looked for once a second; a pad that goes away is let go and
+// looked for again), read as the split screen reads it. Not while the split screen lobby runs (its own reader, menus.c, has the pads then).
+static void solo_pad_frame(void)
+{
+	if (!pad_early || menus_split_lobby_on())
+		return;
+	static DWORD scan_at, opts_at;
+	const DWORD now = GetTickCount();
+	if (pad_dev[0] < 0) {
+		if (now - scan_at < 1000)
+			return;
+		scan_at = now;
+		xin_state_t st;
+		for (int slot = 0; slot < 4 && pad_dev[0] < 0; slot++) {
+			pad_dev[0] = slot;
+			if (!pad_read(0, &st))
+				pad_dev[0] = -1;
+		}
+		if (pad_dev[0] < 0)
+			return;
+		memset(&pads[0], 0, sizeof(pads[0]));
+		aa_state[0].lock_ent = aa_state[0].snap_ent = -1;
+		log_printf("native: a pad in slot %d plays for player 1 (outside the split screen; [native] solopad=0 turns it off)", pad_dev[0]);
+	}
+	pad_frame_player(0, 1);
+	if (!pads[0].active) {
+		log_printf("native: player 1's pad (slot %d) is gone", pad_dev[0]);
+		pad_dev[0] = -1;
+		scan_at = now;
+		return;
+	}
+	if (now - opts_at >= 1000) { // in a level the menu tick does not run: the pause menu's Options > Controls gets the gamepad pages from here (as in the split screen)
+		opts_at = now;
+		padopts_tick();
+		if (CFG_ONCE("aalog", 0) && solo_aim_on()) // QA: the server's target lists of the two clients and the screen targets this PC's aim assist made from its own
+			log_printf("native: aim assist of entity %d: target lists %d / %d, %d on the screen", pad_ent(0), *(const int *)(base + RVA_AIM_TARGET_GLOB + 0x2108),
+				   *(const int *)(base + RVA_AIM_TARGET_GLOB + 0x210c + 0x2108), *(const int *)(base + AA_GLOB + 0xe3c));
+	}
+}
+
 static void client_frame_inner(void);
 static void client_frame_hook(void)
 {
@@ -7875,7 +7971,7 @@ static void client_frame_inner(void)
 		static int seen;
 		static DWORD last;
 		DWORD now = GetTickCount();
-		if (seen < 4 || now - last >= 2000) {
+		if (seen < 4 || (native_active && now - last >= 2000)) { // (the hook is in from the start for the pads, pad_early: the periodic line in a split screen session only)
 			log_printf("native: client frame #%d (active %d, ctx %d, ready %d, split %d, cg draws %u) cls %d | sv clients %d %d | hooks: snap %u ps %u step %u ucmd %u smsg %u scmd %u | entities %d", seen, native_active, ctx_current, ctx1_ready, split_on, cg_draw_count, *(int *)(base + RVA_CLS_STATE), *(int *)(base + RVA_SV_CLIENTS), *(int *)(base + RVA_SV_CLIENTS + SV_CLIENT_STRIDE), hook_counts[0], hook_counts[1], hook_counts[2], hook_counts[3], hook_counts[4], hook_counts[5], *(int *)(base + RVA_LEVEL_NUM_ENT));
 #ifndef _WIN64
 			if (game_is_iw4x()) // the script variable pool (159 image): AllocVariable counts the variables of the root object (VA 0x18e7540) and of all others (0x18e7544); the table has 0x22000 entries
@@ -7886,6 +7982,7 @@ static void client_frame_inner(void)
 		seen++;
 	}
 	if (!native_active) {
+		solo_pad_frame();
 		client_frame_original();
 		return;
 	}
@@ -8218,7 +8315,7 @@ static uint8_t *make_cmd_hook(uint8_t *out, int a)
 				   (int)(int8_t)cmd[0x1a], (int)(int8_t)cmd[0x1b]);
 		}
 	}
-	if ((ctx_current == 0 || ctx_current == 1) && cmd && native_active) {
+	if (cmd && (native_active ? ctx_current == 0 || ctx_current == 1 : pad_early && ctx_current == 0)) { // (outside the split screen: player 1's pad, solo_pad_frame)
 		int pl = ctx_current;
 		pad_player_t *p = &pads[pl];
 		if (pad_dev[pl] >= 0 && p->active && cmd_frozen()) { // frozen: no move, as the keys give none (see cmd_frozen)
@@ -8259,7 +8356,7 @@ static uint8_t *make_cmd_hook(uint8_t *out, int a)
 #endif
 		}
 	}
-	if (inputlog_on() && cmd && native_active && (ctx_current == 0 || ctx_current == 1)) { // the usercmd as it leaves the maker (about 20 a second per context)
+	if (inputlog_on() && cmd && (native_active || pad_early) && (ctx_current == 0 || ctx_current == 1)) { // the usercmd as it leaves the maker (about 20 a second per context)
 		static DWORD cmd_at[2];
 		DWORD now_ms = GetTickCount();
 		if (now_ms - cmd_at[ctx_current] >= 50) {
@@ -8303,6 +8400,16 @@ static void svslice_now(void)
 	if (svslice_orig && CFG_ONCE("svslice", 0) == 3)
 		svslice_orig();
 #endif
+}
+// outside the split screen the aim targets are worked out only while player 1 plays on a pad with its aim assist on (the update goes through the whole entity table):
+// a pad that is only plugged in (never touched since it was found) does not count
+static int solo_aim_on(void)
+{
+	if (native_active || !pad_early || pad_dev[0] < 0 || !pads[0].active || !pads[0].used_at)
+		return 0;
+	padopts_t o;
+	padopts_get(0, &o);
+	return o.assist;
 }
 static void server_step_inner(void);
 #ifndef _WIN64
@@ -8352,7 +8459,7 @@ static void server_step_inner(void)
 	}
 	server_step_original();
 	svslice_now();
-	if (native_active) {
+	if (native_active || solo_aim_on()) {
 		if (perf_on) {
 			LONGLONG t1 = perf_now();
 			aim_targets_update();
@@ -10502,6 +10609,10 @@ static void aim_for_client32(int c, uint8_t *ent)
 #endif
 static void aim_targets_update(void)
 {
+#ifndef _WIN64
+	if (!aim_for_client_fn) // (set by the split screen's install, or by pad_early_install for a pad outside it)
+		return;
+#endif
 	if (!CFG_ONCE("aimtargets", 1))
 		return;
 	uint8_t *glob = base + RVA_AIM_TARGET_GLOB;
@@ -11352,6 +11463,8 @@ static int hooks_apply32_contexts(void)
 	for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++)
 		if (mouse_early && sites[i].hook == (void *)n32_mouse_stub)
 			continue; // hooked at the start already (a second hook of the call would call itself)
+		else if (pad_early_has(sites[i].hook))
+			continue; // (the same: pad_early_install)
 		else if (!jhook_call(base + XR(sites[i].site), sites[i].hook, sites[i].original)) {
 			log_printf("native: no call at rva 0x%x, context hook %zu off", XR(sites[i].site), i);
 			return 0;
@@ -11459,6 +11572,8 @@ static void contexts_install(void)
 	for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++)
 		if (mouse_early && sites[i].hook == (void *)mouse_read_hook)
 			continue; // hooked at the start already (a second hook of the call would call itself)
+		else if (pad_early_has(sites[i].hook))
+			continue; // (the same: pad_early_install)
 		else if ((enabled & (1 << i)) && !jhook_call(base + XR(sites[i].site), sites[i].hook, sites[i].original))
 			log_printf("native: no call at rva 0x%x, context hook %zu off", XR(sites[i].site), i);
 	swap_entities = cfg("swapent", 0); // the old workaround for context 1's "mine" (superseded by ownfix, local_slot_hook)
@@ -12276,7 +12391,16 @@ static cmd_function_t native_commands[] = {
 // For padglyphs.c: the player whose half's texts are being made (his context live), if he plays on a pad; *tactical: his layout
 static int text_pad_player(int *tactical)
 {
-	if (!native_active || ctx_current < 0 || ctx_current > 1 || pad_dev[ctx_current] < 0)
+	if (!native_active) { // one player's pad outside the split screen: its buttons while it was used after the keyboard and the mouse (GetLastInputInfo: their last input)
+		LASTINPUTINFO li = {sizeof(li), 0};
+		if (!pad_early || pad_dev[0] < 0 || !pads[0].active || !pads[0].used_at || (GetLastInputInfo(&li) && (LONG)(pads[0].used_at - li.dwTime) < 0))
+			return -1;
+		padopts_t o;
+		padopts_get(0, &o);
+		*tactical = o.tactical;
+		return 0;
+	}
+	if (ctx_current < 0 || ctx_current > 1 || pad_dev[ctx_current] < 0)
 		return -1;
 	padopts_t o;
 	padopts_get(ctx_current, &o);
@@ -12526,6 +12650,50 @@ static void mouse_early_install(void)
 	log_printf("native: the mouse read %s", mouse_early ? "is hooked (the markers' wheel holds the view)" : "is not as expected: the markers' wheel cannot hold the view");
 }
 
+// One player's pad outside the split screen (pad_early): the client frame (where the pad is read), the usercmd maker (its stick's move) and the server step (the aim
+// targets of its aim assist) are hooked from the start, as the split screen session hooks them; each does what it did before while no pad plays.
+static void pad_early_install(void)
+{
+	if (pad_early || !cfg("solopad", 1))
+		return;
+	static const struct {
+		uint32_t site;
+		void *hook;
+		void **original;
+		int needed; // without it no pad plays (the server step only feeds the aim assist)
+	} sites[] = {
+#ifdef _WIN64
+	    {0x1fc331, client_frame_hook, (void **)&client_frame_original, 1},
+	    {0xcf8b1, make_cmd_hook, (void **)&make_cmd_original, 1},
+	    {0xb8d50, server_step_hook, (void **)&server_step_original, 0},
+#else
+	    {0x96dd7, client_frame_hook, (void **)&client_frame_original, 1},
+	    {0x179be9, n32_make_cmd_stub, &make_cmd_target, 1},
+	    {0x59d6c, server_step_hook, (void **)&server_step_original, 0},
+#endif
+	};
+	int ok = 1;
+	for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++) {
+		if (!addr_resolved(sites[i].site) || !jhook_call(base + XR(sites[i].site), sites[i].hook, sites[i].original)) {
+			log_printf("native: pads: no call at reference rva 0x%x%s", sites[i].site, sites[i].needed ? ": no pad outside the split screen" : ": no aim assist for it");
+			if (sites[i].needed)
+				ok = 0;
+			continue;
+		}
+		pad_early_fns[pad_early_n++] = sites[i].hook;
+	}
+	pad_early = ok;
+#ifndef _WIN64
+	// the aim targets' per-client check (VA 0x55b040): the split screen's install sets it, and a pad outside the split screen needs it from the start (QA pair
+	// 2026-12-10, the official 32-bit exe: the client's PC called address 0 at its first visible enemy, as aim_targets_update ran before any split screen)
+	if (addr_resolved(0x15b040))
+		aim_for_client_fn = base + XR(0x15b040);
+#endif
+	if (ok) {
+		rumble_set_log(cfg("rumblelog", 0)); // (activate sets it again for the split screen)
+		log_printf("native: pads: player 1's pad plays outside the split screen too (the first one connected)");
+	}
+}
 
 void native_install(void)
 {
@@ -12576,6 +12744,7 @@ void native_install(void)
 		log_printf("native: dobj add bytes differ (treelog in the plain game)");
 #endif
 	mouse_early_install();
+	pad_early_install();
 	skin_count_install();
 	// the QA runs: settings.ini [native] players=2 starts the session at once (the menu's button does it later, native_split_start)
 	int players = cfg("players", 0);

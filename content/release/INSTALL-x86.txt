@@ -45,8 +45,9 @@ Uninstall: delete winmm.dll and the mw2coop folder.
 
 What it has: online co-op, the split screen on one PC (Campaign -> SPLIT SCREEN) with everything of the 64-bit build
 (lobby with the device choice, gamepads, aim assist, vibration, gamepad options; each player drawn in a renderer frame
-of his own, as on the Xbox 360), the Steam relay. No graphics options here (the FSR 3 and DLSS upscalers and the native
-DirectX 11 / 12 renderers are in the 64-bit build only; FSR 1 was removed).
+of his own, as on the Xbox 360), a gamepad in single player and online co-op too, the Steam relay. No graphics
+options here (the FSR 3 and DLSS upscalers and the native DirectX 11 / 12 renderers are in the 64-bit build only;
+FSR 1 was removed).
 Checkpoints: the official 32-bit exe quits when it loads a save with the mod in (its own integrity check), so on it a
 failed mission starts again at the level's section; the iw4x-sp client loads the game's last checkpoint like the 64-bit
 build.

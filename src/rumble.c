@@ -210,7 +210,7 @@ static void set_motors(int pad, float low, float high)
 }
 
 static int pad_of[2] = {-1, -1};
-void rumble_frame(int player, int pad, int on)
+void rumble_frame(int player, int ent, int pad, int on)
 {
 	if (player < 0 || player > 1)
 		return;
@@ -218,6 +218,8 @@ void rumble_frame(int player, int pad, int on)
 		set_motors(pad_of[player], 0, 0);
 	pad_of[player] = pad;
 	InterlockedExchange(&last_set[player], (LONG)GetTickCount());
+	if (ent < 0 || ent > 1)
+		ent = player;
 	float low = 0, high = 0;
 	DWORD now = GetTickCount();
 	for (int i = 0; i < rumble_count;) {
@@ -230,13 +232,13 @@ void rumble_frame(int player, int pad, int on)
 		}
 		i++;
 		float scale;
-		if (r->ent == player && is_player(player))
+		if (r->ent == ent && is_player(ent))
 			scale = 1.0f;
 		else {
 			float range = profiles[r->profile].range;
-			if (range <= 0 || !is_player(player))
+			if (range <= 0 || !is_player(ent))
 				continue;
-			const float *at = r->ent >= 0 ? ent_origin(r->ent) : r->pos, *me = ent_origin(player);
+			const float *at = r->ent >= 0 ? ent_origin(r->ent) : r->pos, *me = ent_origin(ent);
 			float d = sqrtf((at[0] - me[0]) * (at[0] - me[0]) + (at[1] - me[1]) * (at[1] - me[1]) + (at[2] - me[2]) * (at[2] - me[2]));
 			if (d >= range)
 				continue;
