@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v1.7.6 (2026-12-11)
+
+The release notes: the changes since v1.7.5.
+
+- **Online co-op on a bad connection**: the partner's clicks are not lost, their picture runs smoothly, and the host's settings always reach them.
+- **A gamepad plays outside the split screen too**: single player and online co-op, on each player's PC (issue 36).
+- **No loud buzzing from the partner's PC** when Windows has been up for weeks (issue 37).
+- **"If not revived" in the co-op campaign lobby**: the mission fails, as before, or the downed player gets up beside their partner when their time runs out.
+- **Two players with different files of a mission are told so**, and iw4x-sp no longer loads the old campaign co-op mod's leftover `spdata\x_core.iwd`, which put the games out of sync.
+- **No "no sign of your partner" right after a briefing.**
+- **A failed co-op mission shows the game's own failure screen**, with one quote for both players.
+- **32-bit split screen: player 2's half shows its own blur, vision and screen fades.**
+- **Faster start**, and the game's intro is skipped (Settings > Enhanced > Mod > "Skip the intro" brings it back).
+- **Russian text fixes**, the Campaign page's own title, the new Discord server on the About page.
+- **The mod's license is now the GNU GPL, version 3 or later** (releases up to 1.7.5 stay MIT).
+
+Every change since v1.7.5 in detail:
+
 - **Online co-op on a bad connection: the partner's clicks are not lost.** A short click of the player who joined (a shot, a knife, a grenade) could do nothing: the game makes his input packets so that two lost ones in a row lose what was pressed in them, and while his PC waits for the host's late packet nothing he presses is run. Each packet now carries the input of the last four (`cl_packetdup` 3, `coop_maxPacketUserCmds` 32 on his PC: a few kB a second), and the buttons pressed during a wait are pressed right after it (`src/lockstep.c`). QA (network pairs on S.S.D.D., 40 one-frame clicks of the partner, the test's bad links): a far, lossy one (a round trip of 160 to 260 ms, 3% lost) 35 of 40 shots before, 40 after; bad Wi-Fi (bursts of loss) 35 before, 40 after; a normal link 40. The far link on the 32-bit game 39, on iw4x-sp 40.
 - **Online co-op on a bad connection: the partner's picture runs smoothly.** When packets came late, the joining PC's game stopped and then ran everything that had piled up at once, kept nothing in reserve and stopped again at the next late packet. It now keeps two game frames (0.1 s) in reserve, up to a third of a second while the waits go on, and catches up by running a little faster. On a normal link nothing changes; on a very bad one the partner's own steps show up to a quarter of a second later. `[network] smooth=0` in settings.ini brings the game's own way back. QA (the same pairs, 80 s): the far link 63 jumps of more than 60 ms before, 1 after, waits 2-5% of the time before, none after the first seconds; bad Wi-Fi 57 jumps before, 1 after; the far link on the 32-bit game 1 and on iw4x-sp none. A link with half a second of round trip and 8% loss stays unplayable: there it is the host that waits.
 - **Co-op campaign: "If not revived" in the host's lobby** (online and split screen): the mission fails (as before, the default), or the downed player gets up beside his partner when his time runs out (the game's 120, 90 or 60 seconds, by the difficulty). Both players down still fails the mission. In a scene or a seat, or when there is no room beside the partner for 15 seconds, he gets up where he lies. The lobby's "Your NAT Type" moved beside the operation's name to make room for the row. QA (network pairs): the returned player stands 48 units from his partner with full health and his weapon on both PCs; with both down, or with the option off, the mission fails. The same on a split screen.
