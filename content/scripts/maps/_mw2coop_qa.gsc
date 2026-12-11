@@ -40,6 +40,11 @@
 //               after the restart both dvars must be empty again, frame dq-after
 //   failspin - (split screen, any level) 12 s in the mission is failed (maps\_mw2coop::mission_failed); after the restart a frame every second for 20 s with player 2's yaw: does his half turn by itself (testers: after a failed mission his camera spins)?
 //   weapnexttest - (pair, any level) the script asks for player 2's weapon key (dvar mw2coop_p2_weapnext): the client's DLL must press it, player 2's current weapon changes (issue 13)
+//   bledout  - (any level, split screen or pair; MW2COOP_GOD=0) the lobby's "If not revived": player 2 goes down 250 units away from player 1 and nobody revives him (his time
+//              is cut to 5 s). With the dvar mw2coop_bledout "1" (pair: MW2COOP_HOST_CMDS="mw2coop_bledout_row") he gets up beside player 1, then both go down and the
+//              mission fails; without it the mission fails at once. Frames bd-down, bd-up
+//   clicksnet - (pair over a bad link, tools/qa_clicksnet.sh) the client clicks its fire button 40 times (its commands.txt, in real time): how many shots player 2 fired in
+//              both games. Clicks made while the client waits for the host's frame must not be lost (src/lockstep.c)
 //   hop - (any level, split screen or pair) 15 s after the level starts the mission is completed (the next mission is started the way the game does it); the scenario goes on in the next level: a chain of missions without a lobby (memory and crashes across loads)
 //   falsefall - (any level, split screen or pair) a MOD_FALLING hit with no fall behind it is undone (Vlad's Oil Rig log), a real 300 unit fall still hurts
 //   downaudio - (any level, split screen or pair) player 2 is downed for 20 s, then revived: the near-death sound filter (EQ/reverb flag) of each player every second.
@@ -555,6 +560,12 @@ main()
 			break;
 		case "weapnexttest":
 			weapnexttest();
+			break;
+		case "bledout":
+			bledout();
+			break;
+		case "clicksnet":
+			clicksnet();
 			break;
 		case "hop":
 			hop();
@@ -1791,6 +1802,103 @@ god()
 	check( !level.player ent_flag( "coop_downed" ) && !level.player2 ent_flag( "coop_downed" ), "neither player downed" );
 	check( level.player.health > 0 && level.player2.health > 0, "health " + level.player.health + " / " + level.player2.health );
 	report( "done" );
+}
+
+bledout()
+{
+	common_checks();
+	level.mw2coop_no_follow = true;
+	wait 1;
+	back = maps\_mw2coop::bled_out_returns();
+	report( "bledout: mw2coop_bledout '" + GetDvar( "mw2coop_bledout" ) + "', his time here " + level.player2.coop.bleedout_time_default + " s" );
+	armed = level.player2 GetCurrentWeapon() != "none";
+	level.player2.coop.bleedout_time_default = 5;
+	far = level.player2.origin;
+	for ( i = 0; i < 8; i++ )	// a spot of his own, away from player 1
+	{
+		spot = level.player.origin + AnglesToForward( ( 0, i * 45, 0 ) ) * 250;
+		ground = PlayerPhysicsTrace( spot + ( 0, 0, 48 ), spot - ( 0, 0, 96 ) );
+		if ( abs( ground[ 2 ] - level.player.origin[ 2 ] ) < 40 && BulletTracePassed( level.player.origin + ( 0, 0, 48 ), ground + ( 0, 0, 48 ), false, level.player ) )
+			far = ground;
+	}
+	level.player2 SetOrigin( far );
+	wait 1;
+	level.player2 DoDamage( level.player2.health + 500, level.player2.origin );
+	wait 2;
+	check( maps\_mw2coop::is_downed( level.player2 ), "player 2 is down, " + int( Distance( level.player.origin, level.player2.origin ) ) + " units from player 1" );
+	SetDvar( "mw2coop_qa_shot", "bd-down" );
+	for ( waited = 0; waited < 12; waited += 0.05 )
+	{
+		if ( level.mw2coop.failing || !maps\_mw2coop::is_downed( level.player2 ) )
+			break;
+		wait 0.05;
+	}
+	if ( !back )
+	{
+		check( level.mw2coop.failing, "his time ran out: the mission fails" );
+		SetDvar( "mw2coop_qa_phase", "done" );
+		report( "done" );
+		return;
+	}
+	check( !level.mw2coop.failing && !maps\_mw2coop::is_downed( level.player2 ), "his time ran out: he is up, " + int( Distance( level.player.origin, level.player2.origin ) )
+		+ " units from player 1" );
+	wait 2;
+	SetDvar( "mw2coop_qa_shot", "bd-up" );
+	p = level.player2;
+	check( p.health == p.maxhealth && p GetStance() == "stand" && ( !armed || p GetCurrentWeapon() != "none" ), "he stands with " + p.health + " of " + p.maxhealth + " health and " + p GetCurrentWeapon() );
+	wait 2;
+	p.coop.bleedout_time_default = 60;
+	p DoDamage( p.health + 500, p.origin );
+	wait 1;
+	check( maps\_mw2coop::is_downed( p ), "player 2 goes down again" );
+	wait 4;
+	level.player DoDamage( level.player.health + 500, level.player.origin );
+	wait 1;
+	check( maps\_mw2coop::is_downed( level.player ) && maps\_mw2coop::is_downed( p ) && level.mw2coop.failing, "both down: the mission fails" );
+	SetDvar( "mw2coop_qa_phase", "done" );
+	report( "done" );
+}
+
+clicksnet()
+{
+	wait_intro();
+	level.mw2coop_no_follow = true;
+	p = level.player2;
+	check( isdefined( p ), "two players (" + level.players.size + ")" );
+	wait 6;
+	p FreezeControls( false );
+	p EnableWeapons();
+	weapons = p GetWeaponsListPrimaries();
+	if ( weapons.size == 0 && isdefined( level.gunPrimary ) )	// trainer: no weapon before the range
+	{
+		p GiveWeapon( level.gunPrimary );
+		weapons = p GetWeaponsListPrimaries();
+	}
+	check( weapons.size > 0, "player 2 has a weapon" );
+	p SwitchToWeapon( weapons[ 0 ] );
+	p SetPlayerAngles( ( 80, p GetPlayerAngles()[ 1 ], 0 ) );	// at the ground, not at a friend
+	level.clicksnet_shots = 0;
+	p thread clicksnet_count();
+	wait 2;
+	report( "clicksnet: ready, player 2 holds " + p GetCurrentWeapon() );
+	for ( i = 0; i < 12; i++ )
+	{
+		wait 5;
+		report( "clicksnet: shots " + level.clicksnet_shots );
+	}
+	report( "done" );
+}
+
+// self: player 2
+clicksnet_count()
+{
+	for ( ;; )
+	{
+		self waittill( "weapon_fired" );
+		level.clicksnet_shots++;
+		weapon = self GetCurrentWeapon();
+		self SetWeaponAmmoClip( weapon, WeaponClipSize( weapon ) );
+	}
 }
 
 // weapnexttest (run on a level whose start gives two primaries, e.g. oilrig start "rig"): player 2 holds two weapons; the dvar that sync_weapons sets when his hands are empty is set by hand, and his weapon must change on its own (the client's DLL presses weapnext).

@@ -26,6 +26,7 @@
 #include "native.h"
 #include "chat.h"
 #include "deadquote.h"
+#include "lockstep.h"
 #include "ping.h"
 #include "console.h"
 #include "control.h"
@@ -8356,6 +8357,8 @@ static uint8_t *make_cmd_hook(uint8_t *out, int a)
 #endif
 		}
 	}
+	if (cmd)
+		lockstep_cmd(cmd); // (network co-op: the clicks of a wait for the other PC)
 	if (inputlog_on() && cmd && (native_active || pad_early) && (ctx_current == 0 || ctx_current == 1)) { // the usercmd as it leaves the maker (about 20 a second per context)
 		static DWORD cmd_at[2];
 		DWORD now_ms = GetTickCount();

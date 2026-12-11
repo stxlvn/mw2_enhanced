@@ -33,6 +33,7 @@ static uint16_t port = DEFAULT_PORT;
 static int steam_relay;
 static int steam_fallback = 1;
 static int version_check = 1;
+static int smooth_on = 1;
 static int fonts_on = 1;
 static int fontmip_on = 1;
 static int darktitle_on = 1;
@@ -176,6 +177,7 @@ void settings_load(void)
 	steam_relay = GetPrivateProfileIntA("network", "steam_relay", 0, path) != 0;
 	steam_fallback = GetPrivateProfileIntA("network", "steam_fallback", 1, path) != 0;
 	version_check = GetPrivateProfileIntA("network", "version_check", 1, path) != 0;
+	smooth_on = GetPrivateProfileIntA("network", "smooth", 1, path) != 0;
 	netguard_on = GetPrivateProfileIntA("network", "guard", 1, path) != 0;
 	d3d9on12_on = GetPrivateProfileIntA("display", "d3d9on12", 0, path) != 0;
 	d3d9on12_adapter = (int)GetPrivateProfileIntA("display", "d3d9on12_adapter", -1, path);
@@ -388,6 +390,11 @@ int settings_steam_fallback(void)
 int settings_version_check(void)
 {
 	return version_check;
+}
+
+int settings_smooth(void)
+{
+	return smooth_on;
 }
 
 int settings_fonts(void)

@@ -14,8 +14,10 @@
 #include "transplant.h"
 #include "hook.h"
 #include "log.h"
+#include "mapcheck.h"
 
 #define ASSET_TYPE_LOCALIZE_ENTRY 27
+#define ASSET_TYPE_COL_MAP_SP 14
 #define ASSET_TYPE_FONT 24
 
 typedef struct {
@@ -86,6 +88,7 @@ static Alias aliases[] = {
 	{"MW2COOP_JOIN", "MW2COOP_JOIN_IDLE", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_ACCESS", "MW2COOP_ACCESS_OPEN", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_FF", "MW2COOP_FF_ON", 0, NULL, "", {NULL, NULL}},
+	{"MW2COOP_BLEDOUT", "MW2COOP_BLEDOUT_FAIL", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_PW", "MW2COOP_PW_UNSET", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_NICK", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_VER_REJECT", "MW2COOP_VER_DIFFERS", 0, NULL, "", {NULL, NULL}},
@@ -764,6 +767,8 @@ static void *find_header(int type, const char *name)
 	void *found = original(type, name);
 	if (dblog && dbk <= 700)
 		log_printf("dblog: %ld < %p", (long)dbk, found);
+	if (type == ASSET_TYPE_COL_MAP_SP && found && name) // (a level is being loaded)
+		mapcheck_clipmap(name, found);
 	if (type == ASSET_TYPE_LOCALIZE_ENTRY && found && name) {
 		LocalizeEntry *stock = (LocalizeEntry *)found;
 		for (int i = 0; i < COMMAND_FIXES; i++)

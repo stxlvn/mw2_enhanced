@@ -11,6 +11,7 @@
 
 #include "game.h"
 #include "addr.h"
+#include "lockstep.h"
 #include "log.h"
 #include "scripts.h"
 #include "zones.h"
@@ -54,6 +55,7 @@
 #include "settings.h"
 #include "upnp.h"
 #include "ping.h"
+#include "oldcoop.h"
 
 int proxy_init(void);
 int proxy_host_is_game(void);
@@ -304,6 +306,7 @@ static void install_all(void)
 	access_install();
 	enhopts_install();
 	netwatch_install();
+	lockstep_install(); // (the partner's smooth picture)
 	addr_scratch_check("after access_install");
 	upnp_install();
 	addr_scratch_check("after upnp_install");
@@ -347,6 +350,7 @@ static DWORD WINAPI identify(LPVOID unused)
 	while (!game && GetTickCount() - start < 120000) {
 		Sleep(10); // (was 100 ms: the mod came in up to 0.1 s after the window)
 		menus_iw4x_mp_early(0); // (the client's loader may fill the exe's imports in after DllMain)
+		oldcoop_early(0);
 		EnumWindows(find_game_window, (LPARAM)&game);
 	}
 	if (!game) {
@@ -355,6 +359,8 @@ static DWORD WINAPI identify(LPVOID unused)
 	}
 	log_printf("main32: game window %p after %lu ms", (void *)game, GetTickCount() - start);
 	menus_iw4x_mp_early(1);
+	oldcoop_early(1);
+	oldcoop_list();
 	// The code is unpacked once the game has a window (Steam's wrapper unpacks it before the game's own start runs; the iw4x-sp client patches it before it calls the game), so
 	// the build is identified and the mod put in at once, as the 64-bit build always did. Until v1.7.5 this waited 3 s here (from the first 32-bit slice, 2026-10-25, which
 	// only identified the build): the menus showed without the mod for those seconds, and a click on Multiplayer or a co-op button in them went to the game's own action.
@@ -467,6 +473,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	d3dcap_install(); // the exe's imports are loaded and its code has not run: the game has not created its device yet
 	menus_iw4x_mp_early(0); // (iw4x-sp: the game's own Multiplayer starts IW4x before the mod has its menus, src/menus.c)
+	oldcoop_early(0); // (iw4x-sp: before the game lists its archives, src/x86/oldcoop.c)
 	if (!proxy_init()) {
 		log_printf("main32: could not load the real winmm.dll");
 		return FALSE;

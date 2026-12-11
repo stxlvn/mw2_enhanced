@@ -49,6 +49,7 @@
 #endif
 #include "hook.h"
 #include "log.h"
+#include "mapcheck.h"
 #include "scrdebug.h"
 #include "scripts.h"
 
@@ -723,6 +724,7 @@ static char *add_source_buffer(const char *filename, const char *ext, const char
 		FN(RVA_DB_RAW_BUFFER, db_raw_buffer_t)(raw, buf, len);
 	}
 	dump_zone_script(ext, buf, len);
+	mapcheck_zone_script(ext, buf, len);
 
 	int n;
 	char *work = patched_text(ext, buf, len, &n, coop);
@@ -816,6 +818,7 @@ static script_entry_t *script_entry(const char *name, raw_file_t *raw)
 		buffer_original(raw, buf, len);
 		buf[len] = 0;
 		dump_zone_script(name, buf, len);
+		mapcheck_zone_script(name, buf, len);
 		e->text = patched_text(name, buf, len, &e->n, coop);
 		if (!e->text)
 			scrdebug_note_source(name, buf, len); // (the zone's own script: its function names are for the call stacks too)

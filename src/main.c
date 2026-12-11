@@ -23,6 +23,7 @@
 #include "native.h"
 #include "game.h"
 #include "localize.h"
+#include "lockstep.h"
 #include "log.h"
 #include "menus.h"
 #include "mirror.h"
@@ -118,6 +119,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		access_install();
 		enhopts_install();
 		netwatch_install();
+		lockstep_install();
 		shadergate_install();
 		addr_scratch_check("after access_install");
 		upnp_install();

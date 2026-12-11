@@ -2227,6 +2227,39 @@ reset_skill_keep_scene()
 	}
 }
 
+// The lobby's "If not revived" row (the host's choice, dvar mw2coop_bledout; the same on both machines, as mw2coop_ff): "1", a downed player whose time
+// (maps\_coop: 120, 90 or 60 s by the difficulty) runs out gets up beside his partner; else the mission fails, as the game has it.
+bled_out_returns()
+{
+	return is_campaign_coop() && GetDvar( "mw2coop_bledout" ) == "1";
+}
+
+// self: the downed player whose time has run out (maps\_coop player_coop_countdown_timer, _coop.gsc.patch hunk 7). He gets up beside his partner; in a scene or a
+// seat where he is; and where he is too when there has been no room beside the partner for 15 s (a ride, a ladder). He can still be revived meanwhile.
+back_in_action()
+{
+	level endon( "mw2coop_level_end" );
+	self endon( "death" );
+	self endon( "revived" );
+	partner = other_player( self );
+	how = "where he lies";
+	for ( waited = 0; waited < 15; waited += 0.1 )
+	{
+		if ( self IsLinked() )
+			break;
+		if ( !self ent_flag( "coop_pause_bleedout_timer" ) && !partner IsLinked() && self teleport_to_partner( partner ) )
+		{
+			how = self.mw2coop_moved_how;
+			break;
+		}
+		wait 0.1;
+	}
+	while ( self ent_flag( "coop_pause_bleedout_timer" ) )	// the partner is reviving him
+		wait 0.05;
+	state( player_label( self ) + " was not revived in time: back in action " + how );
+	self thread maps\_coop::player_coop_revive_self();	// (a thread: its "revived" ends this one)
+}
+
 // A player killed outright (a scripted Kill(), as when he steps off Cliffhanger's cave ledge,
 // owner 2026-10-22) is not downed and cannot be revived: the mission fails, as his death does in
 // single player. Without this the other player played on beside a dead partner.

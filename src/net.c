@@ -100,7 +100,7 @@ static int contains_word(const char *buf, int len, const char *word)
 
 // QA (2026-11-21, issue 27: "out of sync" over Steam while both games look the same): an internet link between two test copies on one PC. The environment
 // variables MW2COOP_QALAG (one-way delay in ms), MW2COOP_QAJITTER (up to that many ms more for each packet, the order kept) and MW2COOP_QALOSS (packets lost per
-// 1000) hold this copy's packets to IPv4 addresses other than loopback in a queue that a thread sends when they are due. Unset (players): nothing changes.
+// 1000; MW2COOP_QABURST "<enter>,<leave>,<lost>", each per 1000: bursts of loss begin and end with that chance at each packet) hold this copy's packets to IPv4 addresses other than loopback in a queue that a thread sends when they are due. Unset (players): nothing changes.
 typedef struct {
 	LONGLONG due;
 	SOCKET s;
@@ -110,7 +110,7 @@ typedef struct {
 } lag_packet_t;
 #define LAG_Q 512
 static lag_packet_t *lag_q;
-static int lag_head, lag_count, qa_lag, qa_jitter, qa_loss, lag_on;
+static int lag_head, lag_count, qa_lag, qa_jitter, qa_loss, qa_burst[3], qa_in_burst, lag_on;
 static LONGLONG lag_last_due;
 static long lag_lost, lag_sent;
 static CRITICAL_SECTION lag_lock;
@@ -162,7 +162,10 @@ static DWORD WINAPI lag_thread(LPVOID unused)
 static void lag_install(void)
 {
 	qa_lag = env_int("MW2COOP_QALAG"), qa_jitter = env_int("MW2COOP_QAJITTER"), qa_loss = env_int("MW2COOP_QALOSS");
-	if (qa_lag <= 0 && qa_jitter <= 0 && qa_loss <= 0)
+	char burst[32] = "";
+	if (GetEnvironmentVariableA("MW2COOP_QABURST", burst, sizeof(burst)))
+		sscanf(burst, "%d,%d,%d", &qa_burst[0], &qa_burst[1], &qa_burst[2]);
+	if (qa_lag <= 0 && qa_jitter <= 0 && qa_loss <= 0 && qa_burst[0] <= 0)
 		return;
 	lag_q = (lag_packet_t *)calloc(LAG_Q, sizeof(lag_packet_t));
 	if (!lag_q)
@@ -170,14 +173,16 @@ static void lag_install(void)
 	InitializeCriticalSection(&lag_lock);
 	CreateThread(NULL, 0, lag_thread, NULL, 0, NULL);
 	lag_on = 1;
-	log_printf("net: QA link: this copy's packets %d ms late, up to %d ms more, %d of 1000 lost", qa_lag, qa_jitter, qa_loss);
+	log_printf("net: QA link: this copy's packets %d ms late, up to %d ms more, %d of 1000 lost, bursts %d/%d/%d", qa_lag, qa_jitter, qa_loss, qa_burst[0], qa_burst[1], qa_burst[2]);
 }
 static int lag_send(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen) // 1: queued or lost (the caller returns len)
 {
 	if (!lag_on || !to || to->sa_family != AF_INET || ((const struct sockaddr_in *)to)->sin_addr.S_un.S_un_b.s_b1 == 127 || len <= 0 || len > 1500 ||
 	    tolen > (int)sizeof(struct sockaddr_storage))
 		return 0;
-	if (qa_loss > 0 && rand() % 1000 < qa_loss) {
+	if (qa_burst[0] > 0 && rand() % 1000 < (qa_in_burst ? qa_burst[1] : qa_burst[0]))
+		qa_in_burst = !qa_in_burst;
+	if (rand() % 1000 < (qa_in_burst ? qa_burst[2] : qa_loss)) {
 		lag_lost++;
 		return 1;
 	}
@@ -383,6 +388,8 @@ int net_send_mod(const char *text)
 	int n = snprintf(pkt, sizeof(pkt), "\xff\xff\xff\xff%s", text);
 	if (n <= 0 || n >= (int)sizeof(pkt) || !real_sendto)
 		return 0;
+	if (netwatch_send_paused())
+		return 1; // QA (mw2coop_netpause): as if sent
 	EnterCriticalSection(&peer_lock);
 	// the game's own socket as it is now (the one the game sent its last out-of-band packet from) is the one its receiver listens with; the one noted at the join may be gone
 	SOCKET use = game_socket != INVALID_SOCKET ? game_socket : peer_socket;
@@ -456,6 +463,7 @@ static const char desync_prefix[] = "\xff\xff\xff\xffmw2coop_desync "; // netwat
 static const char nw_prefix[] = "\xff\xff\xff\xffmw2coop_nw ";	  // netwatch.c: the rest of its messages
 static const char resync_prefix[] = "\xff\xff\xff\xffmw2coop_resync "; // saves.c: the host loads the common checkpoint
 static const char nick_prefix[] = "\xff\xff\xff\xffmw2coop_nick ";	      // nick.c: the partner's name in the lobby
+static const char start_prefix[] = "\xff\xff\xff\xffmw2coop_start";
 static int is_session_packet(const char *buf, int len)
 {
 	if ((len >= (int)sizeof(desync_prefix) - 1 && memcmp(buf, desync_prefix, sizeof(desync_prefix) - 1) == 0) ||
@@ -466,11 +474,10 @@ static int is_session_packet(const char *buf, int len)
 	static const char report[] = "\xff\xff\xff\xffmw2coop_report_"; // report.c: the partner's log asked for and sent
 	if (len >= (int)sizeof(report) - 1 && memcmp(buf, report, sizeof(report) - 1) == 0)
 		return 1;
-	static const char start[] = "\xff\xff\xff\xffmw2coop_start";
 	static const char ready[] = "\xff\xff\xff\xffmw2coop_ready";
 	static const char brief[] = "\xff\xff\xff\xffmw2coop_briefdone";
 	static const char cp[] = "\xff\xff\xff\xffmw2coop_cp ", retry[] = "\xff\xff\xff\xffmw2coop_retry "; // saves.c: the checkpoint each PC holds
-	return (len >= (int)sizeof(start) - 1 && memcmp(buf, start, sizeof(start) - 1) == 0) ||
+	return (len >= (int)sizeof(start_prefix) - 1 && memcmp(buf, start_prefix, sizeof(start_prefix) - 1) == 0) ||
 	       (len >= (int)sizeof(ready) - 1 && memcmp(buf, ready, sizeof(ready) - 1) == 0) ||
 	       (len >= (int)sizeof(brief) - 1 && memcmp(buf, brief, sizeof(brief) - 1) == 0) ||
 	       (len >= (int)sizeof(cp) - 1 && memcmp(buf, cp, sizeof(cp) - 1) == 0) ||
@@ -489,6 +496,157 @@ static int from_partner(const struct sockaddr *from)
 }
 
 static void hs_sent(const char *buf, int len, const struct sockaddr *to);
+
+// --- the host's settings at the launch ---
+// The host's settings for the mission ("mw2coop_start", progress.c: the difficulty, friendly fire, the saves...) go to the partner just before each coopLaunch. The
+// game sends coopLaunch again until the partner's game has answered it; the settings were one packet nobody answered. When that one was lost, the partner's game
+// started with settings of its own and the two games went apart (found 2026-12-11 on a test link that loses 8% of the packets). So the host sends copies of it
+// over the next 7 s, also while his game loads (a thread of their own), and the partner's PC keeps a coopLaunch that came without them until they are there. Not
+// for long: a host who loads sends the lobby nothing, and after 12 s of that the partner's game leaves the lobby (coop_lobbyTimeout). The settings name their
+// coopLaunch (" launch=<its hash>": the same in each copy the game sends of it, another at each launch), so older ones are not taken for this mission's.
+static CRITICAL_SECTION launch_lock;
+static struct {
+	SOCKET s;
+	struct sockaddr_storage to;
+	int tolen, len;
+	char data[512];
+} launch_copy; // the host: the settings packet the thread sends again
+static volatile LONG launch_copies_run;
+
+static void settings_send_once(SOCKET s, const char *pkt, int n, const struct sockaddr *to, int tolen)
+{
+	static volatile LONG lose = -1; // QA: MW2COOP_QA_LOSESTART=<n>: the first n of these packets are lost
+	if (lose < 0)
+		InterlockedCompareExchange(&lose, env_int("MW2COOP_QA_LOSESTART"), -1);
+	if (lose > 0 && InterlockedDecrement(&lose) >= 0) {
+		log_printf("net: QA: the settings packet of the launch is lost");
+		return;
+	}
+	send_to(s, pkt, n, 0, to, tolen);
+}
+
+static DWORD WINAPI launch_copies_thread(LPVOID unused)
+{
+	(void)unused;
+	static const int after[] = {40, 80, 160, 320, 640, 800, 1000, 1200, 1400, 1400};
+	for (int i = 0; i < (int)(sizeof(after) / sizeof(after[0])); i++) {
+		Sleep(after[i]);
+		EnterCriticalSection(&launch_lock);
+		settings_send_once(launch_copy.s, launch_copy.data, launch_copy.len, (const struct sockaddr *)&launch_copy.to, launch_copy.tolen);
+		LeaveCriticalSection(&launch_lock);
+	}
+	InterlockedExchange(&launch_copies_run, 0);
+	return 0;
+}
+
+static void settings_send(SOCKET s, const char *pkt, int n, const struct sockaddr *to, int tolen)
+{
+	settings_send_once(s, pkt, n, to, tolen);
+	if (n <= 0 || n > (int)sizeof(launch_copy.data) || !to || tolen <= 0 || tolen > (int)sizeof(launch_copy.to))
+		return;
+	EnterCriticalSection(&launch_lock);
+	launch_copy.s = s;
+	launch_copy.len = n;
+	launch_copy.tolen = tolen;
+	memcpy(launch_copy.data, pkt, n);
+	memcpy(&launch_copy.to, to, tolen);
+	LeaveCriticalSection(&launch_lock);
+	if (InterlockedCompareExchange(&launch_copies_run, 1, 0) == 0) {
+		HANDLE t = CreateThread(NULL, 0, launch_copies_thread, NULL, 0, NULL);
+		if (t)
+			CloseHandle(t);
+		else
+			InterlockedExchange(&launch_copies_run, 0);
+	}
+}
+
+static unsigned launch_id(const char *buf, int len)
+{
+	unsigned h = 2166136261u;
+	for (int i = 0; i < len; i++)
+		h = (h ^ (uint8_t)buf[i]) * 16777619u;
+	return h ? h : 1;
+}
+
+#define LAUNCH_KEEP_MS 7000 // a coopLaunch whose settings do not come goes to the game after so long
+static struct {
+	struct sockaddr_storage from;
+	int len;
+	DWORD since;
+	unsigned id;
+	char data[512];
+} launch_kept; // the partner's PC: the coopLaunch that waits for the host's settings (len 0: none)
+static unsigned launch_passed, settings_id; // ... the last one the game got, and the one the settings came for
+
+static void launch_kept_pass(void)
+{
+	hold_push((const struct sockaddr *)&launch_kept.from, sizeof(struct sockaddr_in), launch_kept.data, launch_kept.len);
+	launch_passed = launch_kept.id;
+	launch_kept.len = 0;
+}
+
+// The partner's PC: a packet of the host's for the game. 1: a coopLaunch, kept until his settings are there
+static int launch_keep(const char *buf, int len, const struct sockaddr *from)
+{
+	if (len < 12 || len > (int)sizeof(launch_kept.data) || *(const unsigned int *)buf != 0xffffffffu || !from || from->sa_family != AF_INET ||
+	    !contains_word(buf, len, "coopLaunch") || game_peek(RVA_PARTY_IS_HOST, 1))
+		return 0;
+	const unsigned id = launch_id(buf, len);
+	int keep = 0;
+	EnterCriticalSection(&launch_lock);
+	if (id == launch_passed || id == settings_id) {
+		launch_passed = id;
+	} else {
+		if (!launch_kept.len || launch_kept.id != id) {
+			launch_kept.since = GetTickCount();
+			log_printf("net: the host starts the mission and his settings have not come: they are waited for");
+		}
+		launch_kept.id = id;
+		launch_kept.len = len;
+		memcpy(launch_kept.data, buf, len);
+		memset(&launch_kept.from, 0, sizeof(launch_kept.from));
+		memcpy(&launch_kept.from, from, sizeof(struct sockaddr_in));
+		keep = 1;
+	}
+	LeaveCriticalSection(&launch_lock);
+	return keep;
+}
+
+// The partner's PC, every time his game looks for a packet: a coopLaunch is not kept for long
+static void launch_keep_poll(void)
+{
+	if (!launch_kept.len || GetTickCount() - launch_kept.since < LAUNCH_KEEP_MS)
+		return;
+	EnterCriticalSection(&launch_lock);
+	if (launch_kept.len && GetTickCount() - launch_kept.since < LAUNCH_KEEP_MS + 4000) {
+		log_printf("net: the host's settings have not come in %d s: the mission starts without them", LAUNCH_KEEP_MS / 1000);
+		launch_kept_pass();
+	}
+	launch_kept.len = 0; // (older: his game has left the lobby meanwhile)
+	LeaveCriticalSection(&launch_lock);
+}
+
+// The partner's PC: the host's settings. They are set once for a launch, and a coopLaunch that waits for them goes to the game
+static void settings_on_packet(const char *buf, int len)
+{
+	char text[512];
+	const int n = len < (int)sizeof(text) - 1 ? len : (int)sizeof(text) - 1;
+	memcpy(text, buf, n);
+	text[n] = 0;
+	const char *at = strstr(text, " launch=");
+	const unsigned id = at ? (unsigned)strtoul(at + 8, NULL, 16) : 0;
+	if (id && id == settings_id)
+		return; // (a copy)
+	progress_on_packet(buf, len);
+	EnterCriticalSection(&launch_lock);
+	settings_id = id;
+	if (launch_kept.len && (!id || id == launch_kept.id)) {
+		log_printf("net: the host's settings have come %u ms after his start: the mission starts", (unsigned)(GetTickCount() - launch_kept.since));
+		settings_id = launch_kept.id;
+		launch_kept_pass();
+	}
+	LeaveCriticalSection(&launch_lock);
+}
 
 static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen)
 {
@@ -516,8 +674,10 @@ static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const
 	    contains(buf, len, "coopLaunch")) {
 		char pkt[512];
 		int n = progress_launch_packet(pkt, sizeof(pkt));
+		if (n > 0 && n < (int)sizeof(pkt) - 20)
+			n += snprintf(pkt + n, sizeof(pkt) - n, " launch=%08x", launch_id(buf, len));
 		log_packet("send", to, pkt, n);
-		send_to(s, pkt, n, flags, to, tolen);
+		settings_send(s, pkt, n, to, tolen);
 	}
 	if (netwatch_send_paused() && to && to->sa_family == AF_INET && from_partner(to))
 		return len; // QA (mw2coop_netpause): as if sent
@@ -755,6 +915,7 @@ static int WINAPI my_recvfrom(SOCKET s, char *buf, int len, int flags, struct so
 		learn_polled_socket(s);
 	if (s == game_socket)
 		coop_fragment_buffers();
+	launch_keep_poll();
 	if (hold_count && !(flags & MSG_PEEK)) {
 		EnterCriticalSection(&hold_lock);
 		if (hold_count) {
@@ -916,6 +1077,10 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 			}
 			netwatch_partner_packet(); // any packet of his: the lockstep frames, his usercmds, the mod's own
 			note_coopdis(0, buf, r);
+			if (!(flags & MSG_PEEK) && launch_keep(buf, r, from)) {
+				WSASetLastError(WSAEWOULDBLOCK);
+				return SOCKET_ERROR;
+			}
 		}
 		// The partner is learnt from his connect only once access.c has let it through (night audit 2026-11-17, NET-1: any packet with the text "coopConnect" anywhere, a
 		// refused connect included, made its sender the partner, and the real partner's start / ready packets were then ignored as a stranger's).
@@ -945,22 +1110,25 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 			// consumed either way: the game has nothing to do with it
 			if (from_partner(from)) {
 				if (r >= (int)sizeof(desync_prefix) - 1 && memcmp(buf, desync_prefix, sizeof(desync_prefix) - 1) == 0) {
-					char t[40] = "", *e = NULL; // "<level time> <server id>" (an older build: the time only)
+					char t[40] = "", *e = NULL, *g = NULL; // "<level time> <server id> <frames that agreed before>" (an older build: the time, or the first two)
 					const int k = r - (int)(sizeof(desync_prefix) - 1);
 					memcpy(t, buf + sizeof(desync_prefix) - 1, k < 39 ? k : 39);
 					const long time = strtol(t, &e, 10);
-					netwatch_on_desync_packet((int)time, e ? (int)strtol(e, NULL, 10) : 0);
+					const int sid = e ? (int)strtol(e, &g, 10) : 0;
+					netwatch_on_desync_packet((int)time, sid, g && *g == ' ' ? atoi(g) : -1);
 				} else if (r >= (int)sizeof(nw_prefix) - 1 && memcmp(buf, nw_prefix, sizeof(nw_prefix) - 1) == 0) {
-					char t[32] = "";
+					char t[160] = "";
 					const int k = r - (int)(sizeof(nw_prefix) - 1);
-					memcpy(t, buf + sizeof(nw_prefix) - 1, k < 31 ? k : 31);
+					memcpy(t, buf + sizeof(nw_prefix) - 1, k < 159 ? k : 159);
 					netwatch_on_packet(t);
 				} else if (r >= (int)sizeof(nick_prefix) - 1 && memcmp(buf, nick_prefix, sizeof(nick_prefix) - 1) == 0) {
 					char t[64] = "";
 					const int k = r - (int)(sizeof(nick_prefix) - 1);
 					memcpy(t, buf + sizeof(nick_prefix) - 1, k < 63 ? k : 63);
 					nick_on_packet(t);
-				} else if (!report_on_packet(buf, r) && !progress_on_packet(buf, r) && !saves_on_packet(buf, r))
+				} else if (r >= (int)sizeof(start_prefix) - 1 && memcmp(buf, start_prefix, sizeof(start_prefix) - 1) == 0) {
+					settings_on_packet(buf, r);
+				} else if (!report_on_packet(buf, r) && !saves_on_packet(buf, r))
 					menus_on_packet(buf, r);
 			} else if (InterlockedIncrement(&ignored_packets) <= 5)
 				log_printf("net: a start or ready packet from an address that is not the partner's was ignored");
@@ -1011,6 +1179,7 @@ void net_install(void)
 {
 	InitializeCriticalSection(&peer_lock);
 	InitializeCriticalSection(&hold_lock);
+	InitializeCriticalSection(&launch_lock);
 	InitializeCriticalSection(&hs_lock);
 	modver_start(); // (the content's fingerprint is read once, here on a thread of its own, before any join)
 	CreateThread(NULL, 0, hold_drain_thread, NULL, 0, NULL);

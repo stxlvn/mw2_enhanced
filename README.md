@@ -33,7 +33,7 @@
 - 🤝 **The real campaign, for two.** Both PCs run the same level in lockstep, so the world, the enemies and every scripted scene are shared, not faked.
 - 🎬 **Every set piece reworked for two players**: vehicles, turrets, climbs, swims, cutscenes and the final knife fight. The [list](#missions) is below.
 - 🎯 **Enemies fight both of you**, and scenes that protect the player protect both.
-- 🩹 **Downs and revives** with the game's own Spec Ops system; both down means a restart together.
+- 🩹 **Downs and revives** with the game's own Spec Ops system; both down means a restart together. The host picks in the lobby what happens to a player nobody revived in time: the mission fails, or they get up beside their partner.
 - 🚩 **The game's own checkpoints**: a failed mission takes both back to the last one, with the level, the enemies and both players' weapons as they were.
 - 💾 **A save for each playthrough**, kept by the host. It remembers who played it: "Continue" goes on with that partner from the last checkpoint, "Pick a save" lists the rest. Missions and achievements unlock for both, as in single player.
 - 🔁 **Back after a broken connection**: when the link breaks or one game crashes, the partner's game joins the host's lobby again by itself, and both go on from the last checkpoint after 5 seconds. A game that closed asks at its next start, within 30 minutes, whether to go on.
@@ -45,7 +45,7 @@
 - 💬 **Text chat**: T opens a line, Enter sends it.
 - 🎙 **Push-to-talk voice**: hold CapsLock to talk, no Discord needed.
 - 🎞 **Loads like single player**: the mission's briefing film plays for both, and either player can skip it.
-- 🌐 **Made for real connections**: a Windows Firewall prompt and UPnP port forwarding for the host, and Steam invites that get through any router.
+- 🌐 **Made for real connections**: a Windows Firewall prompt and UPnP port forwarding for the host, and Steam invites that get through any router. On a bad connection the picture catches up smoothly and your shots still count.
 - 🖥 **Split screen on one PC** (experimental): two players in one window, cut top and bottom as on the Xbox 360, in the campaign and in Spec Ops. Each has their own view, weapons, HUD and difficulty, and their own aim assist and vibration on a gamepad.
 - 🐞 **Report a bug**: a row in the pause menu packs the logs of both PCs, a screenshot and the crash dump into a zip in `mw2coop\reports`.
 
@@ -266,7 +266,7 @@ Testers: use a **copy** of the game folder, not your Steam install, and start it
 
 Scenarios:
 - **Any map:** `spawn`, `leash`, `look` (players face each other for frames), `targets` (whom the enemies fight), `buttons` (real Forward and Use on each player's machine), `introfreeze`, `tour` (every start point of a level, real-input walk, triggers, frames from both screens).
-- **Downs and difficulty:** `god`, `downs` (Recruit), `sceneskill` (a scene's threatbias and accuracy through a down and a revive), `skill` (the host's pick on both machines).
+- **Downs and difficulty:** `god`, `downs` (Recruit), `bledout` (the lobby's "If not revived"), `sceneskill` (a scene's threatbias and accuracy through a down and a revive), `skill` (the host's pick on both machines).
 - **S.S.D.D.:** `intro`, `restart`, `end`, `resume` (`@continue`), `pickups`, `bay`.
 - **Team Player:** `rkintro`, `board`, `rideend`, `turret`. **Wolverines!:** `ride`. **Takedown:** `takedown`, `takedown2`.
 - **The Only Easy Day:** `oilrig`, `oilrig2`. **Cliffhanger:** `climb`, `snow`, `snowpick`.

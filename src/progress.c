@@ -582,7 +582,7 @@ static void continue_f(void)
 }
 
 // Host dvars the client must match before the level loads (level scripts read them).
-static const char *const session_dvars[] = {"start", "mw2coop_god", "mw2coop_skill", "mw2coop_ff", "mw2coop_cp_start", "mw2coop_cp_pos",
+static const char *const session_dvars[] = {"start", "mw2coop_god", "mw2coop_skill", "mw2coop_ff", "mw2coop_bledout", "mw2coop_cp_start", "mw2coop_cp_pos",
 							  "mw2coop_fall_damage", "mw2coop_jump_height", "mw2coop_gravity", "mw2coop_saves", "mw2coop_snapkey",
 							  "mw2coop_snapload", "mw2coop_museum"};
 #define SESSION_DVARS (int)(sizeof(session_dvars) / sizeof(session_dvars[0]))

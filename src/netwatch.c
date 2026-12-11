@@ -15,7 +15,8 @@
 //     executing a frame (the frame executor, 64: rva 0x2302d0, 32: VA 0x40c4f0) and takes the difference to its own hash: while both PCs play the same game, both
 //     hashes take the same additions and the difference stays the same (whatever it started at: a restart, a loaded checkpoint). The frame where it changes is
 //     the first that differed: logged, told to the host (packet mw2coop_desync), shown on both PCs. When the difference holds still again for 10 s (a checkpoint
-//     restart brought the games together), that is said too.
+//     restart brought the games together), that is said too. Games that differ from a level's or a checkpoint's first frames are not brought together by loading
+//     it again: with different files of the mission on the two PCs (mapcheck.c) the players are told that at once, else after two loads.
 //
 // [netwatch] in settings.ini is not needed: the checks are on in every network co-op session; [native] netwatch=0 turns both off, netwatchlog=1 logs every
 // frame's hashes (QA).
@@ -29,6 +30,8 @@
 #include "hook.h"
 #include "localize.h"
 #include "log.h"
+#include "mapcheck.h"
+#include "menus.h"
 #include "scrdebug_stack.h"
 #include "net.h"
 #include "netwatch.h"
@@ -73,7 +76,9 @@ static volatile LONG pending;		  // the notice the main thread is to show (NOTE_
 static volatile LONG pending_secs;	  // its number of seconds
 static volatile LONG partner_desync_time; // the host: the level time the client reported a divergence at (packet), 0 none
 static volatile LONG desync_since;	  // the client: the level time of the first differing frame (0: they agree)
-static volatile LONG desync_state;	  // the client: 1 found (the host is told), 2 the host loads the common checkpoint, 3 it cannot
+static volatile LONG desync_state;	  // the client: 1 found (the host is told), 2 the host loads the common checkpoint, 3 it cannot, 4 the PCs' files differ, 5 no load helps
+static volatile LONG desync_agreed;	  // the client: how many frames agreed before the first differing one
+static volatile LONG partner_agreed;	  // the host: the same, as the client reported it (-1: not known)
 static volatile LONG resync_wait;	  // the client: a checkpoint load for this is on its way: say so when the hashes agree after it
 static volatile LONG partner_insync;	  // the host: the client says the games agree again
 static volatile LONG desync_sid;	  // the client: the lockstep frames' serverId of the level where it found the difference (sent with the report)
@@ -81,7 +86,10 @@ static volatile LONG exec_sid;		  // the serverId of the last lockstep frame exe
 static volatile LONG switching;		  // a restart or a load runs here (netwatch_level_switch) and no frame of the level after it has been executed yet
 static volatile LONG switch_sid, switch_time; // the last frame's serverId and level time when it began
 static volatile LONG level_gen;		  // the number of level switches
-enum { NOTE_NONE, NOTE_SILENT, NOTE_BACK, NOTE_DESYNC, NOTE_INSYNC, NOTE_RESYNC, NOTE_RESYNCFAIL, NOTE_RESYNCED };
+enum { NOTE_NONE, NOTE_SILENT, NOTE_BACK, NOTE_DESYNC, NOTE_INSYNC, NOTE_RESYNC, NOTE_RESYNCFAIL, NOTE_RESYNCED, NOTE_FILES, NOTE_USELESS };
+#define EARLY_FRAMES 100 // games that go apart within so many frames (5 s) of a level's start or a load differed from its start
+#define EARLY_LOADS 2	 // how often the checkpoint is loaded for that on one map
+#define REPEAT_MS(shown) ((shown) >= 3 ? 120000u : 15000u) // how long until NOTE_FILES / NOTE_USELESS is shown again: three times, then every 2 minutes
 
 // --- what went into the hash (2026-11-21, issue 27; 64 bits first, the 32-bit build and iw4x-sp the same day) ---
 // The hash takes, between its on and off functions (64: 0x22dec0 / 0x22ded0): for each player, vehicle and actor (G_RunFrameForEntity, 64: 0x174920, 32: VA 0x5bfdb0)
@@ -464,12 +472,14 @@ static void diverged(int time, int was, int now, int host_hash, int ours)
 	if (dv.changes <= 20 || dv.changes % 200 == 0)
 		log_printf("netwatch: the games differ from level time %d on: the host's state hash %08x, ours %08x (the difference was %08x, now %08x; %llu frames agreed before, change %d)", time,
 			   (unsigned)host_hash, (unsigned)ours, (unsigned)was, (unsigned)now, dv.matched, dv.changes);
+	const unsigned long long agreed = dv.matched;
 	dv.matched = 0;
 	dv.steady_since = GetTickCount();
 	nw_dump(dv.last_frame - 50, dv.last_frame, "this PC (the client, it found the difference)"); // the step after the frame before: its additions made the difference
 	if (!dv.said) {
 		dv.said = 1;
 		InterlockedExchange(&desync_sid, dv.server_id);
+		InterlockedExchange(&desync_agreed, agreed < 1000000 ? (LONG)agreed : 1000000);
 		InterlockedExchange(&desync_since, time ? time : 1); // netwatch_poll shows it and tells the host, who loads the common checkpoint (saves_resync)
 		InterlockedExchange(&desync_state, 1);
 	}
@@ -689,7 +699,7 @@ void netwatch_partner_packet(void)
 // A report about the level before a restart or a load is dropped: the restart brings both games back to one start anyway, and the checkpoint load it would ask for
 // came on top of that restart as a second one (2026-11-21, network tour of Roadkill: the client found the games apart in the last frames before the tour's
 // restart, its report reached the host 220 ms after that restart, and the host restarted the level again 1.7 s into it and crashed in the entity spawn).
-void netwatch_on_desync_packet(int time, int sid)
+void netwatch_on_desync_packet(int time, int sid, int agreed)
 {
 	if (switching || (sid && exec_sid && sid != exec_sid)) {
 		static DWORD said;
@@ -701,13 +711,31 @@ void netwatch_on_desync_packet(int time, int sid)
 	}
 	log_printf("netwatch: the partner's PC says the games differ from level time %d on", time);
 	nw_dump(time - 100, time - 50, "this PC (the host, told by the client)");
+	InterlockedExchange(&partner_agreed, agreed);
 	InterlockedExchange(&partner_desync_time, time ? time : 1);
 }
 
-// "mw2coop_nw <word> [n]": the host could not bring the games together (fail), the client says they agree again (insync)
+// the client: the games differed from the level's or the checkpoint's start, and the two PCs' files of this mission differ
+static int early_files(void)
+{
+	return desync_agreed < EARLY_FRAMES && mapcheck_differs() > 0;
+}
+
+// "mw2coop_nw <word> [n]": the host could not bring the games together (fail; files: the two PCs' files of the mission differ; useless: loads do not help), the
+// client says they agree again (insync), the partner's files of the mission (map)
 void netwatch_on_packet(const char *text)
 {
-	if (!strncmp(text, "fail", 4)) {
+	if (!strncmp(text, "map ", 4)) {
+		mapcheck_on_packet(text + 4);
+	} else if (!strncmp(text, "files", 5) || !strncmp(text, "useless", 7)) {
+		const int files = text[0] == 'f', to = files ? 4 : 5;
+		const LONG was = InterlockedExchange(&desync_state, to);
+		if (was != to) {
+			log_printf("netwatch: the host loads no checkpoint for this: %s", files ? "the two PCs' files of this mission differ" : "the games differ from its start each time");
+			if (!(files && early_files())) // (else netwatch_poll has shown it already)
+				InterlockedExchange(&pending, files ? NOTE_FILES : NOTE_USELESS);
+		}
+	} else if (!strncmp(text, "fail", 4)) {
 		static DWORD at;
 		if (GetTickCount() - at > 5000) // (one a report)
 			log_printf("netwatch: the host cannot load a common checkpoint for this");
@@ -757,6 +785,85 @@ static void load_wait_patience(void)
 	d->current.integer = d->latched.integer = LOAD_WAIT_MS;
 }
 
+// The host: the client's report that the games went apart at level time pd (control thread).
+static int early_count; // how many times the games differed from the start on this map
+static int told_kind, told_times;  // the notice this PC's player gets in place of a checkpoint (NOTE_FILES, NOTE_USELESS; 0: none), and how often it was shown
+static unsigned told_gen;	   // ... on this level
+static DWORD told_at;
+static void partner_report(LONG pd, DWORD now)
+{
+	static char early_map[64];
+	static unsigned early_gen;
+	static DWORD held_at;
+	const LONG agreed = partner_agreed;
+	const int early = agreed >= 0 && agreed < EARLY_FRAMES, differs = mapcheck_differs();
+	if (early && differs < 0) { // his files of this mission are not known yet: his packet is waited for a moment
+		if (!held_at)
+			held_at = now ? now : 1;
+		if (now - held_at < 4000) {
+			InterlockedCompareExchange(&partner_desync_time, pd, 0);
+			return;
+		}
+	}
+	held_at = 0;
+	char map[64] = "";
+	game_dvar_raw("mapname", map, sizeof(map));
+	if (strcmp(map, early_map) != 0) {
+		lstrcpynA(early_map, map, sizeof(early_map));
+		early_count = 0;
+	}
+	if (early && (!early_count || early_gen != (unsigned)level_gen)) { // (his report comes again every 15 s: counted once a level)
+		early_gen = (unsigned)level_gen;
+		early_count++;
+	}
+	int stop = !early ? NOTE_NONE : differs > 0 ? NOTE_FILES : early_count > EARLY_LOADS ? NOTE_USELESS : NOTE_NONE;
+	if (!stop) {
+		char why[200] = "";
+		const int r = saves_resync(pd, why, sizeof(why));
+		if (r != 0)
+			InterlockedExchange(&pending_secs, pd / 1000);
+		if (r > 0)
+			InterlockedExchange(&pending, NOTE_RESYNC);
+		if (r >= 0)
+			return;
+		log_printf("netwatch: the games cannot be brought together: %s", why);
+		if (differs <= 0) {
+			InterlockedExchange(&pending, NOTE_RESYNCFAIL);
+			net_send_mod("mw2coop_nw fail");
+			return;
+		}
+		stop = NOTE_FILES;
+	}
+	log_printf("netwatch: no checkpoint is loaded for this: %s (%ld frames agreed before, time %d on this map)",
+		   stop == NOTE_FILES ? "the two PCs' files of this mission differ" : "the games differ from its start each time", (long)agreed, early_count);
+	InterlockedExchange(&pending, stop);
+	if (told_kind != stop || told_gen != (unsigned)level_gen)
+		told_times = 1;
+	told_kind = stop, told_gen = (unsigned)level_gen, told_at = now;
+	net_send_mod(stop == NOTE_FILES ? "mw2coop_nw files" : "mw2coop_nw useless");
+}
+
+// Both PCs tell each other which files of the mission they have (mapcheck.c): from the moment the level loads, often at first
+static void send_map(int peer, DWORD now)
+{
+	static char last[64];
+	static DWORD next;
+	static int sent;
+	char text[160], map[64] = "";
+	if (!peer || !mapcheck_packet(text, sizeof(text)))
+		return;
+	sscanf(text, "mw2coop_nw map %63s", map);
+	if (strcmp(map, last) != 0) {
+		lstrcpynA(last, map, sizeof(last));
+		sent = 0;
+	} else if ((int)(now - next) < 0)
+		return;
+	else if (sent >= 15 && !level_runs())
+		return; // (no level runs any more)
+	next = now + (++sent < 15 ? 2000 : 30000);
+	net_send_mod(text);
+}
+
 // Every 250 ms (control.c): decides the notices; the main thread shows them (netnotice_f).
 void netwatch_poll(void)
 {
@@ -767,9 +874,18 @@ void netwatch_poll(void)
 	static DWORD silent_next;
 	const DWORD now = GetTickCount(), pkt = (DWORD)last_packet, ex = (DWORD)last_exec;
 	const int peer = net_partner_known();
+	// Silence is counted from his last packet, at the earliest from the moment the level is played here: the loading screen and the briefing are passed in silence
+	// on both PCs, and the one who skipped the film first was told "no sign of your partner for 78 s" before the first packet after it came (a player's report, 2026-12-11)
+	static DWORD played_since;
+	const int ui = menus_ui_state(), plays = level_runs() && ui != 3 && ui != 6; // (3: the briefing, 6: the loading screen)
+	if (!plays)
+		played_since = 0;
+	else if (!played_since)
+		played_since = now ? now : 1;
+	const DWORD quiet = !plays ? 0 : now - pkt < now - played_since ? now - pkt : now - played_since;
 	// silence: the level ran here when his packets stopped (this PC executed lockstep frames within 2 s of his last packet), and a level still runs here
-	if (peer && pkt && level_runs() && now - pkt > 3000 && (int)(ex - pkt) > -2000) {
-		const int secs = (int)((now - pkt) / 1000);
+	if (peer && pkt && quiet > 3000 && (int)(ex - pkt) > -2000) {
+		const int secs = (int)(quiet / 1000);
 		if (!silent_said || (int)(now - silent_next) >= 0) {
 			if (!silent_said)
 				log_printf("netwatch: no packet from the partner for %d s while the level runs", secs);
@@ -782,40 +898,46 @@ void netwatch_poll(void)
 		InterlockedExchange(&pending_secs, silent_secs);
 		InterlockedExchange(&pending, NOTE_BACK);
 		silent_said = 0;
-	} else if (silent_said && !level_runs())
+	} else if (silent_said && !plays)
 		silent_said = 0; // (the level ended meanwhile: a load)
 	// the host: the client found the games apart: both load the last checkpoint they hold in common (saves.c), or the players are told they cannot
 	const LONG pd = InterlockedExchange(&partner_desync_time, 0);
-	if (pd) {
-		char why[200] = "";
-		const int r = saves_resync(pd, why, sizeof(why));
-		if (r != 0)
-			InterlockedExchange(&pending_secs, pd / 1000);
-		if (r > 0)
-			InterlockedExchange(&pending, NOTE_RESYNC);
-		else if (r < 0) {
-			log_printf("netwatch: the games cannot be brought together: %s", why);
-			InterlockedExchange(&pending, NOTE_RESYNCFAIL);
-			net_send_mod("mw2coop_nw fail");
-		}
-	}
+	if (pd)
+		partner_report(pd, now);
 	const LONG pi = InterlockedExchange(&partner_insync, 0);
-	if (pi)
+	if (pi) {
 		InterlockedExchange(&pending, pi == 2 ? NOTE_RESYNCED : NOTE_INSYNC);
+		early_count = 0;
+		told_kind = NOTE_NONE;
+	}
+	if (told_kind && (told_gen != (unsigned)level_gen || !peer || !level_runs()))
+		told_kind = NOTE_NONE; // (a level later, or the session is over)
+	else if (told_kind && now - told_at >= REPEAT_MS(told_times)) { // (the first one can be lost behind the level's briefing)
+		told_at = now;
+		told_times++;
+		InterlockedExchange(&pending, told_kind);
+	}
+	send_map(peer, now);
 	// the client: until the host has answered, the report again every 15 s; when it cannot, the notice again every 15 s (the game's message stays about 5 s)
-	static DWORD desync_next;
+	static DWORD desync_at;
+	static int desync_shown;
 	const LONG ds = desync_since, st = desync_state;
-	if (ds && st != 2 && (!desync_next || (int)(now - desync_next) >= 0)) {
-		desync_next = now + 15000;
+	if (st < 4)
+		desync_shown = 0;
+	if (ds && st != 2 && (!desync_at || now - desync_at >= REPEAT_MS(desync_shown))) {
+		desync_at = now ? now : 1;
+		desync_shown += st >= 4;
 		InterlockedExchange(&pending_secs, ds / 1000);
-		InterlockedExchange(&pending, st == 3 ? NOTE_RESYNCFAIL : NOTE_DESYNC);
+		InterlockedExchange(&pending, st == 4 || (st == 1 && early_files()) ? NOTE_FILES : st == 5 ? NOTE_USELESS : st == 3 ? NOTE_RESYNCFAIL : NOTE_DESYNC);
 		if (st == 1) {
-			char text[64];
-			snprintf(text, sizeof(text), "mw2coop_desync %ld %ld", (long)ds, (long)desync_sid);
+			char text[160];
+			if (mapcheck_packet(text, sizeof(text))) // (first: the host loads no checkpoint when the files differ)
+				net_send_mod(text);
+			snprintf(text, sizeof(text), "mw2coop_desync %ld %ld %ld", (long)ds, (long)desync_sid, (long)desync_agreed);
 			net_send_mod(text);
 		}
 	} else if (!ds)
-		desync_next = 0;
+		desync_at = 0;
 	if (pending != NOTE_NONE && level_runs())
 		game_cbuf_addtext("mw2coop_netnotice\n");
 }
@@ -837,16 +959,19 @@ static void notice_f(void)
 	const int secs = (int)pending_secs;
 	const char *name = kind == NOTE_SILENT ? "MW2COOP_NET_SILENT_FMT" : kind == NOTE_BACK ? "MW2COOP_NET_BACK_FMT" : kind == NOTE_DESYNC ? "MW2COOP_NET_DESYNC_FMT" :
 			   kind == NOTE_RESYNC ? "MW2COOP_NET_RESYNC_FMT" : kind == NOTE_RESYNCFAIL ? "MW2COOP_NET_RESYNCFAIL_FMT" : kind == NOTE_RESYNCED ? "MW2COOP_NET_RESYNCED" :
-															       "MW2COOP_NET_INSYNC";
+			   kind == NOTE_FILES ? "MW2COOP_NET_FILES" : kind == NOTE_USELESS ? "MW2COOP_NET_USELESS" : "MW2COOP_NET_INSYNC";
 	const char *fmt = localize_text(name);
 	char text[400];
 	if (!fmt)
 		fmt = name;
-	if (kind == NOTE_INSYNC || kind == NOTE_RESYNCED)
+	if (kind == NOTE_INSYNC || kind == NOTE_RESYNCED || kind == NOTE_FILES || kind == NOTE_USELESS)
 		lstrcpynA(text, fmt, sizeof(text));
 	else
 		snprintf(text, sizeof(text), fmt, secs);
 	((void (*)(int, const char *, int))(base + NW_GAME_MESSAGE))(0, text, 0); // (0: the whole line at once; 0x11, the game's "Game saved", types it out letter by letter)
+	const char *more = kind == NOTE_FILES ? localize_text("MW2COOP_NET_FILES2") : kind == NOTE_USELESS ? localize_text("MW2COOP_NET_USELESS2") : NULL;
+	if (more)
+		((void (*)(int, const char *, int))(base + NW_GAME_MESSAGE))(0, more, 0);
 	log_printf("netwatch: shown: %s", name);
 }
 // QA: mw2coop_netpause <ms> (this PC sends the partner nothing for that long: net.c asks netwatch_send_paused), mw2coop_netqa_desync (64 bits: player 1's

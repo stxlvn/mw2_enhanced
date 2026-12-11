@@ -29,6 +29,14 @@ REFERENCE           MW2COOP_FF_OFF
 LANG_ENGLISH        "Friendly fire: off"
 LANG_RUSSIAN        "Огонь по своим: выкл"
 
+REFERENCE           MW2COOP_BLEDOUT_FAIL
+LANG_ENGLISH        "If not revived: mission failed"
+LANG_RUSSIAN        "Не подняли: провал миссии"
+
+REFERENCE           MW2COOP_BLEDOUT_BACK
+LANG_ENGLISH        "If not revived: back in action"
+LANG_RUSSIAN        "Не подняли: вернётся в строй"
+
 REFERENCE           MW2COOP_READY_SET
 LANG_ENGLISH        "Ready"
 LANG_RUSSIAN        "Готов"
@@ -716,6 +724,22 @@ LANG_RUSSIAN        "^3Рассинхронизация с %d с: оба ПК з
 REFERENCE           MW2COOP_NET_RESYNCFAIL_FMT
 LANG_ENGLISH        "^1Out of sync since %d s and no common checkpoint: restart the level"
 LANG_RUSSIAN        "^1Рассинхронизация с %d с: общей контрольной точки нет, перезапустите уровень"
+
+REFERENCE           MW2COOP_NET_FILES
+LANG_ENGLISH        "^3You and your partner have different files of this mission"
+LANG_RUSSIAN        "^3У вас с напарником разные файлы этой миссии"
+
+REFERENCE           MW2COOP_NET_FILES2
+LANG_ENGLISH        "^3Your games drift apart in it: verify the game files on both PCs"
+LANG_RUSSIAN        "^3Игры в ней расходятся: проверьте файлы игры на обоих ПК"
+
+REFERENCE           MW2COOP_NET_USELESS
+LANG_ENGLISH        "^3Out of sync from the very start of this mission, every time"
+LANG_RUSSIAN        "^3Рассинхронизация с самого начала миссии, каждый раз"
+
+REFERENCE           MW2COOP_NET_USELESS2
+LANG_ENGLISH        "^3Loading the checkpoint doesn't help: verify the game files on both PCs"
+LANG_RUSSIAN        "^3Загрузка контрольной точки не помогает: проверьте файлы игры на обоих ПК"
 
 REFERENCE           MW2COOP_NET_RESYNCED
 LANG_ENGLISH        "^2Back in sync: the game goes on from the common checkpoint"

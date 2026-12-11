@@ -98,7 +98,8 @@ mw2coop folder. Nothing of the game is replaced.
 
 Play (in the game's menus): the host picks Campaign -> TWO PLAYERS ONLINE; the lobby opens
 on the mission where you stopped (Change Op picks another; Access sets who may join: open,
-Steam friends only, or a password; Friendly fire: on or off). The partner joins through a Steam invite (Invite Friend),
+Steam friends only, or a password; Friendly fire: on or off; If not revived: the mission fails
+or the player gets up beside the partner). The partner joins through a Steam invite (Invite Friend),
 or on a shared network (LAN, Radmin VPN) through Campaign -> JOIN A GAME (pick the game from
 the list, or enter the host's address). Both press Ready, the host presses Start. Progress is
 kept by the host (mw2coop\progress), one save per playthrough with its players: Continue opens

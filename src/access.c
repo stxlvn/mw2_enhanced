@@ -20,6 +20,9 @@
 //   mw2coop_ff ("1"/"0"), sent to the client with coopLaunch (src/progress.c) and applied by
 //   maps\_mw2coop::friendly_fire_setting() on both machines.
 //
+// Host: the "If not revived" row under that one: a downed player whose time runs out fails the mission ("0", as the game has it; the default) or gets up beside
+//   his partner ("1"). Both down fails it either way. The dvar mw2coop_bledout, sent like mw2coop_ff; maps\_mw2coop::bled_out_returns().
+//
 // Client: a locked lobby from the list, or an address typed in, opens a text popup
 // ("mw2coop_edit", a copy of the create-profile popup with its edit field bound to the dvar
 // mw2coop_edit). The same popup sets the host's password.
@@ -50,6 +53,7 @@ static volatile LONG access_mode = ACCESS_OPEN;
 static char password[33];
 static volatile LONG hosting; // this PC holds a campaign lobby (set by the menu tick)
 static volatile LONG friendly_fire = 1;
+static volatile LONG bledout_back; // a downed player nobody revived gets up beside his partner
 
 static volatile uint64_t rejoin_partner_xuid; // rejoin.c: the partner of a session that broke off, let in whatever the access (0: none)
 
@@ -267,6 +271,16 @@ static void ff_f(void)
 	log_printf("access: friendly fire between players %s", friendly_fire ? "on" : "off");
 }
 
+// mw2coop_bledout_row: the lobby's If not revived row
+static void bledout_f(void)
+{
+	if (!base[RVA_PARTY_IS_HOST])
+		return;
+	InterlockedExchange(&bledout_back, !bledout_back);
+	game_cbuf_addtext(bledout_back ? "set mw2coop_bledout 1\n" : "set mw2coop_bledout 0\n");
+	log_printf("access: a player not revived in time: %s", bledout_back ? "gets up beside his partner" : "the mission fails");
+}
+
 static uint8_t *lobby_row(uint8_t *from, uint8_t *menu, const char *name, const char *text, const char *action, float y)
 {
 	uint8_t *row = ui_clone_item(from, menu);
@@ -283,8 +297,8 @@ static uint8_t *lobby_row(uint8_t *from, uint8_t *menu, const char *name, const 
 
 // The Nickname, Access and Friendly fire rows: inserted into coop_lobby's items. The Nickname row (nick.c; owner, 2026-11-20) is in both of its lobbies, the campaign's
 // and Spec Ops', for the host and the client alike, on the free line under Invite a friend; in the campaign lobby the host's rows follow it.
-#define LOBBY_ROWS 6 // nickname, access, friendly fire, password, and the split screen lobby's two difficulty rows (shown by menus.c)
-#define LOBBY_SHIFT_ROWS 4 // the lines the rows below move down (the first four rows; the difficulty rows only exist in the split screen lobby, which lays them out itself)
+#define LOBBY_ROWS 7 // nickname, access, friendly fire, if not revived, password, and the split screen lobby's two difficulty rows (shown by menus.c)
+#define LOBBY_SHIFT_ROWS 5 // the lines the rows below move down (the first five rows; the difficulty rows only exist in the split screen lobby, which lays them out itself)
 static uint8_t *lobby_menu, **native_items, **campaign_items, **specops_items, **spec_split_items, *password_row;
 
 // The campaign lobby's texts beside the operation panel: right of the operation's name row (x 0..216) and of its picture, from the name's line down,
@@ -330,21 +344,24 @@ static void patch_lobby_row(int campaign, int spec_split)
 					    "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_access\" ; ", y + BUTTON_HEIGHT);
 		uint8_t *ff = lobby_row(items[at], menu, "mw2coop_ff", "@MW2COOP_FF",
 					"\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_ff\" ; ", y + 2 * BUTTON_HEIGHT);
+		uint8_t *bledout = lobby_row(items[at], menu, "mw2coop_bledout", "@MW2COOP_BLEDOUT",
+					     "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_bledout_row\" ; ", y + 3 * BUTTON_HEIGHT);
 		password_row = lobby_row(items[at], menu, "mw2coop_password", "@MW2COOP_PW",
-					 "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_password\" ; ", y + 3 * BUTTON_HEIGHT);
+					 "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_password\" ; ", y + 4 * BUTTON_HEIGHT);
 		uint8_t *skill1 = lobby_row(items[at], menu, "mw2coop_skill1", "@MW2COOP_SKILL1",
-					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p1\" ; ", y + 4 * BUTTON_HEIGHT);
+					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p1\" ; ", y + 5 * BUTTON_HEIGHT);
 		uint8_t *skill2 = lobby_row(items[at], menu, "mw2coop_skill2", "@MW2COOP_SKILL2",
-					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p2\" ; ", y + 5 * BUTTON_HEIGHT);
+					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p2\" ; ", y + 6 * BUTTON_HEIGHT);
 		campaign_items = HeapAlloc(GetProcessHeap(), 0, (native_count + LOBBY_ROWS) * sizeof(*campaign_items));
 		memcpy(campaign_items, native_items, (at + 1) * sizeof(*campaign_items));
 		campaign_items[at + 1] = nick;
 		campaign_items[at + 2] = access;
 		campaign_items[at + 3] = ff;
-		campaign_items[at + 4] = password_row;
-		campaign_items[at + 5] = skill1;
-		campaign_items[at + 6] = skill2;
-		memcpy(campaign_items + at + 7, native_items + at + 1, (native_count - at - 1) * sizeof(*campaign_items));
+		campaign_items[at + 4] = bledout;
+		campaign_items[at + 5] = password_row;
+		campaign_items[at + 6] = skill1;
+		campaign_items[at + 7] = skill2;
+		memcpy(campaign_items + at + 8, native_items + at + 1, (native_count - at - 1) * sizeof(*campaign_items));
 		// Spec Ops: the game's items with the Nickname row on the free line, nothing moves
 		specops_items = HeapAlloc(GetProcessHeap(), 0, (native_count + 1) * sizeof(*specops_items));
 		memcpy(specops_items, native_items, (at + 1) * sizeof(*specops_items));
@@ -393,9 +410,9 @@ static void patch_lobby_row(int campaign, int spec_split)
 			}
 			break;
 		}
-		// the Access, Friendly fire and Password rows take the line of the lobby's NAT type text
-		// ("nattype", y 126) and the next two: the left column's items from that line down (aligned
-		// top-left like the buttons) move three lines lower. The texts the lobby writes over the operation panel's top (aligned to the bottom: the focused
+		// the Access, Friendly fire, If not revived and Password rows take the line of the lobby's NAT type text
+		// ("nattype", y 126) and the next three: the left column's items from that line down (aligned
+		// top-left like the buttons) move four lines lower. The texts the lobby writes over the operation panel's top (aligned to the bottom: the focused
 		// button's hint lines "description" -262 and "description2" -242, Start's status lines at -262) do not fit there any more:
 		// moved down with the rows they lay on the operation's name and picture, and the mission's description (menus.c) on the Friendly fire and NAT type
 		// rows (a player's report and the QA frames, 2026-11-26, 1920 x 1080). They go beside the operation panel, right of its name and picture (side_panel).
@@ -412,7 +429,11 @@ static void patch_lobby_row(int campaign, int spec_split)
 			if (it[ITEM_RECT_ALIGN_H] != 1 || !(below || hint))
 				continue;
 			uint8_t *moved = ui_clone_item(campaign_items[i], menu);
-			if (status || (hint && name && !strcmp(name, "description")))
+			if (below && name && !strcmp(name, "nattype")) {
+				// four rows took its line and the three under it: the next one is the operation's name. Beside that name, on its line
+				moved[ITEM_RECT_ALIGN_V] = moved[ITEM_RECT_ALIGN_V + 0x14] = 3; // (the rect's and the laid out rect's: from the bottom, as the panel)
+				side_panel(moved, -204.0f, 20.0f, 0);
+			} else if (status || (hint && name && !strcmp(name, "description")))
 				side_panel(moved, -182.0f, 92.0f, 1);
 			else if (hint && name && !strcmp(name, "description2"))
 				side_panel(moved, -86.0f, 44.0f, 1);
@@ -465,6 +486,7 @@ void access_tick(int campaign_lobby, int host, int spec_split)
 	if (!host) {
 		localize_set_text("MW2COOP_ACCESS", ""); // the host's settings are not ours to show
 		localize_set_text("MW2COOP_FF", "");
+		localize_set_text("MW2COOP_BLEDOUT", "");
 		localize_set_text("MW2COOP_PW", "");
 		return;
 	}
@@ -473,6 +495,9 @@ void access_tick(int campaign_lobby, int host, int spec_split)
 	char cur[8] = "";
 	if (!game_dvar_raw("mw2coop_ff", cur, sizeof(cur)) || cur[0] != (friendly_fire ? '1' : '0'))
 		game_cbuf_addtext(friendly_fire ? "set mw2coop_ff 1\n" : "set mw2coop_ff 0\n");
+	localize_select("MW2COOP_BLEDOUT", bledout_back ? "MW2COOP_BLEDOUT_BACK" : "MW2COOP_BLEDOUT_FAIL");
+	if (!game_dvar_raw("mw2coop_bledout", cur, sizeof(cur)) || cur[0] != (bledout_back ? '1' : '0'))
+		game_cbuf_addtext(bledout_back ? "set mw2coop_bledout 1\n" : "set mw2coop_bledout 0\n");
 	static const char *const texts[] = {"MW2COOP_ACCESS_OPEN", "MW2COOP_ACCESS_PASSWORD", "MW2COOP_ACCESS_STEAM"};
 	localize_select("MW2COOP_ACCESS", texts[access_mode]);
 }
@@ -800,6 +825,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_join_address", NULL, NULL, join_address_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_access", NULL, NULL, access_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_ff", NULL, NULL, ff_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_bledout_row", NULL, NULL, bledout_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_nick_edit", NULL, NULL, nick_edit_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_invite", NULL, NULL, invite_f CMD_NODE_FLAG},
 };

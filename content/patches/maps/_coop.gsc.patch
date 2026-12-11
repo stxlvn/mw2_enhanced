@@ -110,3 +110,16 @@ thread maps\_mw2coop::reset_skill_keep_scene();
 	{
 		weapon_pistol = "Beretta";
 @@@ end
+
+7. The lobby's "If not revived" (the host's choice, dvar mw2coop_bledout "1"): a downed player whose time has run out gets up beside his partner instead of
+   failing the mission (maps\_mw2coop::back_in_action). Both down fails it as before.
+@@@ subst player_coop_countdown_timer
+	self.coop.bleedout_time = 0;
+@@@ to
+	self.coop.bleedout_time = 0;
+	if ( maps\_mw2coop::bled_out_returns() )
+	{
+		self thread maps\_mw2coop::back_in_action();
+		return;
+	}
+@@@ end
