@@ -350,9 +350,10 @@ int steamnet_send(const char *buf, int len, const struct sockaddr *to)
 		if (fb_match((const struct sockaddr_in *)to) && !fb.heard) {
 			if (!fb.through) {
 				const DWORD now = GetTickCount();
-				if (!fb.first_send)
+				if (!fb.first_send) {
 					fb.first_send = now ? now : 1;
-				else if (now - fb.first_send >= FALLBACK_MS) {
+					fb.alias = *(const struct sockaddr_in *)to; // (steamnet_receive: the host's own packets through Steam can end the wait)
+				} else if (now - fb.first_send >= FALLBACK_MS) {
 					fb.alias = *(const struct sockaddr_in *)to;
 					InterlockedExchange(&fb.through, 1);
 					log_printf("steamnet: nothing came from the host %u.%u.%u.%u:%u in %d s: its packets go through Steam from now on", ip[0], ip[1], ip[2],
@@ -397,6 +398,21 @@ int steamnet_receive(char *buf, int len, struct sockaddr *from, int *fromlen)
 	uint32_t got = 0;
 	if (!p2p_read(packet, sizeof(packet), &got, &id))
 		return 0;
+	// The watched host sends through Steam before the 3 s are over: a rejoin, whose host still has this PC at its Steam address (issue 38's QA pair,
+	// 2026-12-12: the host's packets came as from 240.10.0.1 for those 3 s, and the guard of net.c dropped them as a stranger's). His packets come the way
+	// they came before: ours go through Steam from now on too.
+	if (id && id == fb.id && !fb.through && !fb.heard && fb.first_send) {
+		EnterCriticalSection(&peers_lock);
+		const int now_through = id == fb.id && !fb.through && !fb.heard && fb.first_send;
+		if (now_through)
+			InterlockedExchange(&fb.through, 1);
+		LeaveCriticalSection(&peers_lock);
+		if (now_through) {
+			const uint8_t *ip = (const uint8_t *)&fb.alias.sin_addr;
+			log_printf("steamnet: the host %u.%u.%u.%u:%u sends through Steam: this PC's packets go through Steam from now on", ip[0], ip[1], ip[2], ip[3],
+				   (unsigned)ntohs(fb.alias.sin_port));
+		}
+	}
 	if (fb.through && id == fb.id) { // the fallback: the host's packets come as from his own address
 		if ((int)got > len)
 			return 0;

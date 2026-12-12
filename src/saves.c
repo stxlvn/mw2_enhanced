@@ -498,6 +498,22 @@ static uintptr_t commit_write_hook(void *slot)
 // with mw2coop_snapload the map command is given the snapshot instead (its handler 0x22cb70 takes a .svg: it reads the map from the file's header and starts
 // the server with a saved game), and the name G_InitGame loads (0xf4e140, set by 0x1819e0) is the file.
 static void (*map_orig)(void);
+static char loading_key[48]; // the snapshot the map command gave the game, until G_LoadGame is done with it (g_load_hook); saves_on_drop
+
+void saves_on_drop(const char *reason)
+{
+	if (!loading_key[0] || !reason)
+		return;
+	char low[64];
+	lstrcpynA(low, reason, sizeof(low));
+	CharLowerA(low);
+	if (!strstr(low, "save game") && !strstr(low, "savegame")) // (the game's own load errors: "Save game saved with different script files", "G_LoadGame: ...")
+		return;
+	progress_snapshot_refuse(loading_key);
+	log_printf("saves: the game refused the checkpoint of %s ('%s'): it is not loaded again, the session goes on from the mission's start point", loading_key, reason);
+	loading_key[0] = 0;
+}
+
 static void map_cmd(void)
 {
 	netwatch_level_switch();
@@ -510,6 +526,7 @@ static void map_cmd(void)
 		snprintf(want, sizeof(want), "_%s", native_split_active() ? "split" : "net");
 		const size_t tl = progress_snapshot_tag(key, tag, sizeof(tag)) ? strlen(tag) : 0;
 		if (ml && tl > ml + strlen(want) && strncmp(tag, map, ml) == 0 && tag[ml] == '_' && strcmp(tag + tl - strlen(want), want) == 0) {
+			lstrcpynA(loading_key, key, sizeof(loading_key));
 			static char file[96];
 			snprintf(file, sizeof(file), "save/mw2coop_%s.svg", key);
 			lstrcpynA((char *)(base + XR(RVA_LOAD_NAME)), file, 0x40);
@@ -546,6 +563,7 @@ static void LOAD_CC g_load_hook(void *f)
 		trace_begin('r', "G_LoadGame");
 #endif
 	g_load_orig(f);
+	loading_key[0] = 0; // (the load went through; an error of the game's ends it before this line)
 #ifdef _WIN64
 	if (on)
 		trace_end_load();

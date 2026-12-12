@@ -28,6 +28,7 @@
 #include "net.h"
 #include "progress.h"
 #include "rejoin.h"
+#include "saves.h"
 
 #define OFFER_SECONDS (30 * 60) // a session that broke off this long ago is not offered any more
 
@@ -147,6 +148,7 @@ void rejoin_session_begin(int host, const char *partner_name, uint64_t partner_x
 
 void rejoin_on_coopdis(int sent, const char *reason)
 {
+	saves_on_drop(reason); // (a checkpoint the game would not load: the rejoin does not try it again)
 	if (state != REJOIN_LIVE || !reason)
 		return;
 	char r[48];

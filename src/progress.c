@@ -52,6 +52,7 @@
 #include "progress.h"
 #include "saves.h"
 #include "menus.h"
+#include "modver.h"
 #include "settings.h"
 
 static char dir[MAX_PATH]; // the mod folder with its trailing slash
@@ -465,6 +466,19 @@ static void snap_file(const char *key, char *out)
 	snprintf(out, MAX_PATH, "%sprogress\\snap_%s.txt", dir, key);
 }
 
+// A snapshot loads only in the build that made it. 32 bits: the game's G_LoadGame refuses a save made with other scripts ("Save game saved with different
+// script files"), the session broke off at once and again at each rejoin (a player's log, 2026-12-09: a checkpoint of an older build continued in v1.7.5,
+// four drops in a row, then a new playthrough). 64 bits: the exe has no such check and would load the checkpoint into other scripts. The line after the tag
+// notes the build (BUILD_LINE "<version> <content>"); a snapshot of another build, of none (made before this check) or one the game refused (progress_
+// snapshot_refuse) is not offered: the playthrough goes on from its start point, as a save from before snapshots.
+#define BUILD_LINE "// build "
+#define REFUSED	   "refused"
+
+static void build_stamp(char *out, int size)
+{
+	snprintf(out, (size_t)size, "%s %s", modver_version(), modver_content());
+}
+
 void progress_snapshot_note(const char *key, const char *tag, const char *extra, int host)
 {
 	if (!key[0] || !is_name(key) || !is_name(tag))
@@ -477,7 +491,9 @@ void progress_snapshot_note(const char *key, const char *tag, const char *extra,
 	AcquireSRWLockExclusive(&save_lock);
 	FILE *f = open_temp(file, temp, sizeof(temp));
 	if (f) {
-		fprintf(f, "%s\n%s", tag, extra ? extra : "");
+		char stamp[96];
+		build_stamp(stamp, sizeof(stamp));
+		fprintf(f, "%s\n" BUILD_LINE "%s\n%s", tag, stamp, extra ? extra : "");
 		put_in_place(f, temp, file);
 	}
 	if (host && target_file[0]) {
@@ -497,7 +513,7 @@ void progress_snapshot_note(const char *key, const char *tag, const char *extra,
 
 int progress_snapshot_tag(const char *key, char *tag, int size)
 {
-	char file[MAX_PATH], line[96] = "";
+	char file[MAX_PATH], line[96] = "", next[160] = "", build[128] = "";
 	tag[0] = 0;
 	if (!key[0] || !is_name(key))
 		return 0;
@@ -507,11 +523,60 @@ int progress_snapshot_tag(const char *key, char *tag, int size)
 		return 0;
 	if (fgets(line, sizeof(line), f))
 		line[strcspn(line, "\r\n")] = 0;
+	if (fgets(next, sizeof(next), f) && strncmp(next, BUILD_LINE, strlen(BUILD_LINE)) == 0) {
+		next[strcspn(next, "\r\n")] = 0;
+		lstrcpynA(build, next + strlen(BUILD_LINE), sizeof(build));
+	}
 	fclose(f);
 	if (!line[0] || !is_name(line))
 		return 0;
+	char mine[96];
+	build_stamp(mine, sizeof(mine));
+	if (strcmp(build, mine) != 0) {
+		static char told[200]; // (asked at each ready packet: told once for each snapshot)
+		char what[200];
+		snprintf(what, sizeof(what), "%s %s %s", key, line, build);
+		if (strcmp(what, told) != 0) {
+			lstrcpynA(told, what, sizeof(told));
+			if (!strcmp(build, REFUSED))
+				log_printf("saves: the game refused to load the checkpoint %s of %s: it is not loaded again, the mission goes on from its start point", line, key);
+			else
+				log_printf("saves: the checkpoint %s of %s was made by %s%s, this build is %s: it is not loaded, the mission goes on from its start point", line, key,
+					   build[0] ? "build " : "a build from before this check", build, mine);
+		}
+		return 0;
+	}
 	lstrcpynA(tag, line, size);
 	return 1;
+}
+
+void progress_snapshot_refuse(const char *key)
+{
+	if (!key[0] || !is_name(key))
+		return;
+	char file[MAX_PATH], temp[MAX_PATH + 8], text[2048];
+	snap_file(key, file);
+	AcquireSRWLockExclusive(&save_lock);
+	FILE *f = fopen(file, "r");
+	size_t n = f ? fread(text, 1, sizeof(text) - 1, f) : 0;
+	if (f)
+		fclose(f);
+	text[n] = 0;
+	char *rest = strchr(text, '\n');
+	if (rest) {
+		*rest++ = 0;
+		if (!strncmp(rest, BUILD_LINE, strlen(BUILD_LINE))) { // (the build line goes: the dvars after it stay)
+			char *after = strchr(rest, '\n');
+			rest = after ? after + 1 : rest + strlen(rest);
+		}
+		text[strcspn(text, "\r")] = 0;
+		FILE *o = open_temp(file, temp, sizeof(temp));
+		if (o) {
+			fprintf(o, "%s\n" BUILD_LINE REFUSED "\n%s", text, rest);
+			put_in_place(o, temp, file);
+		}
+	}
+	ReleaseSRWLockExclusive(&save_lock);
 }
 
 int progress_snapshot_extra(const char *key, char *out, int size)
@@ -526,7 +591,7 @@ int progress_snapshot_extra(const char *key, char *out, int size)
 	if (!f)
 		return 0;
 	for (int i = 0; fgets(line, sizeof(line), f); i++)
-		if (i > 0 && n + (int)strlen(line) < size - 1) { // (the tag is the first line)
+		if (i > 0 && strncmp(line, "//", 2) != 0 && n + (int)strlen(line) < size - 1) { // (the tag is the first line; the build line is no command)
 			lstrcpynA(out + n, line, size - n);
 			n += (int)strlen(line);
 		}
@@ -542,6 +607,13 @@ int progress_chosen_snapshot(char *key, int key_size, char *tag, int tag_size)
 	if (!chosen_save(&v, file) || !v.snap[0] || is_legacy(file))
 		return 0;
 	snapshot_key_of(file, key, key_size);
+	// this PC's copy is what its map command loads (saves.c map_cmd): none of this build (progress_snapshot_tag), or another checkpoint than the save names,
+	// and the session starts at the start point; offered anyway, the partner's copy would load while this one does not
+	char mine[64];
+	if (!progress_snapshot_tag(key, mine, sizeof(mine)) || strcmp(mine, v.snap) != 0) {
+		key[0] = 0;
+		return 0;
+	}
 	lstrcpynA(tag, v.snap, tag_size);
 	return 1;
 }

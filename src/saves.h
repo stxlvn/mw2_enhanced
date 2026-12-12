@@ -4,6 +4,8 @@
 void saves_install(void);
 // 1 when this build loads the game's checkpoints in a co-op session (the lobby tells the host the partner's: menus_partner_saves)
 int saves_supported(void);
+// The session broke off with this reason (rejoin.c, a coopDis sent or received): a load error of the snapshot being loaded makes it refused (progress.c)
+void saves_on_drop(const char *reason);
 // A co-op checkpoint was committed with this tag (a network client tells the host)
 void saves_note_checkpoint(const char *tag);
 // net.c: "mw2coop_cp" / "mw2coop_retry" from the partner; 1 if it was one

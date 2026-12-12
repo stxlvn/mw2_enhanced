@@ -43,6 +43,13 @@ static struct sockaddr_in peer;
 static CRITICAL_SECTION peer_lock;
 // the game's UDP socket (the one its out-of-band packets use), for broadcasts
 static volatile SOCKET game_socket = INVALID_SOCKET;
+// The socket the game sends its Steam peers' packets on (steamnet.c), the only one their packets are read on. The game polls more than one socket in each
+// frame (64 bits, 0x293940: its IP socket and, after it, a second one, an IPX socket Windows no longer makes, -1; another function reads a third), and a
+// packet that came through Steam went to whichever was read first after it came: the game threw away those that came on another socket (issue 38, a 64-bit
+// pair over the QA Steam stand-in, 2026-12-12: the host's frames got lost, the level ran at half speed, and at a mission's end the host's last frames never
+// came, the partner never reached the end and the game ended his session after 10 s). It is learnt from the game's own channel packets (not 0xffffffff:
+// the mod's packets go on game_socket, which an out-of-band packet on another socket can change); until one went through Steam, game_socket.
+static volatile SOCKET steam_socket = INVALID_SOCKET;
 
 static void log_packet(const char *dir, const struct sockaddr *sa, const char *buf, int len)
 {
@@ -317,8 +324,15 @@ static int relay_receive(char *buf, int r, struct sockaddr *from, int *fromlen) 
 // every send of the game and of mw2coop: a Steam peer's virtual address goes through Steam
 static int send_to(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen)
 {
-	if (steamnet_send(buf, len, to))
+	if (steamnet_send(buf, len, to)) {
+		if (len > 4 && *(const unsigned int *)buf != 0xffffffffu && steam_socket != s && InterlockedExchangePointer((PVOID volatile *)&steam_socket, (PVOID)s) != (PVOID)s) {
+			struct sockaddr_in own;
+			int own_len = sizeof(own);
+			if (getsockname(s, (struct sockaddr *)&own, &own_len) == 0 && own.sin_family == AF_INET)
+				log_printf("net: packets through Steam are read on the game's socket of port %u", (unsigned)ntohs(own.sin_port));
+		}
 		return len;
+	}
 	if (relay_on && relay_send(s, buf, len, flags, to))
 		return len;
 	if (lag_on && lag_send(s, buf, len, flags, to, tolen))
@@ -1016,7 +1030,8 @@ static int qa_unreachable_drop(const struct sockaddr *from)
 
 static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockaddr *from, int *fromlen)
 {
-	int r = steamnet_receive(buf, len, from, fromlen);
+	const SOCKET steam = steam_socket != INVALID_SOCKET ? steam_socket : game_socket;
+	int r = s == steam && s != INVALID_SOCKET ? steamnet_receive(buf, len, from, fromlen) : 0; // (on that socket only: steam_socket)
 	if (r <= 0) {
 		const int cap = fromlen ? *fromlen : 0;
 		for (;;) {
