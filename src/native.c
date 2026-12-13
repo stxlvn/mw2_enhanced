@@ -133,6 +133,7 @@ static uint8_t *base;
 #define RVA_GENTITIES XR(0xd9e070)
 #define GENT_SIZE 0x2a0
 #define GENT_SENTIENT 0x118
+#define GENT_CLIENT 0x108 // a player's entity: his gclient (another entity may use the field otherwise)
 #define SENT_TEAM 8
 #define GENT_HEALTH 0x164
 #define GENT_SEEN 0x150
@@ -210,6 +211,7 @@ static uint8_t *base;
 #define RVA_GENTITIES XR(0xaa76b8)
 #define GENT_SIZE 0x270
 #define GENT_SENTIENT 0x110
+#define GENT_CLIENT 0x108
 #define SENT_TEAM 4
 #define GENT_HEALTH 0x14c
 #define GENT_SEEN 0x138
@@ -10630,6 +10632,24 @@ static void aim_targets_update(void)
 	static uint32_t seen[2048];
 	const uint8_t *own = *(uint8_t **)(base + RVA_GENTITIES + GENT_SENTIENT); // player 1's sentient: his team at +8 (32 bits +4)
 	const int team = own ? *(const int *)(own + SENT_TEAM) : -1;
+	// The check is for a player: it reads his entity's gclient (+0x108) and his sentient's team. Single player has one player, entity 1 being an ordinary entity
+	// there, so with a pad's aim assist on (from the pad's first touch) the game crashed at the first enemy: a read of entity 1's sentient, NULL (Nexus report
+	// 2026-12-13: Team Player as soon as the right stick moved; S.S.D.D. has no enemies; QA tp64 on the 64-bit exe, rva 0x6b6c3). Only the entities that are
+	// players: 0, and 1 in a co-op game (split screen or network) once he is in (an entity of player 0's type with a gclient and a sentient).
+	static DWORD coop_at;
+	static int coop;
+	if (!coop_at || GetTickCount() - coop_at >= 500) {
+		char v[4] = "";
+		coop_at = GetTickCount();
+		coop = native_active || (game_dvar_raw("coop", v, sizeof(v)) && v[0] == '1');
+	}
+	int clients = 0;
+	while (clients < (coop ? 2 : 1)) {
+		const uint8_t *pe = base + RVA_GENTITIES + (size_t)clients * GENT_SIZE;
+		if (pe[0] != (base + RVA_GENTITIES)[0] || !*(void *const *)(pe + GENT_CLIENT) || !*(void *const *)(pe + GENT_SENTIENT))
+			break;
+		clients++;
+	}
 #ifdef _WIN64
 	void (*for_client)(int, uint8_t *) = (void (*)(int, uint8_t *))(base + XR(0x6b630));
 #else
@@ -10660,7 +10680,7 @@ static void aim_targets_update(void)
 		}
 		uint32_t *flags = (uint32_t *)(ent + GENT_SEEN), keep = *flags;
 		*flags = (keep & ~0x180000u) | seen[i];
-		for (int c = 0; c < 2; c++)
+		for (int c = 0; c < clients; c++)
 			for_client(c, ent);
 		seen[i] = *flags & 0x180000u;
 		*flags = keep;
