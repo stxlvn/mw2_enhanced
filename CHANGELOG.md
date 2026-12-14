@@ -2,8 +2,18 @@
 
 ## Unreleased
 
-- **Gamepad in single player: no more crash in Team Player** (a Nexus report: the game crashed in Team Player as soon as the right stick moved, while keyboard and mouse were fine and S.S.D.D. played well on the pad). The pad's aim assist looks for enemies on the screen from the pad's first touch, and it checked each enemy for two players, as in co-op. In single player the second "player" was an ordinary object of the level, and the check read data it does not have: the game crashed at the first enemy (S.S.D.D. has none). Enemies are now checked only for real players: one in single player, both in co-op.
+## v1.7.7 (2026-12-14)
+
+The release notes: the changes since v1.7.6.
+
+- **Online co-op through Steam: the partner is no longer dropped when a mission ends** (issue 38).
+- **Gamepad in single player: no more crash at the first enemy** (Team Player crashed as soon as the right stick moved).
+- **Continue after an update no longer breaks the session**: a checkpoint saved by another version of the mod is not loaded, and the mission goes on from its start point (so the first Continue after this update starts the mission over).
+
+Every change since v1.7.6 in detail:
+
 - **Online co-op through Steam: the partner is no longer dropped when a mission ends** (issue 38: "it kicks me out of his lobby" at the load of every next mission, both players on 1.7.6, the session over Steam). Reproduced with two copies whose direct packets are blocked, so that the session goes through Steam: the partner never reached the end of the first mission, and the game ended his session after 10 seconds. The game reads more than one network socket in each frame, and a packet that came through Steam was handed to whichever of them was read first after it came: the game threw away the ones it got on a socket other than its own. The host's frames went missing (that pair's first mission ran at half speed), and at a mission's end the host, already loading the next one, no longer sent the last frames again, so the partner waited for them in vain. Packets through Steam now come only on the game's own socket. And when the partner joins again after a break, the host's packets through Steam are no longer dropped for the first 3 seconds: the partner goes through Steam at once when the host does.
+- **Gamepad in single player: no more crash in Team Player** (a Nexus report: the game crashed in Team Player as soon as the right stick moved, while keyboard and mouse were fine and S.S.D.D. played well on the pad). The pad's aim assist looks for enemies on the screen from the pad's first touch, and it checked each enemy for two players, as in co-op. In single player the second "player" was an ordinary object of the level, and the check read data it does not have: the game crashed at the first enemy (S.S.D.D. has none). Enemies are now checked only for real players: one in single player, both in co-op.
 - **Continue: a checkpoint saved by another version of the mod no longer breaks the session** (a player's log, 2026-12-09, iw4x-sp: the host continued a playthrough, the game said "Save game saved with different script files" on both PCs, and the automatic rejoin loaded the same checkpoint again, four times in a row, until the players started a new playthrough). The game refuses a checkpoint made with other scripts (the 32-bit game; the 64-bit one has no such check and would load it into the new scripts). Each co-op checkpoint now notes the build that made it, and Continue loads it only in that build: in any other, the mission goes on from the playthrough's start point, as with a save from before checkpoints. A checkpoint the game refuses anyway is marked on both PCs, and the rejoin goes on from the start point instead of trying it again. Checkpoints made before this version count as another build's: the first Continue after the update starts the mission from its start point.
 
 ## v1.7.6 (2026-12-11)
