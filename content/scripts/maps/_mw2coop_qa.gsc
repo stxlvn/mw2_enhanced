@@ -72,6 +72,7 @@
 //   dualfire2 - the same face to face, 200 units apart, each aiming 25 degrees past the other, a frame at every step (df-<phase>-<step>, mw2coop_qa_shot)
 //   looksmenu - (any co-op level; the looks add-on with its own zones built) the fitting room at the mission's start (maps\_mw2coop_looks): player 1
 //              moves its menu with real key presses, player 2's choice is set by the scenario; frames lm-<step>; at the end both can move again
+//   lookshop - (split screen or pair on Trainer; the looks add-on, mw2coop_looks_qa menu) the room's choice at the first mission is worn from the start of the next
 //   looksroom - (any co-op level; the looks add-on with its own zones built) the fitting room experiment: a mannequin in front of each player wearing his
 //              co-op body and head, then one look after another through the dvar mw2coop_looks_wear (src/looks.c wears them live): frames lr-<n>
 //   museumlook - (ending, the lobby's Museum: "set mw2coop_museum 1", native split) Vlad's clip of 2026-11-30: parts of a half showed another place (seams, the snow
@@ -228,6 +229,9 @@ main()
 			break;
 		case "looksmenu":
 			looksmenu();
+			break;
+		case "lookshop":
+			lookshop();
 			break;
 		case "dualfire2":
 			dualfire2();
@@ -10487,42 +10491,220 @@ looksroom()
 looksmenu()
 {
 	// The room's keys are pressed by the DLL while it holds the level (mw2coop_looks_qa "menu", set before the level: src/looks.c qa_menu, its checks
-	// "qa: looks N"); this thread waits with the level, and checks what comes before and after.
+	// "qa: looks N"); this thread waits with the level, and checks what comes before and after. Without the add-on (a baseline: qa_off_levels.sh) or with
+	// the room left out, it goes straight to the walk check, so the walk with and without the add-on can be compared.
 	p1 = level.players[ 0 ];
-	for ( t = 0; t < 120 && !isdefined( level.mw2coop_looks_title_was ) && !isdefined( level.mw2coop_looks_why ); t += 0.05 )	// (set when the room opens; this thread may wake only when it closes)
+	addon = maps\_mw2coop_looks::active();
+	if ( !addon )
+		report( "looksmenu: no add-on: the walk check alone (the baseline)" );
+	for ( t = 0; addon && t < 120 && !isdefined( level.mw2coop_looks_title_was ) && !isdefined( level.mw2coop_looks_why ); t += 0.05 )	// (set when the room opens; this thread may wake only when it closes)
 		wait 0.05;
-	if ( isdefined( level.mw2coop_looks_why ) )
+	if ( addon && isdefined( level.mw2coop_looks_why ) && !isdefined( level.mw2coop_looks_open_at ) )
 	{
-		report( "looksmenu: done: the room is left out on this level: " + level.mw2coop_looks_why );
+		report( "looksmenu: the room is left out at the start: " + level.mw2coop_looks_why );
+		if ( GetDvar( "mw2coop_looks_mode" ) == "0" )	// (the lobby's change of looks off: the mission's own models)
+			for ( n = 0; n < level.players.size; n++ )
+			{
+				v = StrTok( GetDvar( "mw2coop_looks_p" + ( n + 1 ) ), " " );
+				check( v.size >= 2 && v[ 0 ] == "0" && v[ 1 ] == "0", "looksmenu: change of looks off: player " + ( n + 1 ) + " wears the mission's own (" + GetDvar( "mw2coop_looks_p" + ( n + 1 ) ) + ")" );
+			}
+		if ( !isdefined( level.mw2coop_looks_late ) )
+		{
+			looks_walk( p1 );
+			report( "looksmenu: done" );
+			return;
+		}
+		// a linked start: the room opens at the level's first checkpoint with both on foot (maps\_mw2coop_looks::late_room). The QA asks for one itself
+		// once both have been on foot for 5 s (the level's own may come only after a walk no bot makes); the game's checks still decide when it is taken
+		on_foot = 0;
+		asked = false;
+		for ( t = 0; t < 600 && !isdefined( level.mw2coop_looks_open_at ); t += 0.25 )
+		{
+			wait 0.25;
+			on_foot += 0.25;
+			foreach ( p in level.players )
+				if ( p IsLinked() )
+					on_foot = 0;
+			if ( on_foot >= 5 && !asked )
+			{
+				asked = true;
+				report( "looksmenu: both on foot for 5 s (" + t + " s after the start): a checkpoint asked for" );
+				thread maps\_utility::autosave_by_name( "mw2coop_qa" );
+			}
+		}
+		check( isdefined( level.mw2coop_looks_open_at ), "looksmenu: the room left for later opened (" + t + " s after the start)" );
+		if ( !isdefined( level.mw2coop_looks_open_at ) )
+			return;
+		report( "looksmenu: the late room opened at " + level.mw2coop_looks_open_at + " (from " + p1.mw2coop_room_from + "), " + GetAIArray().size + " AI" );
+		while ( !isdefined( level.mw2coop_looks_closed ) )
+			wait 0.05;
+		looks_closed_checks( p1 );
+		looks_walk( p1 );
+		report( "looksmenu: done" );
 		return;
 	}
-	check( isdefined( level.mw2coop_looks_title_was ), "looksmenu: the fitting room opened (seen " + t + " s after the scenario started)" );
-	check( isdefined( level.mw2coop_looks_title_was ) && !level.mw2coop_looks_title_was, "looksmenu: the mission's title had not begun when the room opened" );
-	while ( !isdefined( level.mw2coop_looks_open_at ) && flag_exist( "mw2coop_looks_done" ) && !flag( "mw2coop_looks_done" ) )
-		wait 0.05;
-	if ( !flag_exist( "mw2coop_looks_done" ) )
+	if ( addon )
 	{
-		report( "looksmenu: done (no room on this level)" );
+		check( isdefined( level.mw2coop_looks_title_was ), "looksmenu: the fitting room opened (seen " + t + " s after the scenario started)" );
+		check( isdefined( level.mw2coop_looks_title_was ) && !level.mw2coop_looks_title_was, "looksmenu: the mission's title had not begun when the room opened" );
+		while ( !isdefined( level.mw2coop_looks_open_at ) && flag_exist( "mw2coop_looks_done" ) && !flag( "mw2coop_looks_done" ) )
+			wait 0.05;
+		if ( !flag_exist( "mw2coop_looks_done" ) )
+		{
+			report( "looksmenu: done (no room on this level)" );
+			return;
+		}
+		if ( isdefined( level.mw2coop_looks_open_at ) )
+			report( "looksmenu: open at " + level.mw2coop_looks_open_at + " (from " + p1.mw2coop_room_from + "), " + GetAIArray().size + " AI" );
+		flag_wait( "mw2coop_looks_done" );
+		looks_closed_checks( p1 );
+		wait 1;
+		SetDvar( "mw2coop_qa_shot", "lm-after" );
+		wait 2;
+		SetDvar( "mw2coop_qa_shot", "lm-title" );	// the mission's title, after the room
+		wait 1;
+	}
+	looks_walk( p1 );
+	report( "looksmenu: done" );
+}
+
+// lookshop (split screen or pair, with the add-on and mw2coop_looks_qa menu, on Trainer): the choice made in the room at the first mission is worn from
+// the start of the next (Team Player, which starts in a vehicle: its room is left for later), the split screen's from its file, a network game's from
+// the session dvar both PCs keep (src/looks.c choice_save).
+lookshop()
+{
+	phase = StrTok( GetDvar( "mw2coop_qa_phase" ), "_" );
+	if ( phase.size == 5 && phase[ 0 ] == "hop" )
+	{
+		SetDvar( "mw2coop_qa_phase", "done" );
+		for ( t = 0; t < 30 && !( flag_exist( "mw2coop_looks_done" ) && flag( "mw2coop_looks_done" ) ); t += 0.25 )
+			wait 0.25;
+		wait 1;
+		for ( n = 0; n < 2; n++ )
+		{
+			v = StrTok( GetDvar( "mw2coop_looks_p" + ( n + 1 ) ), " " );
+			check( v.size >= 2 && v[ 0 ] == phase[ 1 + n * 2 ] && v[ 1 ] == phase[ 2 + n * 2 ], "lookshop: " + level.script + ": player " + ( n + 1 ) + " wears the last mission's choice ("
+				+ GetDvar( "mw2coop_looks_p" + ( n + 1 ) ) + ", chosen " + phase[ 1 + n * 2 ] + " " + phase[ 2 + n * 2 ] + ")" );
+		}
+		mode = GetDvar( "mw2coop_looks_mode" );
+		if ( mode == "3" || mode == "1" )	// (the lobby's once a session: the first mission's room made it "3")
+			check( mode == "3" && !isdefined( level.mw2coop_looks_open_at ) && !isdefined( level.mw2coop_looks_late ), "lookshop: once a session: no room at the next mission (mode "
+				+ mode + ")" );
+		else if ( isdefined( level.mw2coop_looks_late ) )
+			report( "lookshop: change of looks before each mission (mode '" + mode + "'): the room opens later here" );
+		else
+			report( "lookshop: change of looks before each mission (mode '" + mode + "'): the room is here" );
+		qa_shot( "lookshop-next" );
+		report( "lookshop: done" );
 		return;
 	}
-	if ( isdefined( level.mw2coop_looks_open_at ) )
-		report( "looksmenu: open at " + level.mw2coop_looks_open_at + " (from " + p1.mw2coop_room_from + "), " + GetAIArray().size + " AI" );
-	flag_wait( "mw2coop_looks_done" );
+	if ( GetDvar( "mw2coop_qa_phase" ) != "" )
+		return;
+	// the room at this first mission: closed, or left out (the reason: maps\_mw2coop::state keeps only the last line of 250 ms), or left for later (a
+	// linked start: up to 2 minutes for it)
+	for ( t = 0; t < 240 && !isdefined( level.mw2coop_looks_closed ) && !( isdefined( level.mw2coop_looks_why ) && !isdefined( level.mw2coop_looks_late ) ); t += 0.05 )
+		wait 0.05;
+	if ( !isdefined( level.mw2coop_looks_closed ) )
+	{
+		why = "not opened in 4 minutes";
+		if ( isdefined( level.mw2coop_looks_why ) )
+			why = level.mw2coop_looks_why;
+		sp = "";
+		if ( isdefined( level.start_point ) )
+			sp = level.start_point;
+		check( false, "lookshop: " + level.script + ": the room at the first mission (left out: " + why + ", start '" + sp + "')" );
+		return;
+	}
+	v1 = StrTok( GetDvar( "mw2coop_looks_p1" ), " " );
+	v2 = StrTok( GetDvar( "mw2coop_looks_p2" ), " " );
+	check( v1.size >= 2 && v2.size >= 2, "lookshop: the room's choice is published (" + GetDvar( "mw2coop_looks_p1" ) + ", " + GetDvar( "mw2coop_looks_p2" ) + ")" );
+	if ( v1.size < 2 || v2.size < 2 )
+		return;
+	SetDvar( "mw2coop_qa_phase", "hop_" + v1[ 0 ] + "_" + v1[ 1 ] + "_" + v2[ 0 ] + "_" + v2[ 1 ] );
+	report( "lookshop: " + level.script + ": chosen " + v1[ 0 ] + " " + v1[ 1 ] + ", " + v2[ 0 ] + " " + v2[ 1 ] + "; the mission is completed in 3 s" );
+	wait 3;
+	maps\_mw2coop::mission_complete();
+	wait 60;
+	report( "lookshop: still here after 60 s (the next mission did not start)" );
+}
+
+// (looksmenu) what the room leaves behind it
+looks_closed_checks( p1 )
+{
 	check( isdefined( level.mw2coop_looks_triggers_back ) && level.mw2coop_looks_triggers_back == level.mw2coop_looks_moved && !isdefined( level.mw2coop_looks_triggers ),
 		"looksmenu: the triggers are back (" + level.mw2coop_looks_moved + " moved)" );
 	// (measured by the room 0.1 s after he went back, before the mission's intro, which may move him: Estate's did, QA 2026-12-15)
 	check( isdefined( level.mw2coop_looks_back_off ) && level.mw2coop_looks_back_off < 4, "looksmenu: player 1 is back where he stood (" + maps\_mw2coop_looks::text( level.mw2coop_looks_back_off ) + " units)" );
 	report( "looksmenu: closed: player 1 " + GetDvar( "mw2coop_looks_p1" ) + ", player 2 " + GetDvar( "mw2coop_looks_p2" ) );
-	wait 1;
-	SetDvar( "mw2coop_qa_shot", "lm-after" );
-	wait 2;
-	SetDvar( "mw2coop_qa_shot", "lm-title" );	// the mission's title, after the room
-	wait 1;
-	if ( flag_exist( "introscreen_complete" ) )
-		flag_wait( "introscreen_complete" );
+	// the weapon rows: the chosen weapons are his (maps\_mw2coop_looks::weapons_give)
+	if ( isdefined( level.mw2coop_looks_weapons ) )
+		report( "looksmenu: " + level.mw2coop_looks_weapons.size + " weapons in the room here" );
+	for ( n = 0; n < level.players.size && isdefined( level.mw2coop_looks_weapons ); n++ )
+	{
+		p = level.players[ n ];
+		v = StrTok( GetDvar( "mw2coop_looks_p" + ( n + 1 ) ), " " );
+		have = "";
+		foreach ( w in p GetWeaponsListPrimaries() )
+			have += " " + w;
+		report( "looksmenu: player " + ( n + 1 ) + " has" + have + ", current " + p GetCurrentWeapon() );
+		if ( have == "" )
+			continue;	// (a mission that starts with no weapons: none given, maps\_mw2coop_looks::weapons_give)
+		for ( slot = 0; slot < 2 && v.size >= 6; slot++ )
+		{
+			i = int( v[ 4 + slot ] );
+			if ( i <= 0 || i > level.mw2coop_looks_weapons.size )
+				continue;
+			w = level.mw2coop_looks_weapons[ i - 1 ];
+			check( p HasWeapon( w ), "looksmenu: player " + ( n + 1 ) + " has the chosen weapon " + w + " (row " + ( slot + 3 ) + ")" );
+		}
+	}
+}
+
+// (looksmenu) player 1 walks once the mission's title is over: a real Forward press, toward the way with the most room before him (a ledge or a wall
+// before him is the level's, not the room's: Cliffhanger's start faced the rock). Measured in game frames: the fastest step of a frame, which a network
+// pair on one PC does not change (its two games run slower than the clock, and a press of 1.5 s of the clock walked half as far: QA 2026-12-15)
+looks_walk( p1 )
+{
+	for ( t = 0; t < 40 && flag_exist( "introscreen_complete" ) && !flag( "introscreen_complete" ); t += 0.25 )
+		wait 0.25;
+	if ( p1 IsLinked() )
+	{
+		report( "looksmenu: walk: not measured, player 1 is linked (a vehicle or a scene)" );
+		return;
+	}
+	best = -1;
+	yaw = p1 GetPlayerAngles()[ 1 ];
+	pick = yaw;
+	for ( turn = 0; turn < 360; turn += 45 )
+	{
+		fwd = AnglesToForward( ( 0, yaw + turn, 0 ) );
+		room = 0;
+		for ( z = 20; z <= 50; z += 30 )
+			room += BulletTrace( p1.origin + ( 0, 0, z ), p1.origin + ( 0, 0, z ) + fwd * 200, false, p1 )[ "fraction" ];
+		ahead = p1.origin + fwd * 100;
+		if ( BulletTrace( ahead + ( 0, 0, 30 ), ahead - ( 0, 0, 60 ), false, p1 )[ "fraction" ] < 1 )
+			room += 1;	// (ground ahead, not a drop)
+		if ( room > best + 0.01 )
+		{
+			best = room;
+			pick = yaw + turn;
+		}
+	}
+	p1 SetPlayerAngles( ( 0, pick, 0 ) );
+	wait 0.1;
 	from = p1.origin;
 	press( p1, "forward", 1500 );
-	wait 2;	// (a network pair: the press reaches the lockstep frames later; in 1 s player 1 had walked 23 units, QA 2026-12-15)
-	check( Distance( from, p1.origin ) > 30, "looksmenu: player 1 walks once the title is over (" + int( Distance( from, p1.origin ) ) + " units)" );
-	report( "looksmenu: done" );
+	last = p1.origin;
+	step = 0;
+	for ( i = 0; i < 60; i++ )
+	{
+		wait 0.05;
+		d = Distance2D( last, p1.origin );
+		if ( d > step )
+			step = d;
+		last = p1.origin;
+	}
+	report( "looksmenu: walk: " + int( Distance2D( from, p1.origin ) ) + " units, fastest " + int( step * 20 ) + " units a second (game time), turned " + int( AngleClamp180( pick - yaw ) ) );
+	// (not frozen or held by the room: Cliffhanger's start is a slow walk in the storm, 47-49 units a second with and without the add-on, QA 2026-12-15)
+	check( step * 20 > 30, "looksmenu: player 1 walks once the title is over (fastest " + int( step * 20 ) + " units a second)" );
 }

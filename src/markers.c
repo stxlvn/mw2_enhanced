@@ -27,6 +27,7 @@
 #include "hook.h"
 #include "localize.h"
 #include "log.h"
+#include "looks.h"
 #include "markers.h"
 #include "net.h"
 #include "netwatch.h"
@@ -203,9 +204,14 @@ static void text_hook(const char *text, int max_chars, void *font, float x, floa
 	text_original(text, max_chars, font, x, y, x_scale, y_scale, color, style);
 }
 
+static int distance_on;
 static void wp_hook(int lc, void **w)
 {
-	if (w && w[0] && w[1] && !w[WP_TEXT] && !IsBadReadPtr(w[1], sizeof(void *))) {
+	// the looks add-on's fitting room: no waypoint while it is open and the level held (an objective's label, The Hornet's Nest's "Provide support",
+	// stood over the room's menu: QA 2026-12-15)
+	if (looks_room_held())
+		return;
+	if (distance_on && w && w[0] && w[1] && !w[WP_TEXT] && !IsBadReadPtr(w[1], sizeof(void *))) {
 		const char *name = *(const char *const *)w[1];
 		const int idx = name && !IsBadStringPtrA(name, 64) ? marker_of(name) : 0;
 		if (idx) {
@@ -260,7 +266,8 @@ static void wp_hook(int lc, void **w)
 void markers_install(void)
 {
 	base = (uint8_t *)GetModuleHandleA(NULL);
-	if (!settings_marker_distance()) {
+	distance_on = settings_marker_distance();
+	if (!distance_on && !looks_active()) {
 		log_printf("markers: no distance on the markers ([display] marker_distance=0)");
 		return;
 	}
@@ -275,5 +282,8 @@ void markers_install(void)
 		if (site[0] == 0xe8 && site + 5 + *(const int32_t *)(site + 1) == base + XR(REF_TEXTDRAW))
 			text_hooked = hook_call(site, (void *)text_hook, (void **)&text_original);
 	}
-	log_printf("markers: the distance is drawn on the co-op markers (%s)", text_hooked ? "over the icon" : "where the game puts an objective's text: the text call is not the expected code");
+	if (!distance_on)
+		log_printf("markers: no distance on the markers ([display] marker_distance=0); the waypoints are hidden while the looks add-on's room is open");
+	else
+		log_printf("markers: the distance is drawn on the co-op markers (%s)", text_hooked ? "over the icon" : "where the game puts an objective's text: the text call is not the expected code");
 }

@@ -91,7 +91,10 @@ static const char *own_call(char *name, int size)
 	if (scrdebug_stack_offsets(at, 1) < 1)
 		return NULL;
 	scrdebug_stack_name(at[0], name, size);
-	return !_strnicmp(name, "maps/_coop::", 12) || !_strnicmp(name, "animscripts/dog/", 16) || !_strnicmp(name, "maps/_mw2coop::downed_", 22) ? name : NULL;
+	return !_strnicmp(name, "maps/_coop::", 12) || !_strnicmp(name, "animscripts/dog/", 16) || !_strnicmp(name, "maps/_mw2coop::downed_", 22) ||
+			       !_strnicmp(name, "maps/_mw2coop_looks::", 21) // (the fitting room's: each player's own weapons, ammo, and hands put away in it)
+		       ? name
+		       : NULL;
 }
 
 static void call(int i, uint32_t entref)

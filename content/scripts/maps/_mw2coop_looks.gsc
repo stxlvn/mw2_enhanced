@@ -3,12 +3,21 @@
 //
 // Only with the add-on (mw2coop\looks\catalog.txt): the DLL (src/looks.c) then sets
 //   mw2coop_looks_n      "<heads> <bodies>": the lengths of the two lists, each list's 0 the mission's own;
-//   mw2coop_looks_saved  "<head 1> <body 1> <head 2> <body 2>": the split screen's last choice (indexes; a network game starts from the mission's own).
-// Without it both are empty and nothing here runs.
-// Each player's choice is in mw2coop_looks_p1 / p2, "<head> <body> <row> <state>" (state 0 playing, 1 choosing, 2 ready): this script publishes where
-// it starts, and while the room is open the DLL moves it with the players' own buttons (src/looks.c, room_tick: in the game frame, from the commands
-// the server got). The DLL dresses the players' own copies of their co-op models in it (mw2coop_look_b0 ...: src/transplant.c) and writes the menu's
-// rows (the strings MW2COOP_LOOKS_ROW_H1 ... as the hud elements below draw them).
+//   mw2coop_looks_saved  "<head 1> <body 1> <head 2> <body 2>": the split screen's last choice (indexes);
+//   mw2coop_looks_net    "<head 1>_<body 1>_<head 2>_<body 2>": a network game's, the host's last one, which the client gets with the session's start
+//                        (src/progress.c), and the room's choice at each mission after it (the same frames on both PCs give both the same).
+//   mw2coop_looks_w      "<weapon> <weapon> ...": the level's own player weapons (src/looks.c weapons_publish, before this script starts), the room's weapon
+//                        rows (owner, 2026-12-15: "the weapons", as the video's Primary Weapon / Secondary Weapon), precached here; the chosen ones are given
+//                        as the room closes (weapons_give), the mission's own by default;
+//   mw2coop_looks_mode   the lobby's Change of looks row (src/access.c; owner, 2026-12-15), the host's, sent like friendly fire: "0" off (the mission's own
+//                        models, no room), "1" once a session (the room at the session's first mission; this script makes it "3" once it has been open, on
+//                        both PCs in the same frame, and the next missions keep the choice), "2" before each mission (also when empty: no lobby).
+// Without it they are empty and nothing here runs.
+// Each player's choice is in mw2coop_looks_p1 / p2, "<head> <body> <row> <state> <primary> <secondary>" (state 0 playing, 1 choosing, 2 ready; a weapon
+// 1 + its index in mw2coop_looks_w, 0 the mission's own): this script publishes where it starts, and while the room is open the DLL moves it with the
+// players' own buttons (src/looks.c, room_tick: in the game frame, from the commands the server got, set at once there so that both PCs of a network game
+// read the same in the frames after). The DLL dresses the players' own copies of their co-op models in it (mw2coop_look_b0 ...: src/transplant.c) and
+// writes the menu's rows (the strings MW2COOP_LOOKS_ROW_H1 ... as the hud elements below draw them).
 //
 // The mission waits for the room (owner, 2026-12-15: "in that mod the scripts do not start until the fitting room is over"): the title (maps\_introscreen
 // patch: intro_wait) starts once it has closed, and while it is open the DLL holds the level: the script time stands (no waiting thread of the level
@@ -19,9 +28,9 @@
 
 #using_animtree( "multiplayer" );
 
-// The add-on works in the split screen only. A network game: the level would be held on both PCs only if both run it, and the 32-bit build has none
-// (src/looks.c is 64-bit only), so a 64-bit PC with it and a 32-bit partner would run different scripts from the first frame (the copies precached on
-// one PC only). There both PCs leave it out and wear the mission's own models, the same with or without it.
+// The split screen and network games alike (owner, 2026-12-15: "it must work in a network game too"). A network game runs it only when both PCs have
+// the add-on: it is part of the join fingerprint (src/modver.c "-looks"), so a partner without it (or a 32-bit one: src/looks.c is 64-bit only) is told
+// so and does not join. Everything here is lockstep-safe: what it reads is the same on both PCs in the same frame.
 active()
 {
 	return maps\_mw2coop::is_campaign_coop() && GetDvar( "mw2coop_looks_n" ) != "";
@@ -37,6 +46,13 @@ player_models( n, models )
 		flag_init( "mw2coop_looks_done" );	// (the room is over or will not open: the mission's title waits for it)
 	PrecacheModel( "tag_origin" );	// (the anchor that holds a player in the room)
 	PrecacheShader( "black" );	// (the menu's backing)
+	if ( !isdefined( level.mw2coop_looks_weapons ) )
+	{
+		// the room's weapons: registered now, while the level starts (a weapon is given later only if it was); the list is the zones' own, so each is there
+		level.mw2coop_looks_weapons = StrTok( GetDvar( "mw2coop_looks_w" ), " " );
+		foreach ( w in level.mw2coop_looks_weapons )
+			PrecacheItem( w );
+	}
 	body = "mw2coop_look_b" + n;
 	head = "mw2coop_look_h" + n;
 	SetDvar( body, models[ 0 ] );
@@ -76,11 +92,18 @@ room()
 	level.mw2coop_looks_count[ 0 ] = int( counts[ 0 ] );	// heads
 	level.mw2coop_looks_count[ 1 ] = int( counts[ 1 ] );	// bodies
 	// one PC, both players: its last choice (IsSplitScreen() is true in the native split screen: src/native.c; the dvar mw2coop_native_split is not one
-	// co-op scripts may read)
-	// a network game: each PC keeps its own last choice, which the two PCs would read apart; both begin at the mission's own
-	saved = [];
+	// co-op scripts may read). A network game: the host's last one, which the client got with the session's start, and the room's at each mission after
+	// (each PC's own file would part the two games)
 	if ( IsSplitScreen() )
-		saved = StrTok( GetDvar( "mw2coop_looks_saved" ), " " );
+		saved = StrTok( GetDvar( "mw2coop_looks_saved" ), " _" );
+	else
+		saved = StrTok( GetDvar( "mw2coop_looks_net" ), " _" );
+	mode = GetDvar( "mw2coop_looks_mode" );
+	if ( mode == "0" )
+		saved = [];	// (off: the mission's own models)
+	// the vision the level sets from here on (maps\_utility::set_vision_set writes it, on both PCs in the same frame; the room shows the level's own
+	// while it is open): none yet. Left from another level it could differ between the PCs of a network game
+	SetDvar( "vision_set_current", "" );
 	foreach ( n, p in level.players )
 	{
 		p.mw2coop_look = [];
@@ -97,6 +120,16 @@ room()
 		p.mw2coop_look_state = 0;
 		p publish( n );
 	}
+	if ( mode == "0" || mode == "3" )
+	{
+		if ( mode == "0" )
+			level.mw2coop_looks_why = "the lobby's change of looks is off: the players wear the mission's own models";
+		else
+			level.mw2coop_looks_why = "the lobby's change of looks is once a session, and its room has been: the players wear their choice";
+		maps\_mw2coop::state( "looks: the fitting room is left out: " + level.mw2coop_looks_why );
+		flag_set( "mw2coop_looks_done" );
+		return;
+	}
 	if ( GetDvar( "mw2coop_looks_room" ) == "0" )	// (QA: the saved choice only)
 	{
 		flag_set( "mw2coop_looks_done" );
@@ -110,30 +143,56 @@ room()
 		why = "the mission restarted without a load (the choice stays)";
 	if ( !isdefined( level.player2 ) || level.players.size < 2 )
 		why = "the level brings player 2 in itself";	// (Ending: the knife fight wakes him up)
-	foreach ( p in level.players )
-		if ( p IsLinked() )
-			why = "a player is linked at the start (a vehicle or a scene)";
 	if ( isdefined( level.underwater ) && level.underwater )	// (Oil Rig: the swim to the submarine under the level's own black screen, which stood over the room: QA 2026-12-15)
 		why = "the mission starts with a scene under water";
+	// a mission that starts in a vehicle or a scene (Team Player, Takedown, The Gulag, Second Sun: QA 2026-12-15): they wear the last choice from the
+	// start, and the room opens later, at the level's first checkpoint with both on foot (late_room: the game takes a checkpoint only at a safe moment)
+	if ( why == "" )
+		foreach ( p in level.players )
+			if ( p IsLinked() )
+			{
+				why = "a player is linked at the start (a vehicle or a scene): the room opens at the level's first checkpoint with both on foot";
+				level.mw2coop_looks_late = true;
+			}
 	if ( why != "" )
 	{
 		level.mw2coop_looks_why = why;	// (QA: maps\_mw2coop::state keeps only the last line of 250 ms, and Ending's knife fight wrote over this one)
-		maps\_mw2coop::state( "looks: the fitting room is left out: " + why );
+		maps\_mw2coop::state( "looks: the fitting room is left out at the start: " + why );
 		flag_set( "mw2coop_looks_done" );
 		return;
 	}
+	open_room();
+	flag_set( "mw2coop_looks_done" );
+}
 
+// maps\_autosave patch (tryAutoSave, once its checks have passed, before the checkpoint is taken): a room left for later (a linked start) opens here when
+// both players are on foot, and the checkpoint is taken after it (a load of it does not open the room again). The checks are the game's own for a safe
+// moment: no threat near, nobody in a shell shock or flashed, health. In both PCs' level scripts in the same frame (lockstep).
+late_room()
+{
+	if ( !isdefined( level.mw2coop_looks_late ) || !level.mw2coop_looks_late || !active() || level.players.size < 2 )
+		return;
+	foreach ( p in level.players )
+		if ( !IsAlive( p ) || p IsLinked() )
+			return;
+	level.mw2coop_looks_late = false;
+	level.mw2coop_looks_why = undefined;
+	maps\_mw2coop::state( "looks: the room left for later opens at the level's first checkpoint with both on foot" );
+	open_room();
+}
+
+// The room: the players to a quiet place, each before his character, the level held until both are ready, then back where they stood.
+open_room()
+{
 	level.mw2coop_no_follow_was = level.mw2coop_no_follow;
 	level.mw2coop_no_follow = true;	// (maps\_mw2coop::follow_leader_teleports: both players move, and back)
 	place = quiet_place();
 	moved = triggers_off();	// (after the search, which takes a few frames: the triggers where the players stand go only when they do)
 	level.mw2coop_looks_moved = moved;
 	// a vision the level's intro set (No Russian's elevator: airport_green, QA 2026-12-15) tints the room: the level's own while it is open (the dvar that
-	// maps\_utility::set_vision_set keeps is made readable by control.c)
-	// (the split screen only: in a network game the dvar can hold another level's vision on one PC)
-	vision_was = "";
-	if ( IsSplitScreen() )
-		vision_was = GetDvar( "vision_set_current" );
+	// maps\_utility::set_vision_set keeps is made readable by control.c; room() empties it at the level's start, so it is the same on both PCs of a
+	// network game: none yet, or the one the level set since)
+	vision_was = GetDvar( "vision_set_current" );
 	if ( vision_was != "" && vision_was != level.script )
 		VisionSetNaked( level.script, 0 );
 	foreach ( n, p in level.players )
@@ -164,8 +223,12 @@ room()
 	wait 0.1;
 	level.mw2coop_looks_back_off = Distance( level.players[ 0 ].origin, level.players[ 0 ].mw2coop_room_from );	// (QA: before the level's intro, which may move him)
 	level.mw2coop_no_follow = level.mw2coop_no_follow_was;
+	if ( GetDvar( "mw2coop_looks_mode" ) == "1" )
+		SetDvar( "mw2coop_looks_mode", "3" );	// (once a session: this was its room; the lobby sets the row's own value again for the next session)
 	maps\_mw2coop::state( "looks: the fitting room closed: player 1 " + GetDvar( "mw2coop_looks_p1" ) + ", player 2 " + GetDvar( "mw2coop_looks_p2" ) );
-	flag_set( "mw2coop_looks_done" );
+	if ( !isdefined( level.mw2coop_looks_closed ) )
+		level.mw2coop_looks_closed = 0;
+	level.mw2coop_looks_closed++;	// (QA)
 }
 
 // both players are in the level and placed (the regroup beside player 1), the start point is known
@@ -194,13 +257,23 @@ enter( n, place )
 	self.ignoreme = true;
 	spot = self.origin;
 	yaw = place.yaw;
+	if ( isdefined( place.yaws[ n ] ) )
+		yaw = place.yaws[ n ];
 	if ( isdefined( place.spots[ n ] ) )
 		spot = place.spots[ n ];
 	self SetOrigin( spot );
+	// the view a little down to his character's chest, as in the video: 5 degrees on flat ground, more where the character stands lower (Invasion's
+	// street below the pavement showed player 2 only its head, QA 2026-12-15), less where it stands higher. On the anchor: linked
+	// with no room to turn, his view is the anchor's (its pitch 0 left the view level whatever SetPlayerAngles said)
+	pitch = AngleClamp180( VectorToAngles( place.mannequins[ n ] + ( 0, 0, 53 ) - ( spot + ( 0, 0, 60 ) ) )[ 0 ] );
+	if ( pitch < -10 )
+		pitch = -10;
+	if ( pitch > 25 )
+		pitch = 25;
 	self.mw2coop_room_anchor = Spawn( "script_model", spot );
 	self.mw2coop_room_anchor SetModel( "tag_origin" );
-	self.mw2coop_room_anchor.angles = ( 0, yaw, 0 );
-	self SetPlayerAngles( ( 6, yaw, 0 ) );
+	self.mw2coop_room_anchor.angles = ( pitch, yaw, 0 );
+	self SetPlayerAngles( ( pitch, yaw, 0 ) );
 	// a player the level laid down with standing and crouching both taken away (Just Like Old Times' start, af_caves intro_player) cannot be linked:
 	// engine error "All stances (standing & crouching) disallowed for linked player" and the level ended at its start (QA 2026-12-15). He may crouch
 	// while the room is open; leaving, he lies down again as the level wants (the level gives the stances back itself when its intro is over)
@@ -214,6 +287,25 @@ enter( n, place )
 	models[ 0 ] = self.mw2coop_body;
 	models[ 1 ] = self.mw2coop_head;
 	m maps\_mw2coop_bodies::mannequin( models );
+	// his gun in its hands, as in the video: the mission's, and while the room is open the one chosen in its weapon rows (the DLL changes it in the held
+	// frames from the players' commands: "mw2coop_looks_g1" tells it the mannequin and what it holds)
+	gun_model = "";
+	gun = self GetCurrentWeapon();
+	if ( !isdefined( gun ) || gun == "none" )
+	{
+		have = self GetWeaponsListPrimaries();
+		if ( have.size )
+			gun = have[ 0 ];
+	}
+	if ( isdefined( gun ) && gun != "none" )
+	{
+		gun_model = GetWeaponModel( gun );
+		if ( isdefined( gun_model ) && gun_model != "" )
+			m Attach( gun_model, "tag_weapon_right" );
+		else
+			gun_model = "";
+	}
+	SetDvar( "mw2coop_looks_g" + ( n + 1 ), m GetEntityNumber() + " " + gun_model );
 	self.mw2coop_room_mannequin = m;
 	self.mw2coop_room_hud = self menu_hud( n );
 	self.mw2coop_look_state = 1;
@@ -226,6 +318,7 @@ leave( n )
 	foreach ( h in self.mw2coop_room_hud )
 		h Destroy();
 	self.mw2coop_room_mannequin Delete();
+	SetDvar( "mw2coop_looks_g" + ( n + 1 ), "" );
 	self Unlink();
 	self.mw2coop_room_anchor Delete();
 	self SetOrigin( self.mw2coop_room_from );
@@ -240,11 +333,63 @@ leave( n )
 	if ( !self.mw2coop_room_god )
 		self DisableInvulnerability();
 	self EnableWeapons();
+	self weapons_give( n );
+}
+
+// self: a player out of the room. The weapons he chose: the primary in the place of his first primary weapon, the secondary in the place of his second
+// (or beside it); a weapon he has already is only taken in hand, and a chosen one is never taken for the other. Both PCs read the same choice here (the
+// DLL set it in the game frame).
+weapons_give( n )
+{
+	v = StrTok( GetDvar( "mw2coop_looks_p" + ( n + 1 ) ), " " );
+	if ( v.size < 6 || !isdefined( level.mw2coop_looks_weapons ) )
+		return;
+	chosen = [];
+	for ( slot = 0; slot < 2; slot++ )
+	{
+		chosen[ slot ] = "";
+		i = int( v[ 4 + slot ] );
+		if ( i > 0 && i <= level.mw2coop_looks_weapons.size )
+			chosen[ slot ] = level.mw2coop_looks_weapons[ i - 1 ];
+	}
+	have = self GetWeaponsListPrimaries();
+	given = "";
+	if ( have.size == 0 && ( chosen[ 0 ] != "" || chosen[ 1 ] != "" ) )
+	{
+		// a mission that starts with no weapons gives them itself later (S.S.D.D.: the range's table): nothing given ahead of it
+		maps\_mw2coop::state( "looks: player " + ( n + 1 ) + " has no weapons at this mission's start: the chosen ones are not given" );
+		self.mw2coop_looks_given = "none: no weapons at the start";	// (QA)
+		return;
+	}
+	// each player's own choice: maps\_mw2coop::sync_weapons would hand player 1's new weapons to player 2 as a level's gift (QA 2026-12-15, Invasion:
+	// player 2 ended with three, two of them player 1's) and take from him what player 1 gave up; it lets a change pass while this hold lasts, as for a
+	// checkpoint's weapons put back
+	if ( chosen[ 0 ] != "" || chosen[ 1 ] != "" )
+		level.mw2coop_sync_hold = GetTime() + 1500;
+	for ( slot = 0; slot < 2; slot++ )
+	{
+		w = chosen[ slot ];
+		if ( w == "" )
+			continue;
+		if ( !self HasWeapon( w ) )
+		{
+			if ( isdefined( have[ slot ] ) && have[ slot ] != chosen[ 0 ] && have[ slot ] != chosen[ 1 ] && self HasWeapon( have[ slot ] ) )
+				self TakeWeapon( have[ slot ] );
+			self GiveWeapon( w );
+			self GiveMaxAmmo( w );
+		}
+		if ( slot == 0 || chosen[ 0 ] == "" )
+			self SwitchToWeapon( w );
+		given += " " + w;
+	}
+	if ( given != "" )
+		maps\_mw2coop::state( "looks: player " + ( n + 1 ) + " takes" + given );
+	self.mw2coop_looks_given = given;	// (QA)
 }
 
 // Where the room stands: the nearest path node (within 2500 units of player 1, no higher or lower than 400) at least 700 units from every AI, outside
-// every trigger, with flat ground for the players side by side and for their characters 110 units before them and nothing between; with none that far
-// from the AI the one farthest from them (at least 300). Else the players stay where they are, side by side as they stand.
+// every trigger, with flat ground for the players back to back and for their characters before them (layout) and nothing between; with none that far
+// from the AI the one farthest from them (at least 300). Else the players stay where they are, each turned away from the other.
 quiet_place()
 {
 	p1 = level.players[ 0 ];
@@ -353,11 +498,12 @@ quiet_place()
 		yaw = place.yaw + turn;
 		fwd = AnglesToForward( ( 0, yaw, 0 ) );
 		score = 0;
-		foreach ( p in level.players )
+		foreach ( n, p in level.players )
 		{
+			dir = away( n, fwd );
 			eye = p.origin + ( 0, 0, 56 );
-			clear = BulletTrace( eye, eye + fwd * 130, false, p )[ "fraction" ];
-			g = BulletTrace( p.origin + fwd * 110 * clear + ( 0, 0, 48 ), p.origin + fwd * 110 * clear - ( 0, 0, 96 ), false, p );
+			clear = BulletTrace( eye, eye + dir * 100, false, p )[ "fraction" ];
+			g = BulletTrace( p.origin + dir * 75 * clear + ( 0, 0, 48 ), p.origin + dir * 75 * clear - ( 0, 0, 96 ), false, p );
 			score += clear * 2;
 			if ( g[ "fraction" ] < 1 )
 				score += 1;	// (a character standing on something, not over a drop)
@@ -370,18 +516,21 @@ quiet_place()
 	}
 	place.yaw = pick;
 	place.spots = [];
+	place.yaws = [];
 	place.mannequins = [];
 	place.why = "no quiet place found (" + nodes.size + " nodes, " + far.size + " away from the AI, " + tried + " tried): where they stand, turned "
 		+ int( AngleClamp180( pick - p1 GetPlayerAngles()[ 1 ] ) ) + " degrees";
 	fwd = AnglesToForward( ( 0, place.yaw, 0 ) );
 	foreach ( n, p in level.players )
 	{
+		dir = away( n, fwd );
+		place.yaws[ n ] = VectorToAngles( dir )[ 1 ];
 		eye = p.origin + ( 0, 0, 56 );
-		clear = BulletTrace( eye, eye + fwd * 130, false, p )[ "fraction" ];
-		d = 110;
-		if ( clear * 130 < 130 )
-			d = max( 40, clear * 130 - 24 );
-		m = p.origin + fwd * d;
+		clear = BulletTrace( eye, eye + dir * 100, false, p )[ "fraction" ];
+		d = 75;
+		if ( clear * 100 < 100 )
+			d = max( 40, clear * 100 - 24 );
+		m = p.origin + dir * d + AnglesToRight( ( 0, place.yaws[ n ], 0 ) ) * 8;
 		g = BulletTrace( m + ( 0, 0, 48 ), m - ( 0, 0, 96 ), false, p );
 		if ( g[ "fraction" ] < 1 )
 			m = g[ "position" ];
@@ -390,29 +539,53 @@ quiet_place()
 	return place;
 }
 
-// the room at o, the players looking toward yaw: undefined where it does not fit
+// the way player n looks where the players stay where they stand: along fwd or back, away from the other player (his character is then behind the
+// other, who does not see it)
+away( n, fwd )
+{
+	if ( level.players.size < 2 || n > 1 )
+		return fwd;
+	along = VectorDot( level.players[ n ].origin - level.players[ 1 - n ].origin, fwd );
+	if ( along > 4 || ( along >= -4 && n == 0 ) )
+		return fwd;
+	return fwd * -1;
+}
+
+// the room at o, player 1 looking toward yaw: undefined where it does not fit.
+// As in Cheato's video (owner, 2026-12-15: "the camera as in the video"; "in his own window a player must not see the other's looks before the mission"):
+// the players stand back to back, player 1 looking toward yaw and player 2 the other way, each with his character close before him (75 units: from the
+// knees up in his view, the head near the top) and a little right of the middle (the menu is at the left). The other's character and the other player
+// himself are behind him, in split screen and in a network game alike.
 layout( o, yaw )
 {
-	fwd = AnglesToForward( ( 0, yaw, 0 ) );
-	right = AnglesToRight( ( 0, yaw, 0 ) );
 	place = SpawnStruct();
 	place.origin = o;
 	place.yaw = yaw;
 	place.spots = [];
+	place.yaws = [];
 	place.mannequins = [];
 	count = level.players.size;
 	for ( n = 0; n < count; n++ )
 	{
-		spot = ground( o + right * ( ( n * 2 - ( count - 1 ) ) * 40 ), o[ 2 ] );
+		place.yaws[ n ] = yaw + 180 * ( n % 2 );
+		fwd = AnglesToForward( ( 0, place.yaws[ n ], 0 ) );
+		right = AnglesToRight( ( 0, place.yaws[ n ], 0 ) );
+		spot = ground( o + fwd * 18, o[ 2 ] );
 		if ( !isdefined( spot ) )
 			return misfit( "no flat ground for player " + ( n + 1 ) );
-		m = ground( spot + fwd * 110, spot[ 2 ] );
+		m = ground( spot + fwd * 75 + right * 8, spot[ 2 ] );
 		if ( !isdefined( m ) )
 			return misfit( "no flat ground for a character" );
 		if ( !BulletTracePassed( spot + ( 0, 0, 8 ), spot + ( 0, 0, 76 ), false, undefined ) )	// (room to stand)
 			return misfit( "no room to stand" );
 		if ( !BulletTracePassed( spot + ( 0, 0, 60 ), m + ( 0, 0, 56 ), false, undefined ) || !BulletTracePassed( spot + ( 0, 0, 30 ), m + ( 0, 0, 20 ), false, undefined ) )
 			return misfit( "something between a player and his character" );
+		// bushes, hedges and tall grass, which a bullet passes and the AI's sight does not (Wolverines' hedge and The Hornet's Nest's grass stood before
+		// the characters, QA 2026-12-15): the view from his eyes to his character's head, knees and both sides
+		eye = spot + ( 0, 0, 60 );
+		if ( !SightTracePassed( eye, m + ( 0, 0, 60 ), false, undefined ) || !SightTracePassed( eye, m + ( 0, 0, 20 ), false, undefined )
+			|| !SightTracePassed( eye, m + right * 26 + ( 0, 0, 40 ), false, undefined ) || !SightTracePassed( eye, m - right * 26 + ( 0, 0, 40 ), false, undefined ) )
+			return misfit( "foliage between a player and his character" );
 		if ( !BulletTracePassed( m + ( 0, 0, 8 ), m + ( 0, 0, 76 ), false, undefined ) )
 			return misfit( "no room for a character" );
 		place.spots[ n ] = spot;
@@ -491,35 +664,56 @@ triggers_on()
 	level.mw2coop_looks_triggers = undefined;
 }
 
-// self: a player. The menu at the left of his view: the title, the head's row, the body's row, the keys.
+// self: a player. The menu at the left of his view: the title, the head's row, the body's row, the weapon rows (with weapons here), the keys.
 menu_hud( n )
 {
 	hud = [];
 	texts = [];
+	ys = [];
+	scales = [];
 	texts[ 0 ] = &"MW2COOP_LOOKS_TITLE";
 	if ( n == 0 )
 	{
 		texts[ 1 ] = &"MW2COOP_LOOKS_ROW_H1";
 		texts[ 2 ] = &"MW2COOP_LOOKS_ROW_B1";
+		texts[ 3 ] = &"MW2COOP_LOOKS_ROW_P1";
+		texts[ 4 ] = &"MW2COOP_LOOKS_ROW_S1";
 	}
 	else
 	{
 		texts[ 1 ] = &"MW2COOP_LOOKS_ROW_H2";
 		texts[ 2 ] = &"MW2COOP_LOOKS_ROW_B2";
+		texts[ 3 ] = &"MW2COOP_LOOKS_ROW_P2";
+		texts[ 4 ] = &"MW2COOP_LOOKS_ROW_S2";
 	}
-	texts[ 3 ] = &"MW2COOP_LOOKS_HINT";
-	ys = [];
-	ys[ 0 ] = -78;
-	ys[ 1 ] = -36;
-	ys[ 2 ] = -4;
-	ys[ 3 ] = 40;
-	scales = [];
+	texts[ 5 ] = &"MW2COOP_LOOKS_HINT";
+	weapons = isdefined( level.mw2coop_looks_weapons ) && level.mw2coop_looks_weapons.size > 0;
+	if ( weapons )
+	{
+		ys[ 0 ] = -104;
+		ys[ 1 ] = -62;
+		ys[ 2 ] = -32;
+		ys[ 3 ] = -2;
+		ys[ 4 ] = 28;
+		ys[ 5 ] = 70;
+	}
+	else
+	{
+		ys[ 0 ] = -78;
+		ys[ 1 ] = -36;
+		ys[ 2 ] = -4;
+		ys[ 5 ] = 40;
+	}
 	scales[ 0 ] = 2.4;
 	scales[ 1 ] = 1.9;
 	scales[ 2 ] = 1.9;
-	scales[ 3 ] = 1.5;
-	for ( i = 0; i < 4; i++ )
+	scales[ 3 ] = 1.9;
+	scales[ 4 ] = 1.9;
+	scales[ 5 ] = 1.5;
+	for ( i = 0; i < 6; i++ )
 	{
+		if ( !isdefined( ys[ i ] ) )
+			continue;
 		h = NewClientHudElem( self );
 		h.horzAlign = "left";
 		h.vertAlign = "middle";
@@ -547,7 +741,10 @@ menu_hud( n )
 	back.alpha = 0.55;
 	back.hidewheninmenu = true;
 	back.hidewhendead = true;
-	back SetShader( "black", 380, 150 );
-	hud[ 4 ] = back;
+	if ( weapons )
+		back SetShader( "black", 380, 210 );
+	else
+		back SetShader( "black", 380, 150 );
+	hud[ hud.size ] = back;
 	return hud;
 }

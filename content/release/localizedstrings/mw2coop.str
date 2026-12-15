@@ -37,6 +37,18 @@ REFERENCE           MW2COOP_BLEDOUT_BACK
 LANG_ENGLISH        "If not revived: back in action"
 LANG_RUSSIAN        "Не подняли: вернётся в строй"
 
+REFERENCE           MW2COOP_LOOKS_MODE_OFF
+LANG_ENGLISH        "Change of looks: off"
+LANG_RUSSIAN        "Смена внешности: выкл"
+
+REFERENCE           MW2COOP_LOOKS_MODE_ONCE
+LANG_ENGLISH        "Change of looks: once a session"
+LANG_RUSSIAN        "Смена внешности: раз за сессию"
+
+REFERENCE           MW2COOP_LOOKS_MODE_EVERY
+LANG_ENGLISH        "Change of looks: each mission"
+LANG_RUSSIAN        "Смена внешности: каждая миссия"
+
 REFERENCE           MW2COOP_READY_SET
 LANG_ENGLISH        "Ready"
 LANG_RUSSIAN        "Готов"
@@ -1479,6 +1491,14 @@ LANG_RUSSIAN        "Голова"
 REFERENCE           MW2COOP_LOOKS_BODY
 LANG_ENGLISH        "Body"
 LANG_RUSSIAN        "Тело"
+
+REFERENCE           MW2COOP_LOOKS_PRIMARY
+LANG_ENGLISH        "Primary weapon"
+LANG_RUSSIAN        "Основное оружие"
+
+REFERENCE           MW2COOP_LOOKS_SECONDARY
+LANG_ENGLISH        "Secondary weapon"
+LANG_RUSSIAN        "Второе оружие"
 
 REFERENCE           MW2COOP_LOOKS_OWN
 LANG_ENGLISH        "the mission's own"

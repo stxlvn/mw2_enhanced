@@ -314,11 +314,34 @@ static void look_mirror(int i)
 	*(void **)(looks[i].model + M_MATERIALS) = *(void **)(looks[i].source + M_MATERIALS);
 }
 
+// A checkpoint's own (transplant_look_sources): the models its copies copied, for a load whose level script has not set the dvars. A session continued
+// from a checkpoint (src/saves.c map_cmd) is a new process whose level script ran no frame before the load, and the players' copies, loaded with the
+// checkpoint's entities, would find no model to copy: the default model. Without the add-on as well (a checkpoint made with it): the players then wear
+// their level's own models.
+static char look_source[4][64];
+void transplant_look_sources(const char *kept)
+{
+	for (int i = 0; i < 4; i++) {
+		look_source[i][0] = 0;
+		char key[48];
+		snprintf(key, sizeof(key), "set %s \"", looks[i].name);
+		const char *at = kept ? strstr(kept, key) : NULL;
+		if (!at)
+			continue;
+		at += strlen(key);
+		const size_t n = strcspn(at, "\"\r\n");
+		if (n && n < sizeof(look_source[i]))
+			memcpy(look_source[i], at, n), look_source[i][n] = 0;
+	}
+}
+
 static uint8_t *look_copy(const char *name, void *(*find)(int, const char *))
 {
 	const int i = look_index(name);
 	char from[64] = "";
-	if (i < 0 || !game_dvar_raw(name, from, sizeof(from)) || !from[0] || strncmp(from, LOOK_PREFIX, sizeof(LOOK_PREFIX) - 1) == 0)
+	if (i >= 0 && (!game_dvar_raw(name, from, sizeof(from)) || !from[0]))
+		lstrcpynA(from, look_source[i], sizeof(from));
+	if (i < 0 || !from[0] || strncmp(from, LOOK_PREFIX, sizeof(LOOK_PREFIX) - 1) == 0)
 		return NULL;
 	uint8_t *src = find(4, from);
 	if (!src || !*(void **)(src + M_BONENAMES) || !*(const char *const *)src || _stricmp(*(const char *const *)src, from) != 0)

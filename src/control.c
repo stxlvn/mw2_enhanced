@@ -162,7 +162,7 @@ static void script_request(const char *cmd)
 static const char *const synced_dvars[] = {"start", "mw2coop_god", "mw2coop_skill", "mw2coop_ff", "mw2coop_bledout", "mw2coop_cp_start", "mw2coop_cp_pos",
 					   "mw2coop_qa", "mw2coop_qa_phase", "mw2coop_dbg_req", "mw2coop_museum", "mw2coop_skill_p1", "mw2coop_skill_p2", "mw2coop_qa_wait",
 					   "mw2coop_saves", "mw2coop_looks_n", "mw2coop_looks_saved", "mw2coop_looks_hold", "mw2coop_looks_p1",
-					   "mw2coop_looks_p2", "mw2coop_looks_room", "mw2coop_looks_opened",
+					   "mw2coop_looks_p2", "mw2coop_looks_room", "mw2coop_looks_opened", "mw2coop_looks_net", "mw2coop_looks_mode", "mw2coop_looks_w",
 					   "vision_set_current"}; // (the vision maps\_utility::set_vision_set set: the looks add-on's room shows the level's own while open)
 
 static void sync_dvar_flags(void)

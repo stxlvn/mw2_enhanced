@@ -20,3 +20,4 @@ int transplant_measure(const char *name, int *bones, int *verts, int *tris);
 void transplant_undo(const char *target);
 // Whether a player's look copy (mw2coop_look_b0 ...) is made in this level (any thread).
 int transplant_look_made(const char *name);
+void transplant_look_sources(const char *kept); // saves.c map_cmd: the models a checkpoint's look copies copied ("set mw2coop_look_b0 \"<model>\"" lines), for its load

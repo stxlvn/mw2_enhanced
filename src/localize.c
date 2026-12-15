@@ -89,6 +89,7 @@ static Alias aliases[] = {
 	{"MW2COOP_ACCESS", "MW2COOP_ACCESS_OPEN", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_FF", "MW2COOP_FF_ON", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_BLEDOUT", "MW2COOP_BLEDOUT_FAIL", 0, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_MODE", "MW2COOP_LOOKS_MODE_EVERY", 0, NULL, "", {NULL, NULL}}, // (the looks add-on's lobby row: access.c)
 	{"MW2COOP_PW", "MW2COOP_PW_UNSET", 0, NULL, "", {NULL, NULL}},
 	{"MW2COOP_NICK", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_VER_REJECT", "MW2COOP_VER_DIFFERS", 0, NULL, "", {NULL, NULL}},
@@ -116,6 +117,10 @@ static Alias aliases[] = {
 	{"MW2COOP_LOOKS_ROW_B1", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_LOOKS_ROW_H2", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_LOOKS_ROW_B2", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_P1", NULL, 2, NULL, "", {NULL, NULL}}, // (and their weapon rows: primary, secondary)
+	{"MW2COOP_LOOKS_ROW_S1", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_P2", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_S2", NULL, 2, NULL, "", {NULL, NULL}},
 };
 #define ALIAS_COUNT (int)(sizeof(aliases) / sizeof(aliases[0]))
 

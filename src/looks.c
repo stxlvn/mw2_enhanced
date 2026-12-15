@@ -31,6 +31,7 @@
 #include "looks.h"
 #include "looks_zone.h"
 #include "native.h"
+#include "netwatch.h"
 #include "settings.h"
 #include "transplant.h"
 #include "zones.h"
@@ -142,6 +143,9 @@ typedef struct {
 	uint32_t alloc_flags;
 	uint32_t free_flags;
 } XZoneInfo_looks;
+typedef void (*db_load_t)(XZoneInfo_looks *, uint32_t, int);
+static db_load_t db_load_original;
+static void db_load_hooked(XZoneInfo_looks *info, uint32_t count, int sync);
 
 enum { T_RAWFILE = 36 };
 static int is_world(int type)
@@ -545,6 +549,9 @@ void looks_install(void)
 	hook_function(img() + RVA_SYS_ERROR, err_head, sizeof(err_head), (void *)sys_error_logged, (void **)&sys_error_original);
 	log_printf("looks: the source zones' registration is filtered (their world and scripts left out, the level's assets kept)");
 	looks_zone_install();
+	static const uint8_t load_head[] = {0x48, 0x8b, 0xc4, 0x44, 0x89, 0x40, 0x18}; // mov rax, rsp; mov [rax+18h], r8d
+	if (!hook_function_near(img() + RVA_DB_LOAD_XASSETS, load_head, sizeof(load_head), (void *)db_load_hooked, (void **)&db_load_original))
+		log_printf("looks: the zone loader could not be hooked: the room's zones go only at the next level's start");
 	for (size_t i = 0; i < sizeof(room_commands) / sizeof(room_commands[0]); i++)
 		game_add_command(&room_commands[i]);
 	if (catalog_count) {
@@ -585,7 +592,6 @@ static int level_is(const char *map, const char *zone)
 	return _stricmp(map, zone) == 0 || (ml > zl + 1 && map[ml - zl - 1] == '_' && _stricmp(map + ml - zl, zone) == 0);
 }
 
-typedef void (*db_load_t)(XZoneInfo_looks *, uint32_t, int);
 
 // ---- The catalog's own zones, built once. A model is done when its zone is there (cache\looks_<model>.ff) or the index (cache\index.txt) says why it
 // could not be built. The index's first line is the stamp: the writer's version and the game exe's size and time; with another stamp (a new writer, another
@@ -996,20 +1002,82 @@ static void room_load(char donor[ROOM_PAIRS][64], const int *pick, int k)
 	for (int i = 0; i < k; i++) {
 		snprintf(room_zone[room_zones], sizeof(room_zone[0]), LOOKS_ZONE_PREFIX "%s", donor[pick[i]]);
 		load[i].name = room_zone[room_zones++];
-		load[i].alloc_flags = ROOM_FLAG;
+		load[i].alloc_flags = ROOM_FLAG; // (unloaded before the level's own: db_load_hooked)
 		load[i].free_flags = 0;
 	}
 	InterlockedExchange(&filtering, 1);
 	((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(load, (uint32_t)k, 0);
 }
 
+// memory the game has committed and may be read (a field read at an offset this build may not have: nothing read where nothing is)
+static int readable(const void *p, size_t n)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	if (!p || !VirtualQuery(p, &mi, sizeof(mi)) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
+	    !(mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+		return 0;
+	return (const uint8_t *)p + n <= (const uint8_t *)mi.BaseAddress + mi.RegionSize;
+}
+
+// (QA, MW2COOP_QA_NAMESCAN=1) the asset table's entries whose names cannot be read: a lookup in their bucket compares names and reads them
+static void name_scan(const char *when)
+{
+	char qa[4] = "";
+	if (!GetEnvironmentVariableA("MW2COOP_QA_NAMESCAN", qa, sizeof(qa)))
+		return;
+	const char *(*get_name)(const void *) = (const char *(*)(const void *))(img() + XR(0xdb6d0)); // DB_GetXAssetName(const XAsset *)
+	uint8_t *base = entry_pool();
+	int all = 0, bad = 0, shown = 0;
+	char line[600] = "";
+	int len = 0;
+	for (int bucket = 0; bucket < 37000; bucket++) {
+		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
+		for (int k = 0; idx && k < 65536; k++) {
+			uint8_t *e = base + (size_t)idx * 24;
+			const uint16_t at = idx;
+			idx = *(uint16_t *)(e + 0x12);
+			all++;
+			struct {
+				int type;
+				void *header;
+			} xa = {*(int *)e, *(void **)(e + 8)};
+			const char *name = readable(xa.header, 16) ? get_name(&xa) : NULL;
+			if (name && readable(name, 1))
+				continue;
+			bad++;
+			if (shown++ < 8 && len < (int)sizeof(line) - 80)
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " [entry %u type %d zone %d header %p name %p]", at, xa.type, e[0x10], xa.header, (const void *)name);
+		}
+	}
+	log_printf("looks: QA: name scan %s: %d entries, %d with a name that cannot be read%s", when, all, bad, line);
+}
+
 static void room_unload(void)
 {
 	if (!room_zones)
 		return;
+	name_scan("before the room's zones go");
 	XZoneInfo_looks unload = {NULL, 0, ROOM_FLAG};
 	((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
 	room_zones = 0;
+	name_scan("after the room's zones went");
+}
+
+// The room's zones go before the level's own (DB_LoadXAssets with the level's free flag 4: the next mission, the menu). Zone memory is a stack: the level's
+// unload frees it down to the level's first zone, the room's zones on top of it with it, and they stayed in the asset table with their names in freed
+// memory: the next mission's load crashed (QA 2026-12-16, Trainer to Team Player in the split screen, rva 0xefe36; 54 entries of the room's zones 8-12
+// whose names could not be read, MW2COOP_QA_NAMESCAN). Loaded with the level's flag as well, the room's start-over (an unload by ROOM_FLAG alone, its
+// memory then the level's) crashed at once (rva 0xef520).
+static void db_load_hooked(XZoneInfo_looks *info, uint32_t count, int sync)
+{
+	int level = 0;
+	for (uint32_t i = 0; info && i < count; i++)
+		level |= info[i].free_flags & 4;
+	if (level && room_zones) {
+		log_printf("looks: room: the level's zones go: the room's %d go first", room_zones);
+		room_unload();
+	}
+	db_load_original(info, count, sync);
 }
 
 // the next step a few frames on (the console's wait counts frames)
@@ -1139,23 +1207,157 @@ static void room_step_f(void)
 	}
 }
 
-// ---- The menu's rows and the kept choice
-// each player's seat as the level script published it: "<head> <body> <row> <state>" (state 0 playing, 1 choosing, 2 ready)
+// ---- The room's weapon rows (owner, 2026-12-15: "the weapons", as the video's Primary Weapon / Secondary Weapon)
+// The level's own player weapons: every weapon of the loaded zones whose inventory is a primary one (not an offhand, an item or an alternate mode) of a
+// player's class (rifle, sniper, machine gun, SMG, shotgun, pistol, launcher), with a view model and a name to show. Other levels' weapons are not in the
+// level (the add-on's own zones hold heads and bodies only). Sorted by the weapon's name, the same on both PCs of a network game (the same zones: the
+// join check), and published before the level's scripts start in mw2coop_looks_w, "<weapon> <weapon> ...": maps\_mw2coop_looks precaches them (a weapon
+// is registered only while the level starts) and gives the chosen ones when the room closes.
+// The game has room for 200 registered weapons (bg_weaponDefs[200] at rva 0x3edce0, the next array at 0x3ee320); a registered weapon is one of the zones'
+// weapons, so the list is cut when the zones hold more than 191 of them, by as many (the level's own registrations always fit).
+// WeaponCompleteDef: +0 the name, +8 the WeaponDef, +0x10 the display name's localize reference. WeaponDef: +0x08 the view models (XModel *[16]), +0x10 the
+// hands, +0x54 weapType, +0x58 weapClass, +0x60 inventoryType (the builtins weapontype / weaponclass / weaponinventorytype, rva 0x18b260 / 0x18b2c0 /
+// 0x18b310, read them there).
+#define RVA_DVAR_SET_FROM_SOURCE XR(0x26dee0) // void Dvar_SetFromStringByNameFromSource(const char *name, const char *value, int source) (the setdvar builtin's, source 2)
+#define T_WEAPON 28
+#define MAX_ROOM_WEAPONS 72
+static char weapon_name[MAX_ROOM_WEAPONS][48];
+static char weapon_shown[MAX_ROOM_WEAPONS][96]; // (the game's code page)
+static int weapon_count;
+
+// a dvar set now, in this game frame (the console's buffer runs at the next frame, one PC a frame later than the other in a network game), readable by
+// co-op scripts (control.c)
+static void dvar_set_now(const char *name, const char *value)
+{
+	((void (*)(const char *, const char *, int))(img() + RVA_DVAR_SET_FROM_SOURCE))(name, value, 2);
+	dvar_t *d = game_find_dvar(name);
+	if (d && !(d->flags & 0x20c4))
+		d->flags |= 0x80;
+}
+
 typedef struct {
-	int head, body, row, state, ok;
+	char name[48];
+	const char *display; // (its localize reference: "WEAPON_RPG")
+	const void *view;    // (its first view model)
+} weapon_found_t;
+
+static int weapon_order(const void *a, const void *b)
+{
+	return strcmp(((const weapon_found_t *)a)->name, ((const weapon_found_t *)b)->name);
+}
+
+// a weapon only the level's scripts use, with a player's class and slot: Invasion's cameras (camera_30fov, an MP5's models), its Predator missile
+// (remote_missile*), the helicopters' rockets (zippy_rockets), a fast Stinger for a scene, the magic bullet (QA 2026-12-15, MW2COOP_QA_WEAPONS=1)
+static int script_weapon(const char *name)
+{
+	static const char *const parts[] = {"camera_", "remote_missile", "zippy", "speedy", "magicbullet", "nosound", "not_player", "dummy", "fake", "turret", "minigun"};
+	for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); i++)
+		if (strstr(name, parts[i]))
+			return 1;
+	return 0;
+}
+
+static void weapons_publish(void)
+{
+	static weapon_found_t found[200];
+	char qa[4] = "";
+	const int qa_log = GetEnvironmentVariableA("MW2COOP_QA_WEAPONS", qa, sizeof(qa)) != 0;
+	int n = 0, all = 0, other = 0;
+	uint8_t *base = entry_pool();
+	for (int bucket = 0; bucket < 37000; bucket++) {
+		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
+		for (int k = 0; idx && k < 65536; k++) {
+			uint8_t *e = base + (size_t)idx * 24;
+			idx = *(uint16_t *)(e + 0x12);
+			if (*(int *)e != T_WEAPON)
+				continue;
+			all++;
+			const uint8_t *h = *(uint8_t *const *)(e + 8);
+			const char *name = readable(h, 0x18) ? *(const char *const *)h : NULL;
+			const uint8_t *def = name ? *(const uint8_t *const *)(h + 8) : NULL;
+			const char *display = name ? *(const char *const *)(h + 0x10) : NULL;
+			if (!readable(name, 1) || !readable(def, 0x68) || !readable(display, 8) || strnlen(name, sizeof(found[0].name)) >= sizeof(found[0].name) || !display[0]) {
+				other++;
+				continue;
+			}
+			const int type = *(const int *)(def + 0x54), cls = *(const int *)(def + 0x58), inv = *(const int *)(def + 0x60);
+			const uint8_t *const *views = *(const uint8_t *const *const *)(def + 0x08);
+			const void *view = readable(views, 8) ? views[0] : NULL;
+			const int player = inv == 0 && (type == 0 || type == 2) && cls >= 0 && cls <= 7 && cls != 6 && view && _stricmp(name, "none") && _stricmp(name, "defaultweapon") &&
+					   !script_weapon(name);
+			if (qa_log)
+				log_printf("looks: QA: weapon %s: type %d class %d inventory %d view %p display \"%.40s\" -> %s", name, type, cls, inv, view, display, player ? "in" : "out");
+			if (!player || n >= (int)(sizeof(found) / sizeof(found[0]))) {
+				other++;
+				continue;
+			}
+			lstrcpynA(found[n].name, name, sizeof(found[0].name));
+			found[n].display = display, found[n].view = view;
+			n++;
+		}
+	}
+	qsort(found, (size_t)n, sizeof(found[0]), weapon_order);
+	// a name once; of two that are the same weapon (the same display name and view model: rpg and rpg_player), the player's
+	int unique = 0;
+	for (int i = 0; i < n; i++) {
+		int same = -1;
+		for (int j = 0; j < unique && same < 0; j++)
+			if (!strcmp(found[j].name, found[i].name) || (found[j].view == found[i].view && !strcmp(found[j].display, found[i].display)))
+				same = j;
+		if (same < 0)
+			found[unique++] = found[i];
+		else if (strstr(found[i].name, "_player") && !strstr(found[same].name, "_player"))
+			found[same] = found[i];
+	}
+	n = unique;
+	int keep = n < MAX_ROOM_WEAPONS ? n : MAX_ROOM_WEAPONS;
+	if (all > 191 && keep > 191 - (all - n))
+		keep = 191 - (all - n) > 0 ? 191 - (all - n) : 0;
+	char list[1024] = "";
+	int len = 0;
+	weapon_count = 0;
+	for (int i = 0; i < keep && len + (int)strlen(found[i].name) + 2 < (int)sizeof(list); i++) { // (a script string: under 1024)
+		const char *text = localize_text(found[i].display);
+		lstrcpynA(weapon_name[weapon_count], found[i].name, sizeof(weapon_name[0]));
+		lstrcpynA(weapon_shown[weapon_count], text && text[0] ? text : found[i].name, sizeof(weapon_shown[0]));
+		len += snprintf(list + len, sizeof(list) - (size_t)len, "%s%s", len ? " " : "", found[i].name);
+		weapon_count++;
+	}
+	// two that show the same name (the camouflaged AK-47 and the plain one): each with its own name after it
+	for (int i = 0; i < weapon_count; i++)
+		for (int j = 0; j < weapon_count; j++)
+			if (i != j && !strcmp(weapon_shown[i], weapon_shown[j]) && !strstr(weapon_shown[i], " (")) {
+				char both[96];
+				snprintf(both, sizeof(both), "%s (%s)", weapon_shown[i], weapon_name[i]);
+				lstrcpynA(weapon_shown[i], both, sizeof(weapon_shown[0]));
+				break;
+			}
+	dvar_set_now("mw2coop_looks_w", list);
+	log_printf("looks: the room's weapons here: %d of the zones' %d weapons (%d others)%s: %s", weapon_count, all, other, weapon_count < n ? " (cut)" : "", list);
+}
+
+// ---- The menu's rows and the kept choice
+// each player's seat as the level script published it: "<head> <body> <row> <state> <primary> <secondary>" (state 0 playing, 1 choosing, 2 ready; the
+// weapons are 1 + an index in mw2coop_looks_w, 0 the mission's own)
+typedef struct {
+	int head, body, row, state, ok, prim, sec;
 } seat_t;
 
 static seat_t seat_read(int n)
 {
 	char name[24], v[64] = "";
-	seat_t s = {0, 0, 0, 0, 0};
+	seat_t s = {0, 0, 0, 0, 0, 0, 0};
 	snprintf(name, sizeof(name), "mw2coop_looks_p%d", n + 1);
-	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d", &s.head, &s.body, &s.row, &s.state) == 4)
+	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d %d %d", &s.head, &s.body, &s.row, &s.state, &s.prim, &s.sec) >= 4)
 		s.ok = 1;
 	if (s.head < 0 || s.head > head_count)
 		s.head = 0;
 	if (s.body < 0 || s.body > body_count)
 		s.body = 0;
+	if (s.prim < 0 || s.prim > weapon_count)
+		s.prim = 0;
+	if (s.sec < 0 || s.sec > weapon_count)
+		s.sec = 0;
 	return s;
 }
 
@@ -1169,22 +1371,30 @@ static void game_name(int line, char *out, int size)
 		lstrcpynA(out, catalog[line].model, size);
 }
 
-// "^3> Head: Price (Gulag) <   ^712/144" (the chosen row in yellow)
+// "^3> Head: Price (Gulag) <   ^712/144" (the chosen row in yellow). Rows 0 head, 1 body, 2 primary weapon, 3 secondary weapon.
 static void row_text(const seat_t *s, int row, char *out, int size)
 {
-	const int idx = row ? s->body : s->head, count = row ? body_count : head_count;
-	const char *label = localize_mod_text(row ? "MW2COOP_LOOKS_BODY" : "MW2COOP_LOOKS_HEAD");
+	static const char *const labels[4] = {"MW2COOP_LOOKS_HEAD", "MW2COOP_LOOKS_BODY", "MW2COOP_LOOKS_PRIMARY", "MW2COOP_LOOKS_SECONDARY"};
+	static const char *const english[4] = {"Head", "Body", "Primary weapon", "Secondary weapon"};
+	const int idx = row == 0 ? s->head : row == 1 ? s->body : row == 2 ? s->prim : s->sec;
+	const int count = row == 0 ? head_count : row == 1 ? body_count : weapon_count;
+	const char *label = localize_mod_text(labels[row]);
 	char name[200];
 	if (idx <= 0) {
 		const char *own = localize_mod_text("MW2COOP_LOOKS_OWN");
 		lstrcpynA(name, own ? own : "Mission's own", sizeof(name));
-	} else
+	} else if (row >= 2)
+		lstrcpynA(name, weapon_shown[idx - 1], sizeof(name));
+	else
 		game_name(row ? body_list[idx - 1] : head_list[idx - 1], name, sizeof(name));
 	const int on = s->row == row && s->state == 1;
-	snprintf(out, (size_t)size, "%s%s: %s%s   ^7%d/%d", on ? "^3> " : "^7", label ? label : row ? "Body" : "Head", name, on ? " <" : "", idx, count);
+	snprintf(out, (size_t)size, "%s%s: %s%s   ^7%d/%d", on ? "^3> " : "^7", label ? label : english[row], name, on ? " <" : "", idx, count);
 }
 
-// cache\choice.txt: the split screen's last choice, a line a player: "<head model or -> <body model or ->" (beside the own zones: no part of the mod's version)
+// The kept choice, a line a player: "<head model or -> <body model or ->" (beside the own zones: no part of the mod's version). cache\choice.txt: the split
+// screen's last one, for its next missions (mw2coop_looks_saved). cache\choice_net.txt: the last network game's this PC hosted (player 1 its own player,
+// player 2 the client's), which the start of its next session gives the client (mw2coop_looks_net, a session dvar of src/progress.c): the client's own
+// file would part the two games. Within a session both PCs keep the room's choice in the dvar for the next mission (the same frames give both the same).
 static int model_index(const short *list, int count, const char *model)
 {
 	for (int i = 0; i < count; i++)
@@ -1193,18 +1403,23 @@ static int model_index(const short *list, int count, const char *model)
 	return 0;
 }
 
-static void choice_dvar(int saved[4])
+#define CHOICE_SPLIT "choice.txt"
+#define CHOICE_NET   "choice_net.txt"
+static void choice_dvar(const int saved[4], int net)
 {
 	char cmd[96];
-	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_saved \"%d %d %d %d\"\n", saved[0], saved[1], saved[2], saved[3]);
+	if (net) // (a session dvar: one word, src/progress.c)
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_net \"%d_%d_%d_%d\"\n", saved[0], saved[1], saved[2], saved[3]);
+	else
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_saved \"%d %d %d %d\"\n", saved[0], saved[1], saved[2], saved[3]);
 	game_cbuf_addtext(cmd);
 }
 
-static void choice_load(int saved[4])
+static void choice_load(int saved[4], const char *file)
 {
 	char path[MAX_PATH], line[200];
 	saved[0] = saved[1] = saved[2] = saved[3] = 0;
-	FILE *f = cache_file(path, sizeof(path), "choice.txt") ? fopen(path, "r") : NULL;
+	FILE *f = cache_file(path, sizeof(path), file) ? fopen(path, "r") : NULL;
 	for (int n = 0; f && n < 2 && fgets(line, sizeof(line), f); n++) {
 		char head[64] = "", body[64] = "";
 		if (sscanf(line, "%63s %63s", head, body) == 2) {
@@ -1216,21 +1431,25 @@ static void choice_load(int saved[4])
 		fclose(f);
 }
 
-static void choice_save(const seat_t seats[2])
+// net: a network game's (the dvar on both PCs; the file only where this PC hosts)
+static void choice_save(const seat_t seats[2], int net)
 {
-	char path[MAX_PATH];
-	FILE *f = cache_file(path, sizeof(path), "choice.txt") ? fopen(path, "w") : NULL;
-	if (!f)
-		return;
 	int saved[4];
 	for (int n = 0; n < 2; n++) {
-		fprintf(f, "%s %s\n", seats[n].head ? catalog[head_list[seats[n].head - 1]].model : "-", seats[n].body ? catalog[body_list[seats[n].body - 1]].model : "-");
 		saved[n * 2] = seats[n].head;
 		saved[n * 2 + 1] = seats[n].body;
 	}
-	fclose(f);
-	choice_dvar(saved);
-	log_printf("looks: room: the split screen's choice is kept (%d %d, %d %d)", saved[0], saved[1], saved[2], saved[3]);
+	choice_dvar(saved, net);
+	char path[MAX_PATH];
+	FILE *f = (!net || netwatch_this_pc_hosts()) && cache_file(path, sizeof(path), net ? CHOICE_NET : CHOICE_SPLIT) ? fopen(path, "w") : NULL;
+	if (f) {
+		for (int n = 0; n < 2; n++)
+			fprintf(f, "%s %s\n", seats[n].head ? catalog[head_list[seats[n].head - 1]].model : "-",
+				seats[n].body ? catalog[body_list[seats[n].body - 1]].model : "-");
+		fclose(f);
+	}
+	log_printf("looks: room: the %s choice is kept for the next missions (%d %d, %d %d)%s", net ? "network game's" : "split screen's", saved[0], saved[1],
+		   saved[2], saved[3], net && !f ? " (the host keeps it for its next session)" : "");
 }
 
 
@@ -1270,11 +1489,68 @@ static int hold_ended;	      // (main thread) the hold ended, and mw2coop_looks_
 static int hold_frames;
 static unsigned hold_time;
 typedef struct {
-	int head, body, row, ready;
+	int head, body, row, ready, prim, sec;
 	int fwd_was, dir_was, use_was, repeat;
-	int shown_head, shown_body, shown_row, shown_state;
+	int shown_head, shown_body, shown_row, shown_state, shown_prim, shown_sec;
 } chooser_t;
 static chooser_t chooser[2];
+
+// The mannequin's gun: the weapon of the row being chosen (the secondary while on its row, else the primary, else the secondary), the mission's own gun
+// with no weapon chosen. The script tells which entity is the mannequin and what it holds ("mw2coop_looks_g1": "<entity> <model>"); the hold changes the
+// gun in the game frame, from the players' commands (both PCs of a network game the same frame), with the game's own Attach and Detach.
+#define RVA_G_ENT_ATTACH XR(0x19f0c0) // int G_EntAttach(gentity *, const char *model, unsigned tag (a script string), int ignoreCollision)
+#define RVA_G_ENT_DETACH XR(0x19f290) // int G_EntDetach(gentity *, const char *model, unsigned tag)
+#define RVA_SL_FIND_STRING XR(0x21a3d0) // unsigned SL_FindLowercaseString(const char *): 0 if the string is not there
+#define WEAPONDEF_WORLD_MODELS 0x2e0   // WeaponDef: XModel *worldModel[] (GetWeaponModel, rva 0x185960)
+static int gun_ent[2] = {-1, -1};
+static char gun_first[2][64], gun_now[2][64];
+
+static const char *weapon_world_model(const char *weapon)
+{
+	const uint8_t *e = find_entry(T_WEAPON, weapon);
+	const uint8_t *full = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	const uint8_t *def = full && readable(full, 16) ? *(const uint8_t *const *)(full + 8) : NULL;
+	const uint8_t *const *models = def && readable(def, WEAPONDEF_WORLD_MODELS + 8) ? *(const uint8_t *const *const *)(def + WEAPONDEF_WORLD_MODELS) : NULL;
+	const uint8_t *model = models && readable(models, 8) ? models[0] : NULL;
+	const char *name = model && readable(model, 8) ? *(const char *const *)model : NULL;
+	return name && readable(name, 1) && *name ? name : NULL;
+}
+
+static void gun_read(int n)
+{
+	char name[24], v[96] = "";
+	snprintf(name, sizeof(name), "mw2coop_looks_g%d", n + 1);
+	gun_ent[n] = -1;
+	gun_first[n][0] = gun_now[n][0] = 0;
+	int ent = -1;
+	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %63s", &ent, gun_first[n]) >= 1 && ent > 0 && ent < 2048) {
+		gun_ent[n] = ent;
+		lstrcpynA(gun_now[n], gun_first[n], sizeof(gun_now[n]));
+	}
+}
+
+static void gun_show(int n)
+{
+	const chooser_t *c = &chooser[n];
+	if (gun_ent[n] < 0)
+		return;
+	const int w = c->row == 3 && c->sec ? c->sec : c->prim ? c->prim : c->sec;
+	const char *want = w > 0 && w <= weapon_count ? weapon_world_model(weapon_name[w - 1]) : gun_first[n];
+	if (!want)
+		want = gun_first[n];
+	if (!_stricmp(want, gun_now[n]))
+		return;
+	const unsigned tag = ((unsigned (*)(const char *))(img() + RVA_SL_FIND_STRING))("tag_weapon_right");
+	uint8_t *ent = img() + RVA_GENTITIES + (size_t)gun_ent[n] * GENTITY_SIZE;
+	if (!tag)
+		return;
+	if (gun_now[n][0])
+		((int (*)(uint8_t *, const char *, unsigned))(img() + RVA_G_ENT_DETACH))(ent, gun_now[n], tag);
+	gun_now[n][0] = 0;
+	if (*want && ((int (*)(uint8_t *, const char *, unsigned, int))(img() + RVA_G_ENT_ATTACH))(ent, want, tag, 0))
+		lstrcpynA(gun_now[n], want, sizeof(gun_now[n]));
+	log_printf("looks: room: player %d's mannequin holds %s", n + 1, gun_now[n][0] ? gun_now[n] : "nothing");
+}
 static int choosers;
 static void (*inc_time_original)(void);
 static void (*run_entity_original)(uint8_t *);
@@ -1308,20 +1584,55 @@ static int anim_time_held_b(uint8_t *ent, int notify)
 	return hold_on && !player_entity(ent) ? 0 : anim_time_original_b(ent, notify);
 }
 
+// (main thread, in the game frame) set now, not through the console's buffer: the script reads the final choice (the weapons it gives) in the frames
+// after the hold, and both PCs of a network game must read the same there
 static void chooser_publish(int n, int state)
 {
 	chooser_t *c = &chooser[n];
-	if (c->shown_head == c->head && c->shown_body == c->body && c->shown_row == c->row && c->shown_state == state)
+	if (c->shown_head == c->head && c->shown_body == c->body && c->shown_row == c->row && c->shown_state == state && c->shown_prim == c->prim &&
+	    c->shown_sec == c->sec)
 		return;
-	c->shown_head = c->head, c->shown_body = c->body, c->shown_row = c->row, c->shown_state = state;
-	char cmd[96];
-	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_p%d \"%d %d %d %d\"\n", n + 1, c->head, c->body, c->row, state);
-	game_cbuf_addtext(cmd);
+	c->shown_head = c->head, c->shown_body = c->body, c->shown_row = c->row, c->shown_state = state, c->shown_prim = c->prim, c->shown_sec = c->sec;
+	char name[24], value[64];
+	snprintf(name, sizeof(name), "mw2coop_looks_p%d", n + 1);
+	snprintf(value, sizeof(value), "%d %d %d %d %d %d", c->head, c->body, c->row, state, c->prim, c->sec);
+	dvar_set_now(name, value);
 }
 
 static DWORD WINAPI qa_menu(LPVOID unused);
 
 // (main thread, the end of a game frame that was not held) the script asks for the hold
+// A level's own narrow view is the player's view in the room too: No Russian's elevator sets cg_fovscale 0.3 (0.2 at its cough) and the gas mask's dark
+// edges (hud_gasMaskOverlay), and the characters filled the picture between the elevator's doors (QA 2026-12-15). While the level is held a view narrower
+// than the usual one gets the usual one (1, or the split screen's 0.75 of the console: maps\_load, src/native.c) and the edges go; after it the level's
+// come back (its script time stood, so it set neither meanwhile). This PC's drawing alone: no game state, lockstep-safe.
+static float view_fovscale;
+static int view_fov_kept, view_mask_kept;
+static void view_plain(int on)
+{
+	dvar_t *f = game_find_dvar("cg_fovscale"), *m = game_find_dvar("hud_gasMaskOverlay");
+	if (on) {
+		const float usual = native_split_active() ? 0.75f : 1.0f;
+		view_fov_kept = f && f->type == DVAR_TYPE_FLOAT && f->current.value < usual - 0.05f;
+		if (view_fov_kept) {
+			view_fovscale = f->current.value;
+			f->current.value = usual;
+		}
+		view_mask_kept = m && m->type == DVAR_TYPE_BOOL && m->current.enabled;
+		if (view_mask_kept)
+			m->current.enabled = 0;
+		if (view_fov_kept || view_mask_kept)
+			log_printf("looks: room: the level's own view set aside while it is open (field of view scale %.2f, gas mask edges %s)", view_fov_kept ? view_fovscale : 1.0,
+				   view_mask_kept ? "on" : "off");
+		return;
+	}
+	if (view_fov_kept && f && f->type == DVAR_TYPE_FLOAT)
+		f->current.value = view_fovscale;
+	if (view_mask_kept && m && m->type == DVAR_TYPE_BOOL)
+		m->current.enabled = 1;
+	view_fov_kept = view_mask_kept = 0;
+}
+
 static void hold_check(void)
 {
 	char v[8] = "";
@@ -1339,9 +1650,10 @@ static void hold_check(void)
 		chooser[n].shown_state = -1;
 		if (!s.ok || s.state != 1)
 			continue;
-		chooser[n].head = s.head, chooser[n].body = s.body, chooser[n].row = s.row;
+		chooser[n].head = s.head, chooser[n].body = s.body, chooser[n].row = s.row, chooser[n].prim = s.prim, chooser[n].sec = s.sec;
 		chooser[n].use_was = 1; // (a Use held from before the room gives nothing)
 		choosers = n + 1;
+		gun_read(n);
 	}
 	if (!choosers) {
 		log_printf("looks: room: a hold was asked for with nobody choosing: not held");
@@ -1353,6 +1665,7 @@ static void hold_check(void)
 	hold_time = script_time();
 	hold_frames = 0;
 	InterlockedExchange(&hold_on, 1);
+	view_plain(1);
 	log_printf("looks: room: the level is held at script time %u (%d player%s choosing)", hold_time, choosers, choosers == 1 ? "" : "s");
 	char qa[16] = "";
 	if (game_dvar_raw("mw2coop_looks_qa", qa, sizeof(qa)) && !strcmp(qa, "menu"))
@@ -1361,8 +1674,8 @@ static void hold_check(void)
 
 static void step_choice(chooser_t *c, int d)
 {
-	const int count = (c->row ? body_count : head_count) + 1;
-	int *v = c->row ? &c->body : &c->head;
+	const int count = (c->row == 0 ? head_count : c->row == 1 ? body_count : weapon_count) + 1;
+	int *v = c->row == 0 ? &c->head : c->row == 1 ? &c->body : c->row == 2 ? &c->prim : &c->sec;
 	*v = (*v + d + count) % count;
 }
 
@@ -1381,9 +1694,10 @@ static void room_tick(void)
 		const int forward = (int8_t)cmd[0x1a], right = (int8_t)cmd[0x1b];
 		const int use = cl && ((*(const uint32_t *)(cl + GCLIENT_BUTTONS) | *(const uint32_t *)(cl + GCLIENT_BUTTONS_NEW)) & 0x28);
 		if (!c->ready) {
-			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the other row
+			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the row above / below (the weapon rows only with weapons here)
+			const int rows = weapon_count ? 4 : 2;
 			if (v && v != c->fwd_was)
-				c->row ^= 1;
+				c->row = (c->row - v + rows) % rows;
 			c->fwd_was = v;
 			const int d = right > 40 ? 1 : right < -40 ? -1 : 0; // right / left: the next or the last; held, on after 0.4 s every 0.1 s (frames of 50 ms)
 			if (!d)
@@ -1398,11 +1712,12 @@ static void room_tick(void)
 			c->dir_was = d;
 			if ((use && !c->use_was) || (strlen(qa) > (size_t)n * 2 && qa[n * 2] == '1')) {
 				c->ready = 1;
-				log_printf("looks: room: player %d is ready (head %d, body %d) after %d frames", n + 1, c->head, c->body, hold_frames);
+				log_printf("looks: room: player %d is ready (head %d, body %d, weapons %d %d) after %d frames", n + 1, c->head, c->body, c->prim, c->sec, hold_frames);
 			}
 			c->use_was = use;
 		}
 		all &= c->ready;
+		gun_show(n);
 		chooser_publish(n, c->ready ? 2 : 1);
 	}
 	if (all) {
@@ -1411,6 +1726,7 @@ static void room_tick(void)
 		game_cbuf_addtext("set mw2coop_looks_hold 0\n");
 		hold_ended = 1;
 		InterlockedExchange(&hold_on, 0);
+		view_plain(0);
 		log_printf("looks: room: all ready: the level goes on after %d held frames (script time %u, held at %u)", hold_frames, script_time(), hold_time);
 	}
 }
@@ -1499,6 +1815,21 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 	qa_press("moveright", 2000);
 	QA_UNTIL(chooser[0].body > 10, 3000);
 	qa_check(chooser[0].body > 10, "a held key steps on: body", chooser[0].body);
+	if (weapon_count >= 2) { // the weapon rows: down to the primary, two on; down to the secondary, one on
+		qa_press("back", 150);
+		qa_press("moveright", 150);
+		qa_press("moveright", 150);
+		qa_press("back", 150);
+		qa_press("moveright", 150);
+		Sleep(400);
+		QA_UNTIL(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, 3000);
+		qa_check(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, "the weapon rows: primary 2, secondary 1, row", chooser[0].row);
+		qa_frame("lm-weapons");
+		qa_press("forward", 150); // (up, back to the body row: the next steps' rows as before)
+		qa_press("forward", 150);
+		QA_UNTIL(chooser[0].row == 1, 3000);
+	} else
+		log_printf("qa: looksmenu: %d weapons here: the weapon rows are not tried", weapon_count);
 	if (choosers > 1 && pair) { // player 2 with his own keys on his own PC: two heads on, then the body row and one body back
 		qa_press_as(2, "moveright", 150);
 		qa_press_as(2, "moveright", 150);
@@ -1507,8 +1838,16 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		Sleep(400);
 		QA_UNTIL(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, 3000);
 		qa_check(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, "player 2's own keys: head 2, row 1, the last body", chooser[1].body);
+		if (weapon_count >= 3) { // and his weapon rows: down, three on (the primary)
+			qa_press_as(2, "back", 150);
+			for (int i = 0; i < 3; i++)
+				qa_press_as(2, "moveright", 150);
+			Sleep(400);
+			QA_UNTIL(chooser[1].row == 2 && chooser[1].prim == 3, 3000);
+			qa_check(chooser[1].row == 2 && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
+		}
 	} else if (choosers > 1)
-		chooser[1].head = 20, chooser[1].body = 40;
+		chooser[1].head = 20, chooser[1].body = 40, chooser[1].sec = weapon_count >= 3 ? 3 : 0;
 	Sleep(1500);
 	qa_frame("lm-both");
 	if (pair)
@@ -1535,14 +1874,18 @@ static DWORD WINAPI room_watch(LPVOID unused)
 		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_n \"%d %d\"\n", head_count + 1, body_count + 1);
 		game_cbuf_addtext(cmd);
 		game_cbuf_addtext("set mw2coop_looks_hold 0\nset mw2coop_looks_p1 \"\"\nset mw2coop_looks_p2 \"\"\nset mw2coop_looks_opened \"\"\n");
-		choice_load(saved);
-		choice_dvar(saved);
+		choice_load(saved, CHOICE_SPLIT);
+		choice_dvar(saved, 0);
 		log_printf("looks: room: %d heads and %d bodies to choose from; the split screen's last choice %d %d, %d %d", head_count, body_count, saved[0], saved[1],
 			   saved[2], saved[3]);
+		choice_load(saved, CHOICE_NET); // (a client gets the host's with the session's start, after this)
+		choice_dvar(saved, 1);
+		log_printf("looks: room: the last network game this PC hosted: %d %d, %d %d", saved[0], saved[1], saved[2], saved[3]);
 	}
-	static const char *const rows[4] = {"MW2COOP_LOOKS_ROW_H1", "MW2COOP_LOOKS_ROW_B1", "MW2COOP_LOOKS_ROW_H2", "MW2COOP_LOOKS_ROW_B2"};
-	char shown[4][256] = {"", "", "", ""};
-	seat_t last[2] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
+	static const char *const rows[8] = {"MW2COOP_LOOKS_ROW_H1", "MW2COOP_LOOKS_ROW_B1", "MW2COOP_LOOKS_ROW_P1", "MW2COOP_LOOKS_ROW_S1",
+					    "MW2COOP_LOOKS_ROW_H2", "MW2COOP_LOOKS_ROW_B2", "MW2COOP_LOOKS_ROW_P2", "MW2COOP_LOOKS_ROW_S2"};
+	static char shown[8][256];
+	seat_t last[2] = {{0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}};
 	for (;;) {
 		Sleep(40);
 		char running[8] = "", qa[400] = "", want[400] = "";
@@ -1553,21 +1896,23 @@ static DWORD WINAPI room_watch(LPVOID unused)
 		for (int n = 0; n < 2; n++) {
 			if (!seats[n].ok)
 				continue;
-			for (int row = 0; row < 2; row++) {
+			for (int row = 0; row < 4; row++) {
 				char text[256];
 				const char *wait = seats[n].state == 2 ? localize_mod_text("MW2COOP_LOOKS_WAIT") : NULL;
-				if (wait) // ready: "Ready. Waiting for your partner" in the head's row, the body's empty
+				if (wait) // ready: "Ready. Waiting for your partner" in the head's row, the others empty
 					lstrcpynA(text, row ? " " : wait, sizeof(text));
+				else if (row >= 2 && !weapon_count)
+					lstrcpynA(text, " ", sizeof(text));
 				else
 					row_text(&seats[n], row, text, sizeof(text));
-				if (strcmp(text, shown[n * 2 + row])) {
-					lstrcpynA(shown[n * 2 + row], text, sizeof(shown[0]));
-					localize_set_text(rows[n * 2 + row], text);
+				if (strcmp(text, shown[n * 4 + row])) {
+					lstrcpynA(shown[n * 4 + row], text, sizeof(shown[0]));
+					localize_set_text(rows[n * 4 + row], text);
 				}
 			}
 		}
-		if (native_split_active() && seats[0].ok && last[0].state && !seats[0].state) // the room closed: the split screen's choice is kept for its next missions
-			choice_save(seats);
+		if (seats[0].ok && last[0].state && !seats[0].state) // the room closed: the choice is kept for the next missions
+			choice_save(seats, !native_split_active());
 		last[0] = seats[0], last[1] = seats[1];
 		game_dvar_raw("mw2coop_looks_wear", qa, sizeof(qa)); // (QA: pairs of its own)
 		if (qa[0])
@@ -1612,11 +1957,76 @@ int looks_room_held(void)
 #endif
 }
 
+// The lobby's Change of looks row (access.c; owner, 2026-12-15): 0 off, 1 once a session, 2 before each mission (the default). The host's pick, kept in
+// mw2coop\looks\cache\mode.txt for its next games; the level script gets it as mw2coop_looks_mode (maps\_mw2coop_looks::room).
+static volatile LONG mode_value = -1;
+int looks_mode(void)
+{
+#ifdef _WIN64
+	if (mode_value < 0) {
+		char path[MAX_PATH], line[16] = "";
+		int m = 2;
+		FILE *f = cache_file(path, sizeof(path), "mode.txt") ? fopen(path, "r") : NULL;
+		if (f) {
+			if (fgets(line, sizeof(line), f) && line[0] >= '0' && line[0] <= '2')
+				m = line[0] - '0';
+			fclose(f);
+		}
+		InterlockedExchange(&mode_value, m);
+	}
+	return (int)mode_value;
+#else
+	return 2;
+#endif
+}
+
+void looks_mode_set(int mode)
+{
+	if (mode < 0 || mode > 2)
+		return;
+	InterlockedExchange(&mode_value, mode);
+#ifdef _WIN64
+	char path[MAX_PATH];
+	if (cache_file(path, sizeof(path), ""))
+		CreateDirectoryA(path, NULL); // (made by the first level's zones otherwise)
+	FILE *f = cache_file(path, sizeof(path), "mode.txt") ? fopen(path, "w") : NULL;
+	if (f) {
+		fprintf(f, "%d\n", mode);
+		fclose(f);
+	}
+#endif
+}
+
+// A session continued from a checkpoint (src/saves.c, after the load of its snapshot): a new process, whose players' choice is not published
+// (mw2coop_looks_p1 / p2 empty, or another session's), and their copies would wear their own models. They wear the kept choice: the split screen's, or
+// the network game's that the session got from the host (the same on both PCs), which is what they chose at their last room. A load within a session
+// keeps what they wear, and a checkpoint taken before the level's room comes back to the room itself, which opens again.
+void looks_after_continue(void)
+{
+#ifdef _WIN64
+	if (!active || !catalog_count)
+		return;
+	const int net = !native_split_active();
+	char v[64] = "";
+	int c[4] = {0, 0, 0, 0};
+	game_dvar_raw(net ? "mw2coop_looks_net" : "mw2coop_looks_saved", v, sizeof(v));
+	for (char *t = v; *t; t++)
+		if (*t == '_')
+			*t = ' ';
+	sscanf(v, "%d %d %d %d", &c[0], &c[1], &c[2], &c[3]);
+	char cmd[160];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_p1 \"%d %d 0 0\"\nset mw2coop_looks_p2 \"%d %d 0 0\"\n", c[0], c[1], c[2], c[3]);
+	game_cbuf_addtext(cmd);
+	log_printf("looks: a continued session: the players wear the %s kept choice (%d %d, %d %d)", net ? "network game's" : "split screen's", c[0], c[1], c[2], c[3]);
+#endif
+}
+
 void looks_level_begin(void)
 {
 #ifdef _WIN64
 	if (!active)
 		return;
+	view_fov_kept = view_mask_kept = 0; // (a level that ended while held: the next sets its own view)
 	room_unload();
 	room_stage = 0;
 	room_have[0] = 0;
@@ -1657,8 +2067,16 @@ void looks_level_zones(const char *map)
 		info[n].free_flags = 0;
 		n++;
 	}
-	if (!n)
+	if (!n) { // (the usual case: the add-on's own zones load in the room) the level's own zones in, as the level waits for them a moment later anyway
+		char qa[4] = "";
+		if (GetEnvironmentVariableA("MW2COOP_QA_NOWAIT", qa, sizeof(qa))) { // (QA: the level's load as before the weapon rows)
+			log_printf("looks: QA: no wait for the level's zones, no weapon rows");
+			return;
+		}
+		wait_for_zones();
+		weapons_publish();
 		return;
+	}
 	memset((void *)added, 0, sizeof(added));
 	memset((void *)kept, 0, sizeof(kept));
 	memset((void *)left_out, 0, sizeof(left_out));
@@ -1671,6 +2089,7 @@ void looks_level_zones(const char *map)
 	wait_for_zones(); // the level's load waits for them: both PCs start it with them in
 	InterlockedExchange(&filtering, 0);
 	looks_zone_capture(0);
+	weapons_publish(); // (before the level's scripts: they precache them)
 	char line[700];
 	int len = 0;
 	long all = 0;
