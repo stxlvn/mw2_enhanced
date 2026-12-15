@@ -10,8 +10,12 @@
 // <version>: the build's MW2COOP_VERSION (build.sh; a release's or a nightly's tag, "dev" for a local build). Two builds with the same tag match; "dev"
 // matches any version and is compared by content only (the developer's test copies).
 // <content>: the first 16 hex digits of the SHA-256 of what the two games run in common: every file under mw2coop\scripts and mw2coop\patches and
-// mw2coop\missions.csv, each as its path under mw2coop (lower case, '/'), a 0 byte, its size (8 bytes, little endian) and its bytes, in the order of the
-// paths. The 64-bit, 32-bit and iw4x-sp archives of one version carry the same files there, so those builds still play together.
+// mw2coop\missions.csv (and mw2coop\looks, the looks add-on, when it works in this game), each as its path under mw2coop (lower case, '/'), a 0 byte,
+// its size (8 bytes, little endian) and its bytes, in the order of the paths. When the looks add-on works in this game: "-looks" and the first 8 hex
+// digits of the same hash of the add-on's files after them (a hash of its own, so the mod's part is the same with the add-on and without: access.c
+// tells the player that only the add-on differs; its ver_word keeps letters, digits, '.', '_' and '-' only, and a '+' was dropped). The 64-bit, 32-bit and
+// iw4x-sp archives of one version carry the same files there, so those builds still play together. The add-on's fitting room holds the level and dresses
+// both players on both PCs: a pair needs it on both (a 32-bit game has it off, so it cannot join a host with it; access.c says why).
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdint.h>
@@ -20,6 +24,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "looks.h"
 #include "modver.h"
 
 #ifndef MW2COOP_VERSION
@@ -27,7 +32,7 @@
 #endif
 
 static char version[48];
-static char content[24];
+static char content[40];
 static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
 
 typedef struct {
@@ -69,9 +74,10 @@ static void walk(const char *root, const char *rel, int depth)
 		char sub[MAX_PATH];
 		if (snprintf(sub, sizeof(sub), "%s\\%s", rel, fd.cFileName) >= (int)sizeof(sub))
 			continue;
-		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-			walk(root, sub, depth + 1);
-		else
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+			if (_stricmp(sub, "looks\\cache") != 0) // the looks add-on's zones built on this PC (src/looks.c): not the add-on itself
+				walk(root, sub, depth + 1);
+		} else
 			add(sub);
 	} while (FindNextFileA(h, &fd));
 	FindClose(h);
@@ -80,6 +86,44 @@ static void walk(const char *root, const char *rel, int depth)
 static int by_key(const void *a, const void *b)
 {
 	return strcmp(((const entry_t *)a)->key, ((const entry_t *)b)->key);
+}
+
+// SHA-256 of entries[from, to) in the order of their keys: each one's key, a 0 byte, its size (8 bytes, little endian) and its bytes
+static int hash_entries(const char *root, int from, int to, UCHAR digest[32], long long *bytes, int *unread)
+{
+	qsort(entries + from, (size_t)(to - from), sizeof(*entries), by_key);
+	BCRYPT_ALG_HANDLE alg = NULL;
+	BCRYPT_HASH_HANDLE hash = NULL;
+	static UCHAR chunk[65536];
+	int ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 && BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0) == 0;
+	for (int i = from; ok && i < to; i++) {
+		char p[2 * MAX_PATH];
+		snprintf(p, sizeof(p), "%s%s", root, entries[i].rel);
+		HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+		LARGE_INTEGER size = {0};
+		if (f == INVALID_HANDLE_VALUE || !GetFileSizeEx(f, &size)) {
+			size.QuadPart = -1; // (a file that cannot be read counts as such: the same on both PCs is still the same)
+			(*unread)++;
+		}
+		uint8_t le[8];
+		for (int k = 0; k < 8; k++)
+			le[k] = (uint8_t)((unsigned long long)size.QuadPart >> (8 * k));
+		ok = BCryptHashData(hash, (PUCHAR)entries[i].key, (ULONG)strlen(entries[i].key) + 1, 0) == 0 && BCryptHashData(hash, le, 8, 0) == 0;
+		if (f != INVALID_HANDLE_VALUE) {
+			DWORD got;
+			while (ok && ReadFile(f, chunk, sizeof(chunk), &got, NULL) && got) {
+				ok = BCryptHashData(hash, chunk, got, 0) == 0;
+				*bytes += got;
+			}
+			CloseHandle(f);
+		}
+	}
+	ok = ok && BCryptFinishHash(hash, digest, 32, 0) == 0;
+	if (hash)
+		BCryptDestroyHash(hash);
+	if (alg)
+		BCryptCloseAlgorithmProvider(alg, 0);
+	return ok;
 }
 
 // the version as a word of [A-Za-z0-9._-] (what build.sh allows), at most 47 characters
@@ -152,48 +196,26 @@ static BOOL CALLBACK make(PINIT_ONCE o, PVOID p, PVOID *c)
 		if (GetFileAttributesA(p) != INVALID_FILE_ATTRIBUTES)
 			add("missions.csv");
 	}
-	if (!count) {
+	const int mod_files = count;
+	const int looks = looks_active(); // (set in DllMain, before net.c starts this)
+	if (looks)
+		walk(root, "looks", 0);
+	if (!mod_files) {
 		log_printf("modver: this mod is %s; no mw2coop\\scripts, patches or missions.csv: content none", version);
 		return TRUE;
 	}
-	qsort(entries, (size_t)count, sizeof(*entries), by_key);
-	BCRYPT_ALG_HANDLE alg = NULL;
-	BCRYPT_HASH_HANDLE hash = NULL;
-	static UCHAR chunk[65536];
-	int ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) == 0 && BCryptCreateHash(alg, &hash, NULL, 0, NULL, 0, 0) == 0;
 	long long bytes = 0;
 	int unread = 0;
-	for (int i = 0; ok && i < count; i++) {
-		char p[2 * MAX_PATH];
-		snprintf(p, sizeof(p), "%s%s", root, entries[i].rel);
-		HANDLE f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-		LARGE_INTEGER size = {0};
-		if (f == INVALID_HANDLE_VALUE || !GetFileSizeEx(f, &size)) {
-			size.QuadPart = -1; // (a file that cannot be read counts as such: the same on both PCs is still the same)
-			unread++;
-		}
-		uint8_t le[8];
-		for (int k = 0; k < 8; k++)
-			le[k] = (uint8_t)((unsigned long long)size.QuadPart >> (8 * k));
-		ok = BCryptHashData(hash, (PUCHAR)entries[i].key, (ULONG)strlen(entries[i].key) + 1, 0) == 0 && BCryptHashData(hash, le, 8, 0) == 0;
-		if (f != INVALID_HANDLE_VALUE) {
-			DWORD got;
-			while (ok && ReadFile(f, chunk, sizeof(chunk), &got, NULL) && got) {
-				ok = BCryptHashData(hash, chunk, got, 0) == 0;
-				bytes += got;
-			}
-			CloseHandle(f);
-		}
-	}
-	UCHAR digest[32];
-	ok = ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
-	if (hash)
-		BCryptDestroyHash(hash);
-	if (alg)
-		BCryptCloseAlgorithmProvider(alg, 0);
-	if (ok)
+	UCHAR digest[32], addon[32];
+	if (hash_entries(root, 0, mod_files, digest, &bytes, &unread)) {
 		for (int i = 0; i < 8; i++)
 			sprintf(content + 2 * i, "%02x", digest[i]);
+		if (looks && hash_entries(root, mod_files, count, addon, &bytes, &unread)) {
+			strcat(content, "-looks");
+			for (int i = 0; i < 4; i++)
+				sprintf(content + strlen(content), "%02x", addon[i]);
+		}
+	}
 	log_printf("modver: this mod is %s, content %s (%d files, %lld bytes%s, %lu ms)", version, content, count, bytes, unread ? ", some unreadable" : "",
 		   GetTickCount() - t0);
 	free(entries);

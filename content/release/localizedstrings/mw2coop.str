@@ -165,6 +165,14 @@ REFERENCE           MW2COOP_VER_FILES_FMT
 LANG_ENGLISH        "Your mod's files are not the host's (MW2 Enhanced %s): install the same version again, in full"
 LANG_RUSSIAN        "Файлы мода у вас не такие, как у хоста (MW2 Enhanced %s): установите ту же версию заново, целиком"
 
+REFERENCE           MW2COOP_VER_LOOKS_HOST
+LANG_ENGLISH        "The host plays with the looks add-on: both players need it (the 64-bit game). Install it too, or the host takes it out"
+LANG_RUSSIAN        "Хост играет с дополнением внешности: оно нужно обоим (64-битная игра). Поставьте его тоже, или пусть хост его уберёт"
+
+REFERENCE           MW2COOP_VER_LOOKS_HERE
+LANG_ENGLISH        "You have the looks add-on and the host does not: both players need it. The host installs it too, or you take it out"
+LANG_RUSSIAN        "У вас стоит дополнение внешности, а у хоста нет: оно нужно обоим. Пусть хост поставит его тоже, или уберите его"
+
 REFERENCE           MW2COOP_SPLITSCREEN
 LANG_ENGLISH        "SPLIT SCREEN"
 LANG_RUSSIAN        "РАЗДЕЛЕНИЕ ЭКРАНА"
@@ -1451,3 +1459,27 @@ LANG_RUSSIAN        "UMP45 с магазином повышенной ёмкос
 
 REFERENCE           WEAPON_WA2000_FMJ
 LANG_RUSSIAN        "WA2000 с ЦМ патронами"
+
+REFERENCE           MW2COOP_LOOKS_TITLE
+LANG_ENGLISH        "Fitting room"
+LANG_RUSSIAN        "Примерочная"
+
+REFERENCE           MW2COOP_LOOKS_HINT
+LANG_ENGLISH        "Move up or down: row. Left or right: change. [{+activate}]: ready"
+LANG_RUSSIAN        "Вперёд и назад: строка. Влево и вправо: сменить. [{+activate}]: готов"
+
+REFERENCE           MW2COOP_LOOKS_WAIT
+LANG_ENGLISH        "^2Ready.^7 Waiting for your partner"
+LANG_RUSSIAN        "^2Готов.^7 Ждём напарника"
+
+REFERENCE           MW2COOP_LOOKS_HEAD
+LANG_ENGLISH        "Head"
+LANG_RUSSIAN        "Голова"
+
+REFERENCE           MW2COOP_LOOKS_BODY
+LANG_ENGLISH        "Body"
+LANG_RUSSIAN        "Тело"
+
+REFERENCE           MW2COOP_LOOKS_OWN
+LANG_ENGLISH        "the mission's own"
+LANG_RUSSIAN        "как в миссии"

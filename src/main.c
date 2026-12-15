@@ -49,6 +49,7 @@
 #include "transplant.h"
 #include "upnp.h"
 #include "zones.h"
+#include "looks.h"
 #include "scripts.h"
 #include "ping.h"
 
@@ -96,6 +97,8 @@ static DWORD WINAPI watcher(LPVOID unused)
 		addr_scratch_check("after transplant_install");
 		zones_install();
 		addr_scratch_check("after zones_install");
+		looks_install();
+		addr_scratch_check("after looks_install");
 		localize_install();
 		addr_scratch_check("after localize_install");
 		scrdebug_install();
@@ -230,6 +233,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 		   (void *)base, GetCurrentProcessId());
 
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
+	looks_early(); // the looks add-on (mw2coop\looks\): a larger zone memory and asset table, before the game makes them (src/looks.c)
 	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	natboot_install(); // MW2COOP_NATIVE11=1: the native renderer in place of the Direct3D 9 back end
 	d3dcap_install(); // [display] d3d9ex: the exe's import of Direct3DCreate9 is pointed at the extended Direct3D 9 before the game creates its device

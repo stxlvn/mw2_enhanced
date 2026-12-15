@@ -148,3 +148,41 @@ level.introstring[ index ].sort = 1;
 @@@ to
 level.introstring[ index ].sort = 1.0078125;
 @@@ end
+
+5. The looks add-on's fitting room opens at the mission's start, and the mission waits for it (owner, 2026-12-15): the title, and the level's intro
+   with it, starts once the room has closed (maps\_mw2coop_looks::intro_wait; at once without the add-on, or when the room does not open). The
+   shared title lines and black or white screen wait too, for a level that starts them itself (Contingency).
+@@@ replace
+the level.start_point gets set.
+	waittillframeend;
+	waittillframeend;
+@@@ with
+the level.start_point gets set.
+	waittillframeend;
+	waittillframeend;
+	maps\_mw2coop_looks::intro_wait();
+@@@ end
+@@@ replace
+introscreen_feed_lines( lines )
+{
+@@@ with
+introscreen_feed_lines( lines )
+{
+	maps\_mw2coop_looks::intro_wait();
+@@@ end
+@@@ replace
+	default:
+		// Shouldn't do a notify without a wait statement before it, or bad things can happen when loading a save game.
+@@@ with
+	default:
+		maps\_mw2coop_looks::intro_wait();
+		// Shouldn't do a notify without a wait statement before it, or bad things can happen when loading a save game.
+@@@ end
+@@@ replace
+introscreen_generic_fade_in( shader, pause_time, fade_out_time, fade_in_time )
+{
+@@@ with
+introscreen_generic_fade_in( shader, pause_time, fade_out_time, fade_in_time )
+{
+	maps\_mw2coop_looks::intro_wait();
+@@@ end

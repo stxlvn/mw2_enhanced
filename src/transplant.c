@@ -218,8 +218,24 @@ static struct {
 } generations[GENERATIONS];
 static int generation_now;
 
+// A player's own copy of his co-op body or head for the looks add-on (maps\_mw2coop_looks): "mw2coop_look_b0" / "_h0" / "_b1" / "_h1", the dvar of that name
+// holding the model it copies. Both players wear the same co-op models (coop_body_us_army), so each gets a copy that the fitting room dresses on its own. The
+// copy is made at the first lookup of its name in a level (the level script's PrecacheModel), in the XModel pool as the rider's (pool_entry); its "own" look is
+// always its model's as that is now (the level's transplant, Airport's crew, happens after the copy is made: look_follow).
+#define LOOK_PREFIX "mw2coop_look_"
+static struct {
+	char name[24];
+	uint8_t *source, *model;
+	int worn; // wears a donor now (transplant_wear); else it follows its model
+} looks[4] = {{"mw2coop_look_b0", NULL, NULL, 0}, {"mw2coop_look_h0", NULL, NULL, 0}, {"mw2coop_look_b1", NULL, NULL, 0}, {"mw2coop_look_h1", NULL, NULL, 0}};
+
+static void look_follow(const uint8_t *target);
+static int worn_count;
 void transplant_new_level(void)
 {
+	worn_count = 0; // (the level's models are loaded again)
+	for (int i = 0; i < 4; i++)
+		looks[i].source = looks[i].model = NULL, looks[i].worn = 0; // (the pools are filled again: made again at the next level's first lookup)
 	generation_now = (generation_now + 1) % GENERATIONS;
 	for (int i = 0; i < generations[generation_now].count; i++)
 		free(generations[generation_now].item[i]);
@@ -255,7 +271,156 @@ static int transplant(const char *target_name, const char *donor_name)
 	}
 	if (*(void **)(target + M_MATERIALS) == *(void **)(donor + M_MATERIALS))
 		return 1; // done already (a restart of the level)
+	const int r = put_surfaces(target, donor, target_name, donor_name);
+	if (r == 1)
+		look_follow(target);
+	return r;
+}
+
+// The looks add-on's fitting room (looks.c): a target worn by one donor after another. Its own surfaces, materials and LODs are kept at its first wear in a
+// level, so that it can be given them back (transplant_undo) before the donor's zone is unloaded: the copies made here point into the donor's zone (its
+// vertices, triangles and materials). The level's zones are loaded again for the next level, which gives every model its own back anyway.
+static struct {
+	uint8_t *model;
+	uint8_t lods[4 * LOD_SIZE];
+	uint8_t surfs;
+	void *materials;
+} worn[8];
+static int worn_count;
+
+static int look_index(const char *name)
+{
+	for (int i = 0; name && i < 4; i++)
+		if (strcmp(name, looks[i].name) == 0)
+			return i;
+	return -1;
+}
+
+static int look_of(const uint8_t *model)
+{
+	for (int i = 0; model && i < 4; i++)
+		if (looks[i].model == model)
+			return i;
+	return -1;
+}
+
+static uint8_t *pool_entry(uint8_t *model_a, uint8_t *model_b, size_t *size);
+
+// the copy takes its model's surfaces, surface count and materials (its own look)
+static void look_mirror(int i)
+{
+	memcpy(looks[i].model + MODEL_LODS, looks[i].source + MODEL_LODS, 4 * LOD_SIZE);
+	looks[i].model[M_SURFS] = looks[i].source[M_SURFS];
+	*(void **)(looks[i].model + M_MATERIALS) = *(void **)(looks[i].source + M_MATERIALS);
+}
+
+static uint8_t *look_copy(const char *name, void *(*find)(int, const char *))
+{
+	const int i = look_index(name);
+	char from[64] = "";
+	if (i < 0 || !game_dvar_raw(name, from, sizeof(from)) || !from[0] || strncmp(from, LOOK_PREFIX, sizeof(LOOK_PREFIX) - 1) == 0)
+		return NULL;
+	uint8_t *src = find(4, from);
+	if (!src || !*(void **)(src + M_BONENAMES) || !*(const char *const *)src || _stricmp(*(const char *const *)src, from) != 0)
+		return NULL; // (not there yet: the lookup gave the default model, whose copy would be a two-bone placeholder)
+	if (looks[i].model && looks[i].source == src)
+		return looks[i].model;
+	size_t size = 0;
+	uint8_t *model = pool_entry(src, src, &size);
+	if (!model) {
+		log_printf("transplant: %s: no XModel pool entry", name);
+		return NULL;
+	}
+	memcpy(model, src, size);
+	*(char **)model = looks[i].name;
+	looks[i].source = src;
+	looks[i].model = model;
+	looks[i].worn = 0;
+	log_printf("transplant: %s made in the XModel pool (entry of %u bytes, a copy of %s)", name, (unsigned)size, from);
+	return model;
+}
+
+int transplant_look_made(const char *name)
+{
+	const int i = look_index(name);
+	return i >= 0 && looks[i].model != NULL;
+}
+
+// the level's transplant dressed a model: the copies of it that wear nothing of their own follow
+static void look_follow(const uint8_t *target)
+{
+	for (int i = 0; i < 4; i++)
+		if (looks[i].model && looks[i].source == target && !looks[i].worn)
+			look_mirror(i);
+}
+
+// The size of a loaded model: its bones, and its first LOD's vertices and triangles (XSurface: vertCount +2, triCount +4). 0 when it is not loaded.
+int transplant_measure(const char *name, int *bones, int *verts, int *tris)
+{
+	const uint8_t *m = find_model(name);
+	if (!m || !*(void *const *)(m + M_BONENAMES))
+		return 0;
+	const uint8_t *lod = m + MODEL_LODS;
+	const int n = *(const uint16_t *)(lod + 4);
+	const uint8_t *surfs = *(uint8_t *const *)(lod + L_SURFS);
+	*bones = m[M_BONES];
+	*verts = *tris = 0;
+	for (int i = 0; surfs && i < n; i++) {
+		*verts += *(const uint16_t *)(surfs + SURF_SIZE * i + 2);
+		*tris += *(const uint16_t *)(surfs + SURF_SIZE * i + 4);
+	}
+	return 1;
+}
+
+int transplant_wear(const char *target_name, const char *donor_name)
+{
+	uint8_t *target = find_model(target_name), *donor = find_model(donor_name);
+	if (!target || !donor || !*(void **)(target + M_BONENAMES) || !*(void **)(donor + M_BONENAMES))
+		return 0;
+	if (_stricmp(*(const char *const *)donor, donor_name)) { // not in: the lookup gave the default model (2 bones), whose surfaces would ride one bone
+		log_printf("transplant: %s is not worn on %s: it is not loaded (the lookup gave %s)", donor_name, target_name, *(const char *const *)donor);
+		return -1;
+	}
+	const int li = look_of(target);
+	if (li >= 0) { // a player's copy: its own look comes back from its model (transplant_undo)
+		if (*(void **)(target + M_MATERIALS) == *(void **)(donor + M_MATERIALS))
+			return 1;
+		const int r = put_surfaces(target, donor, target_name, donor_name);
+		looks[li].worn = r == 1;
+		return r;
+	}
+	int i = 0;
+	while (i < worn_count && worn[i].model != target)
+		i++;
+	if (i == worn_count) {
+		if (worn_count == (int)(sizeof(worn) / sizeof(worn[0])))
+			return -1;
+		worn[i].model = target;
+		memcpy(worn[i].lods, target + MODEL_LODS, sizeof(worn[i].lods));
+		worn[i].surfs = target[M_SURFS];
+		worn[i].materials = *(void **)(target + M_MATERIALS);
+		worn_count++;
+	}
+	if (*(void **)(target + M_MATERIALS) == *(void **)(donor + M_MATERIALS))
+		return 1;
 	return put_surfaces(target, donor, target_name, donor_name);
+}
+
+void transplant_undo(const char *target_name)
+{
+	uint8_t *target = find_model(target_name);
+	const int li = look_of(target);
+	if (li >= 0) {
+		look_mirror(li);
+		looks[li].worn = 0;
+		return;
+	}
+	for (int i = 0; target && i < worn_count; i++)
+		if (worn[i].model == target) {
+			memcpy(target + MODEL_LODS, worn[i].lods, sizeof(worn[i].lods));
+			target[M_SURFS] = worn[i].surfs;
+			*(void **)(target + M_MATERIALS) = worn[i].materials;
+		}
 }
 
 // The donor's surfaces and materials on the target's skeleton (see the top of the file).
@@ -420,13 +585,18 @@ void *transplant_clone(const char *name, void *(*find)(int, const char *))
 	const int ti = turned_index(name);
 	if (ti >= 0)
 		return turned_copy((size_t)ti, find);
+	if (strncmp(name, LOOK_PREFIX, sizeof(LOOK_PREFIX) - 1) == 0)
+		return look_copy(name, find);
 	if (strcmp(name, CLONE_NAME) != 0)
 		return NULL;
 	char req[160], skel_name[64], mesh_name[64];
 	if (!game_dvar_raw(CLONE_NAME, req, sizeof(req)) || sscanf(req, "%63s %63s", skel_name, mesh_name) != 2)
 		return NULL;
 	name = req; // the clone is known by the pair
-	uint8_t *skeleton = find(4, skel_name), *mesh = find(4, mesh_name);
+	// a player's look copy (the rider wears what he wears now): the copy itself. The database's entry of that name can be the default model a lookup
+	// made before the copy (Just Like Old Times' rope stand-in took two bones from it and the level ended at its start, QA 2026-12-15)
+	uint8_t *skeleton = find(4, skel_name),
+		*mesh = strncmp(mesh_name, LOOK_PREFIX, sizeof(LOOK_PREFIX) - 1) == 0 ? look_copy(mesh_name, find) : find(4, mesh_name);
 	if (!skeleton || !mesh || !*(void **)(skeleton + M_BONENAMES) || !*(void **)(mesh + M_BONENAMES))
 		return NULL;
 	int free_slot = -1;
@@ -679,6 +849,11 @@ static char is_default(unsigned type, const char *name)
 		for (int i = 0; i < 4; i++)
 			if (clones[i].model)
 				return 0;
+	if (type == 4 && name) {
+		const int li = look_index(name);
+		if (li >= 0 && looks[li].model)
+			return 0;
+	}
 	return is_default_original(type, name);
 }
 

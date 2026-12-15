@@ -112,6 +112,10 @@ static Alias aliases[] = {
 	{"MW2COOP_UPDATE_NOTE_Q", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_LOBBY_3", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_REJOIN_Q", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_H1", NULL, 2, NULL, "", {NULL, NULL}}, // the looks add-on's fitting room: each player's head and body rows (looks.c room_watch)
+	{"MW2COOP_LOOKS_ROW_B1", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_H2", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_LOOKS_ROW_B2", NULL, 2, NULL, "", {NULL, NULL}},
 };
 #define ALIAS_COUNT (int)(sizeof(aliases) / sizeof(aliases[0]))
 

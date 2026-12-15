@@ -11,3 +11,12 @@ void *transplant_clone(const char *name, void *(*find)(int, const char *));
 
 // A level is loading (zones.c): the buffers of the models made two levels ago are freed.
 void transplant_new_level(void);
+
+// The looks add-on's fitting room (main thread): the target model wears the donor's surfaces (1 done, 0 a model not loaded, -1 failed); undo gives the
+// target its own back (before the donor's zone is unloaded).
+int transplant_wear(const char *target, const char *donor);
+// A loaded model's bones and its first LOD's vertices and triangles; 0 when it is not loaded.
+int transplant_measure(const char *name, int *bones, int *verts, int *tris);
+void transplant_undo(const char *target);
+// Whether a player's look copy (mw2coop_look_b0 ...) is made in this level (any thread).
+int transplant_look_made(const char *name);

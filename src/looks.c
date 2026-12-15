@@ -1,0 +1,1751 @@
+// The character looks add-on: other levels' models in the running level (owner, 2026-12-14: a head, a body and a starting weapon from every character of the
+// game, as in Cheato's video, as a separate add-on like DLSS; "the code in the mod, the add-on only data"). This file is its base.
+//
+// Without the add-on (no mw2coop\looks\catalog.txt) nothing here does anything. With it (the 64-bit game for now):
+// - catalog.txt lists every head and body of the game (331 models) with the zone each is built from (16 zones, "ending" the museum of the last mission
+//   with most of them). The first level that loads with the add-on builds each model's own zone (looks_zone.c, looks_assets.c): it loads the source zones
+//   one at a time after the level's own zones, writes their models into mw2coop\looks\cache\looks_<model>.ff and unloads them (build_catalog); an index
+//   there keeps what could not be built and the game build the zones were made with. Later levels load only the own zones they need: a few hundred KB each.
+// - A zone of the add-on (a source zone or an own zone) has its registration filtered (filter_add): a source zone's world stays out (a level has one world: a
+//   second one ended the game with "Could not load default asset '' for asset type 'fx_map'"), an asset the level already has under that name stays the
+//   level's (the add-on never changes the level itself), its scripts (rawfile) stay out; the rest is added.
+// - The game's memory for zones, its table of assets and 13 of its asset pools are made larger before the game starts (looks_early); loaded_sound is extended
+//   beside its pool at the first level (extend_pools), as zones.c does for co-op levels.
+//   The museum over Trainer (QA 2026-12-15, local report 2026-12-14-character-looks.md section 6): 254 MB more zone memory than the game's 300 MB, about 12,600
+//   more entries where Trainer leaves 11,100 of the 36,999, 17,263 registrations of which 9,500 new.
+// - Each level's load waits for the add-on's zones before the level starts, so both lockstep PCs begin it with the same assets.
+// - A network game: both PCs need the add-on working (the 64-bit game: the 32-bit build has none), or their level scripts would differ: the join check's
+//   fingerprint has its files and "-looks" when it works here (modver.c), and a pair with it on one PC only is refused with a text that says so (access.c).
+// QA: MW2COOP_QA_EXTRAZONE="<zone> ..." loads those zones with every level (looks_<model> for own zones); MW2COOP_QA_LOOKUP="<xmodel>|<type>:<name> ..." logs
+// where those models are found after the zones are in; MW2COOP_QA_VERIFY=1 loads every own zone again and checks the round trip; MW2COOP_QA_BUILD below.
+#include <windows.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "game.h"
+#include "hook.h"
+#include "localize.h"
+#include "log.h"
+#include "looks.h"
+#include "looks_zone.h"
+#include "native.h"
+#include "settings.h"
+#include "transplant.h"
+#include "zones.h"
+
+#define MAX_ZONES 8 // (DB_LoadXAssets takes at most 8 zones a call: LOAD_MAX below)
+static char zones[MAX_ZONES][64];
+static int zone_count;
+static int active; // the add-on is there and every patch went in
+
+int looks_active(void)
+{
+	return active;
+}
+
+static int is_name(const char *s)
+{
+	if (!*s)
+		return 0;
+	for (; *s; s++)
+		if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '_'))
+			return 0;
+	return 1;
+}
+
+// The catalog (mw2coop\looks\catalog.txt beside settings.ini, made by tools/make_looks_catalog.py): every head and body of the game, a line each: kind (head /
+// body), the model, the zone it is built from, its English and Russian names, tab-separated. Each model becomes an own zone, looks_<model>.ff in
+// mw2coop\looks\cache, the first time a level loads with the add-on (build_catalog).
+#define MAX_MODELS 512
+static struct {
+	char model[64], zone[32];
+	char en[96], ru[192]; // the names in the fitting room's menu (UTF-8)
+} catalog[MAX_MODELS];
+static int catalog_count, catalog_bodies;
+static short head_list[MAX_MODELS], body_list[MAX_MODELS]; // the fitting room's lists: catalog lines in their order (index 0 of each is the mission's own)
+static int head_count, body_count;
+
+static void read_list(void)
+{
+	char qa[400] = "";
+	if (GetEnvironmentVariableA("MW2COOP_QA_EXTRAZONE", qa, sizeof(qa)) && qa[0]) { // QA: zones loaded with every level, one or several, space-separated
+		log_printf("looks: QA: zones loaded with every level: %s (MW2COOP_QA_EXTRAZONE)", qa);
+		for (char *tok = strtok(qa, " "); tok && zone_count < MAX_ZONES; tok = strtok(NULL, " "))
+			if (is_name(tok) && strlen(tok) < sizeof(zones[0]))
+				lstrcpynA(zones[zone_count++], tok, sizeof(zones[0]));
+	}
+	char path[MAX_PATH];
+	lstrcpynA(path, settings_ini_path(), sizeof(path));
+	char *slash = strrchr(path, '\\');
+	if (!slash || (size_t)(slash - path) + 24 >= sizeof(path))
+		return;
+	strcpy(slash + 1, "looks\\catalog.txt");
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	char line[512];
+	while (catalog_count < MAX_MODELS && fgets(line, sizeof(line), f)) {
+		if (!strchr(line, '\n') && !feof(f)) { // a line longer than the buffer: the rest of it is not read as another line
+			int c;
+			while ((c = fgetc(f)) != EOF && c != '\n')
+				;
+		}
+		if (line[0] == '#' || line[0] == '\n' || line[0] == '\r')
+			continue;
+		char *kind = strtok(line, "\t\r\n"), *model = strtok(NULL, "\t\r\n"), *zone = strtok(NULL, "\t\r\n"), *en = strtok(NULL, "\t\r\n"),
+		     *ru = strtok(NULL, "\t\r\n");
+		if (!kind || !model || !zone || (strcmp(kind, "head") && strcmp(kind, "body")) || !is_name(model) || !is_name(zone) || strlen(model) >= sizeof(catalog[0].model) ||
+		    strlen(zone) >= sizeof(catalog[0].zone)) {
+			log_printf("looks: catalog.txt: a line left out (%.40s %.60s)", kind ? kind : "", model ? model : "");
+			continue;
+		}
+		lstrcpynA(catalog[catalog_count].model, model, sizeof(catalog[0].model));
+		lstrcpynA(catalog[catalog_count].zone, zone, sizeof(catalog[0].zone));
+		lstrcpynA(catalog[catalog_count].en, en ? en : model, sizeof(catalog[0].en));
+		lstrcpynA(catalog[catalog_count].ru, ru ? ru : catalog[catalog_count].en, sizeof(catalog[0].ru));
+		if (kind[0] == 'b')
+			body_list[body_count++] = (short)catalog_count;
+		else
+			head_list[head_count++] = (short)catalog_count;
+		catalog_bodies += kind[0] == 'b';
+		catalog_count++;
+	}
+	fclose(f);
+	log_printf("looks: the add-on is there (mw2coop\\looks\\catalog.txt: %d bodies and %d heads)", catalog_bodies, catalog_count - catalog_bodies);
+}
+
+#ifdef _WIN64
+// 64-bit addresses (the retail build; XR() resolves them on a build whose addresses moved, looks_early's checked bytes refuse one that differs)
+#define RVA_DB_ADD_XASSET    XR(0xf0570) // XAssetEntry *DB_AddXAsset(int type, XAssetHeader *header); 36 callers, one wrapper per type, read the entry's header (+8)
+#define RVA_DB_LOAD_XASSETS  XR(0xf0ae0) // DB_LoadXAssets(XZoneInfo *, count, sync)
+// DB_SyncXAssets (rva 0xf1740) in parts, so that the wait answers Windows (see wait_for_zones):
+#define RVA_DB_READY         XR(0x203950) // int Sys_IsDatabaseReady(): an event (rva 0x1429c08) is set (does not wait)
+#define RVA_REMOTE_BEGIN     XR(0x00e950) // R_BeginRemoteScreenUpdate(): the render thread draws the loading screen by itself
+#define RVA_DB_DONE_EVENT    XR(0x1429c00) // HANDLE: what Sys_SyncDatabase (rva 0x203f30) waits for, WaitForSingleObject(it, INFINITE): the database thread's queue done
+#define RVA_REMOTE_END       XR(0x00e9c0) // R_EndRemoteScreenUpdate()
+#define RVA_DB_POST_LOAD     XR(0x0f1040) // DB_PostLoadXZone()
+#define RVA_DB_ASSET_NAME    XR(0xdb6d0) // const char *DB_GetXAssetName(const XAsset *) ({type, header}, which is also how an entry begins)
+#define RVA_DB_TYPE_SIZE     XR(0xdb6f0) // int DB_GetXAssetTypeSize(int type)
+#define RVA_NAME_CMP         XR(0x272610) // the database's name comparison: 0 when equal
+#define RVA_HASH_TABLE       XR(0xa78720) // uint16_t[37000]: the first entry index of each bucket
+#define RVA_ENTRY_BASE_LEA   XR(0xf05fb) // lea rdx, [entries]: DB_AddXAsset's own reference to the entry pool (moved by looks_early)
+#define RVA_ENTRY_FREE       XR(0xa8e858) // XAssetEntry *: the free list of the entry pool
+#define RVA_ZONE_INDEX       XR(0xb69434) // the index of the zone being loaded
+#define RVA_ZONE_NAMES       XR(0xb67528) // the zones, 0xf0 bytes each, the name first
+#define RVA_RELEASE_TABLE    XR(0x3c0220) // void (*[43])(XAssetHeader): a duplicate's resources given back (shaders, vertex declarations, images, loaded sounds)
+#define RVA_SYS_ERROR        XR(0x2906b0) // Sys_Error(format, ...): the fatal error box, then the game ends
+
+typedef struct {
+	const char *name;
+	uint32_t alloc_flags;
+	uint32_t free_flags;
+} XZoneInfo_looks;
+
+enum { T_RAWFILE = 36 };
+static int is_world(int type)
+{
+	return (type >= 14 && type <= 21) || type == 42; // col_map_sp/mp, com_map, game_map_sp/mp, map_ents, fx_map, gfx_map, addon_map_ents
+}
+
+static const char *const type_names[43] = {"physpreset", "phys_collmap", "xanim", "xmodelsurfs", "xmodel", "material", "pixelshader", "vertexshader",
+	"vertexdecl", "techset", "image", "sound", "sndcurve", "loaded_sound", "col_map_sp", "col_map_mp", "com_map", "game_map_sp", "game_map_mp", "map_ents",
+	"fx_map", "gfx_map", "lightdef", "ui_map", "font", "menufile", "menu", "localize", "weapon", "snddriverglobals", "fx", "impactfx", "aitype", "mptype",
+	"character", "xmodelalias", "rawfile", "stringtable", "leaderboarddef", "structureddatadef", "tracer", "vehicle", "addon_map_ents"};
+
+static uint8_t *img(void)
+{
+	return (uint8_t *)GetModuleHandleA(NULL);
+}
+
+static int patch_u32(uint8_t *at, uint32_t v)
+{
+	DWORD old;
+	if (!VirtualProtect(at, 4, PAGE_EXECUTE_READWRITE, &old))
+		return 0;
+	memcpy(at, &v, 4);
+	VirtualProtect(at, 4, old, &old);
+	FlushInstructionCache(GetCurrentProcess(), at, 4);
+	return 1;
+}
+
+// --- Before the game starts (DllMain: the game has not reserved its zone memory nor linked its asset table yet; raw addresses, every byte checked) ---
+
+// Zone memory: every zone is read into one block the game reserves at its start, PMem_Init (rva 0x271370: VirtualAlloc(0, 0x12c00000, MEM_RESERVE), the size
+// stored beside the pointer at rva 0x2713c1). Without more the museum ended the game with the engine's out of memory box (physicalmemory.cpp). 1 GB is
+// reserved instead: address space only, pages are committed as zones fill them.
+#define PMEM_MB 1024
+static const uint32_t pmem_reserve = 0x271376, pmem_store = 0x2713c1; // raw-ok: DllMain, before the address table; the bytes are checked
+
+static int pmem_ok(uint8_t *base)
+{
+	static const uint8_t want_reserve[5] = {0xba, 0x00, 0x00, 0xc0, 0x12}; // mov edx, 0x12c00000
+	static const uint8_t want_store[2] = {0xc7, 0x05}, want_size[4] = {0x00, 0x00, 0xc0, 0x12}; // mov dword [rip+rel], 0x12c00000
+	return !memcmp(base + pmem_reserve, want_reserve, 5) && !memcmp(base + pmem_store, want_store, 2) && !memcmp(base + pmem_store + 6, want_size, 4);
+}
+
+// The asset table: every asset a zone registers takes an entry of one pool of 36,999 (a 37,000 x 24-byte array at rva 0xa8e860, entry 0 unused; the museum
+// over Trainer: "Could not allocate asset - increase XASSET_ENTRY_POOL_SIZE"). 13 lea instructions take its base (index <-> pointer: the index is
+// (pointer - base) / 24), 17 more address it from the exe's base (lea rbx,[r14+0xa8e860]; movzx eax,byte [r15+rcx*8+0xa8e871]), and DB_Init (rva 0xeff10)
+// links entries 1.. from two more lea and a count (mov edx, 0x9086). The hash chains link entries by 16-bit index, so at most 65,535; the hash table (37,000
+// buckets) is sized apart and stays. A larger array is reserved within 2 GB above the exe's base and all 32 places are pointed at it.
+#define ENTRIES 65000u
+static const uint32_t entry_base = 0xa8e860; // raw-ok: DllMain, before the address table; every site is checked
+static const uint32_t base_lea[] = {0xef173, 0xef33e, 0xef384, 0xef3b5, 0xefb24, 0xf0179, 0xf02ea, 0xf038c, 0xf05fb, 0xf0645, 0xf0784, 0xf0895, 0xf13e0,
+				    0xeff64 /* DB_Init: entry 1 */, 0xeff77 /* entry 2 */};
+static const uint32_t lea_target[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x18, 0x30};
+static const uint32_t rel_at[] = {0xef477, 0xef4d6, 0xef579, 0xef969, 0xef973, 0xef97c, 0xef9a7, 0xefa06, 0xefe97, 0xf0097, 0xf0d38, 0xf0dd6, 0xf0e42,
+				  0xf162d, 0xf1b1c, 0xf1c60, 0xf1d5b};
+static const uint32_t entry_count = 0xeff6b; // mov edx, 0x9086 (36,998 links)
+#define N_LEA ((int)(sizeof(base_lea) / sizeof(base_lea[0])))
+#define N_REL ((int)(sizeof(rel_at) / sizeof(rel_at[0])))
+
+static int entries_ok(uint8_t *base)
+{
+	for (int i = 0; i < N_LEA; i++) {
+		const uint8_t *p = base + base_lea[i];
+		int32_t disp;
+		memcpy(&disp, p + 3, 4);
+		if ((p[0] != 0x48 && p[0] != 0x4c) || p[1] != 0x8d || (p[2] & 0xc7) != 5 || base_lea[i] + 7 + (uint32_t)disp != entry_base + lea_target[i])
+			return 0;
+	}
+	for (int i = 0; i < N_REL; i++) {
+		uint32_t was;
+		memcpy(&was, base + rel_at[i], 4);
+		if (was < entry_base || was >= entry_base + 24)
+			return 0;
+	}
+	static const uint8_t want_count[5] = {0xba, 0x86, 0x90, 0x00, 0x00};
+	return !memcmp(base + entry_count, want_count, 5);
+}
+
+// The asset pools. A pool is {free list head; entries[n]}, entries of the type's own size (DB_GetXAssetTypeSize: 136 bytes an xanim, 2192 a weapon), reached
+// only through the pool table (rva 0x3bfe00, void *[43]) with n in the size table (rva 0x3bf930): no instruction of the game addresses these arrays itself (no
+// RIP-relative or base-relative reference into any of them, checked type by type on the retail exe), and DB_Init links each pool's free list from those two
+// tables (rva 0xeff40). So a larger block given to both before DB_Init runs is the pool. Trainer with the museum left 14 of the 200 weapons, 58 of the 600
+// effects, 102 of the 8200 strings (QA 2026-12-15); a larger level has fewer. Not the material pool: the renderer takes a material by its index from the
+// pool's fixed address (rva 0xefc20, 0xefc40) and keeps the index in its draw sort keys (4096 materials); materials beside the pool crashed the render thread.
+// Nor loaded_sound: zones.c extends it beside the pool for co-op levels.
+static const struct { int type; uint32_t pool, n, more; } bigger[] = {
+	{0, 0x682b70, 64, 128},	    // physpreset
+	{1, 0x683980, 1024, 2048},  // phys_collmap
+	{2, 0x699990, 4096, 8192},  // xanim
+	{3, 0x7219a0, 4096, 8192},  // xmodelsurfs
+	{4, 0x7519b0, 1536, 3072},  // xmodel
+	{6, 0x8629d0, 8096, 12288}, // pixelshader
+	{7, 0x8a1de0, 2048, 3072},  // vertexshader
+	{9, 0x8b3f00, 768, 1536},   // techset
+	{10, 0x900710, 3584, 7168}, // image
+	{11, 0x923720, 16000, 24000}, // sound
+	{27, 0x9bd830, 8200, 12288},  // localize
+	{28, 0x9dd8c0, 200, 600},     // weapon
+	{30, 0xa48950, 600, 1200},    // fx
+};
+static const uint32_t pool_table = 0x3bfe00, size_table = 0x3bf930, type_size_fn = 0xdb6f0; // raw-ok: DllMain, before the address table; every pool is checked
+#define N_BIGGER ((int)(sizeof(bigger) / sizeof(bigger[0])))
+
+static int pools_ok(uint8_t *base)
+{
+	for (int i = 0; i < N_BIGGER; i++)
+		if (((uint64_t *)(base + pool_table))[bigger[i].type] != (uint64_t)(uintptr_t)(base + bigger[i].pool) ||
+		    ((uint32_t *)(base + size_table))[bigger[i].type] != bigger[i].n)
+			return 0;
+	return 1;
+}
+
+static void pools_grow(uint8_t *base)
+{
+	int (*type_size)(int) = (int (*)(int))(base + type_size_fn); // (a jump table of "mov eax, size; ret")
+	DWORD old;
+	VirtualProtect(base + size_table, 0x4f0 + 43 * 8, PAGE_READWRITE, &old); // (both tables, .data)
+	for (int i = 0; i < N_BIGGER; i++) {
+		const int size = type_size(bigger[i].type);
+		uint8_t *block = size >= 8 && size <= 4096 ? VirtualAlloc(NULL, 8 + (size_t)bigger[i].more * (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+		if (!block)
+			continue; // that pool stays as it is
+		((void **)(base + pool_table))[bigger[i].type] = block;
+		((uint32_t *)(base + size_table))[bigger[i].type] = bigger[i].more;
+	}
+}
+
+static int entries_move(uint8_t *base)
+{
+	const size_t bytes = (size_t)(ENTRIES + 1) * 24;
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	uint8_t *arr = NULL;
+	for (uintptr_t at = ((uintptr_t)base + nt->OptionalHeader.SizeOfImage + 0xfffff) & ~(uintptr_t)0xfffff; !arr && at < (uintptr_t)base + 0x70000000; at += 0x100000)
+		arr = VirtualAlloc((void *)at, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	if (!arr || (uintptr_t)(arr - base) + bytes > 0x7fffffff) {
+		if (arr)
+			VirtualFree(arr, 0, MEM_RELEASE);
+		return 0;
+	}
+	for (int i = 0; i < N_REL; i++) {
+		uint32_t was;
+		memcpy(&was, base + rel_at[i], 4);
+		patch_u32(base + rel_at[i], (uint32_t)(arr - base) + (was - entry_base));
+	}
+	for (int i = 0; i < N_LEA; i++)
+		patch_u32(base + base_lea[i] + 3, (uint32_t)(int32_t)((arr + lea_target[i]) - (base + base_lea[i] + 7)));
+	patch_u32(base + entry_count + 1, ENTRIES - 1);
+	return 1;
+}
+#endif
+
+void looks_early(void)
+{
+	read_list();
+	if (!zone_count && !catalog_count)
+		return;
+#ifdef _WIN64
+	uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
+	MEMORY_BASIC_INFORMATION mbi;
+	if (!VirtualQuery(base + 0xf13e0, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || base + pmem_store + 10 > (uint8_t *)mbi.BaseAddress + mbi.RegionSize ||
+	    !pmem_ok(base) || !entries_ok(base) || !pools_ok(base)) { // (.text holds both: one region)
+		log_printf("looks: this game build is not the one the add-on knows (the zone memory or the asset table is elsewhere): the add-on is off");
+		return;
+	}
+	if (!entries_move(base)) {
+		log_printf("looks: no room for a larger asset table near the game: the add-on is off");
+		return;
+	}
+	pools_grow(base);
+	patch_u32(base + pmem_reserve + 1, PMEM_MB << 20);
+	patch_u32(base + pmem_store + 6, PMEM_MB << 20);
+	active = 1;
+	log_printf("looks: zone memory %d MB instead of 300, asset table %u entries instead of 36999, 13 asset pools larger (xmodel 3072, image 7168, weapon 600, fx 1200, ...)",
+		   PMEM_MB, ENTRIES);
+#else
+	log_printf("looks: the add-on is for the 64-bit game for now: off");
+#endif
+}
+
+#ifdef _WIN64
+// --- While the game runs ---
+
+typedef void *(*db_add_xasset_t)(int type, void **header);
+static db_add_xasset_t add_original;
+#define T_XMODEL_SURFS 3 // XAssetType: an XModel's surfaces of one LOD (XModelSurfs)
+static volatile LONG added[43], kept[43], left_out[43], over_stub[43];
+static uint8_t fake[64][16];
+static volatile LONG fake_next;
+static volatile LONG filtering; // set while looks_level_zones has its zones loading
+static char build_zone[64];      // the catalog's source zone loading now (build_catalog)
+
+static const char *asset_name(const void *xasset)
+{
+	return ((const char *(*)(const void *))(img() + RVA_DB_ASSET_NAME))(xasset);
+}
+
+static uint8_t *entry_pool(void)
+{
+	uint8_t *lea = img() + RVA_ENTRY_BASE_LEA;
+	int32_t disp;
+	memcpy(&disp, lea + 3, 4);
+	return lea + 7 + disp; // wherever looks_early put it
+}
+
+// The database's own lookup, as DB_AddXAsset does it: per character tolower, '\' as '/', h = h * 31 + c from h = type; 37,000 buckets of 16-bit entry
+// indices, chained by the entry's +0x12; an entry is {type, header, zone index +0x10, ...}.
+static uint8_t *find_entry(int type, const char *name)
+{
+	uint8_t *base = entry_pool();
+	uint32_t h = (uint32_t)type;
+	for (const char *p = name; *p; p++) {
+		int c = (unsigned char)*p;
+		if (c >= 'A' && c <= 'Z')
+			c += 32;
+		h = h * 31 + (uint32_t)(c == '\\' ? '/' : c);
+	}
+	int (*same)(const char *, const char *) = (int (*)(const char *, const char *))(img() + RVA_NAME_CMP);
+	uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)(h % 37000) * 2);
+	for (int n = 0; idx && n < 65536; n++) {
+		uint8_t *e = base + (size_t)idx * 24;
+		if (*(int *)e == type && same(asset_name(e), name) == 0)
+			return e;
+		idx = *(uint16_t *)(e + 0x12);
+	}
+	return NULL;
+}
+
+const uint8_t *looks_find_header(int type, const char *name)
+{
+	uint8_t *e = find_entry(type, name);
+	return e ? *(uint8_t **)(e + 8) : NULL;
+}
+
+static const char *zone_name(unsigned index)
+{
+	return index < 64 ? (const char *)(img() + RVA_ZONE_NAMES + (size_t)index * 0xf0) : "?";
+}
+
+// The zones whose registration is filtered: the catalog's source zone loading now, the add-on's own zones, the QA's zones.
+static int is_source_zone(const char *name)
+{
+	if ((build_zone[0] && _stricmp(name, build_zone) == 0) || _strnicmp(name, LOOKS_ZONE_PREFIX, sizeof(LOOKS_ZONE_PREFIX) - 1) == 0)
+		return 1;
+	for (int i = 0; i < zone_count; i++)
+		if (_stricmp(name, zones[i]) == 0)
+			return 1;
+	return 0;
+}
+
+// DB_AddXAsset, while one of the add-on's zones loads (the zone being loaded is named at RVA_ZONE_INDEX). The 36 callers store the returned entry's header
+// (+8) where the zone keeps that asset's pointer; two (menu, xmodel) pass it on once more.
+static void *filter_add(int type, void **header)
+{
+	if (!filtering || (unsigned)type >= 43 || !header || !*header || !is_source_zone(zone_name(*(uint32_t *)(img() + RVA_ZONE_INDEX))))
+		return add_original(type, header);
+	struct { int type; int pad; void *header; } asset = {type, 0, *header};
+	const char *name = asset_name(&asset);
+	if (!name || name[0] == ',') // a reference to an asset of another zone: the database's own way
+		return add_original(type, header);
+	if (is_world(type) || type == T_RAWFILE) {
+		// left out: the zone keeps it in its memory, nothing finds it by name. The world's release functions (rva table 0x3c0220) are not called: they
+		// clear the running level's world (gfx_map frees the global world buffers, col_map clears the global collision state).
+		InterlockedIncrement(&left_out[type]);
+		uint8_t *f = fake[InterlockedIncrement(&fake_next) & 63];
+		memset(f, 0, 16);
+		*(int *)f = type;
+		*(void **)(f + 8) = *header;
+		return f;
+	}
+	uint8_t *e = find_entry(type, name);
+	if (e && e[0x10]) { // the level's own (zone 0 is a default asset standing in for a missing one: that one the new asset fills, the database's own way)
+		InterlockedIncrement(&kept[type]);
+		void (*release)(void *) = ((void (**)(void *))(img() + RVA_RELEASE_TABLE))[type];
+		if (release)
+			release(*header); // what DB_AddXAsset does with a duplicate of the same zone priority
+		*header = *(void **)(e + 8);
+		return e;
+	}
+	if (e && type == T_XMODEL_SURFS) { // zone 0: the stub an unload leaves (a copy of the type's default under the asset's name: DB_UnloadXZone with
+		// createDefault). The database fills it with this asset only in DB_PostLoadXZone (DB_DelayedCloneXAsset) and answers the stub now. Other
+		// assets keep a pointer to the stub, which is filled before the room wears anything (room_step_f calls DB_PostLoadXZone); but an XModel
+		// copies its LODs' surfaces from its XModelSurfs as it loads, and an own zone loaded again after the room started over gave its model the
+		// default's surfaces (QA 2026-12-15). So the zone gets this XModelSurfs as its own, in memory of the add-on: the asset as loaded is in the
+		// zone's TEMP block, which the next asset takes (handed back as it was, every LOD of the model had the last LOD's surfaces: QA 2026-12-15).
+		const int size = ((int (*)(int))(img() + RVA_DB_TYPE_SIZE))(type);
+		uint8_t *mine = size > 0 && size <= 0x100 ? (uint8_t *)malloc((size_t)size) : NULL;
+		if (mine) {
+			memcpy(mine, *header, (size_t)size);
+			add_original(type, header);
+			InterlockedIncrement(&over_stub[type]);
+			uint8_t *f = fake[InterlockedIncrement(&fake_next) & 63];
+			memset(f, 0, 16);
+			*(int *)f = type;
+			*(void **)(f + 8) = mine;
+			return f;
+		}
+	}
+	if (e)
+		InterlockedIncrement(&over_stub[type]);
+	InterlockedIncrement(&added[type]);
+	return add_original(type, header);
+}
+
+// The fatal error box's text goes into the log too (a full pool or table ends the game through it, not through Com_Error, and the log had only "process exit").
+static void (*sys_error_original)(const char *, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+static void sys_error_logged(const char *fmt, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f)
+{
+	char text[400];
+	if (fmt && !IsBadStringPtrA(fmt, 8)) {
+		wsprintfA(text, fmt, a, b, c, d);
+		log_printf("looks: fatal error: %.300s", text);
+	}
+	sys_error_original(fmt, a, b, c, d, e, f);
+}
+
+// Whether <game>\zone\<any language>\<zone>.ff is there, or for the add-on's own zones <game>\mw2coop\looks\cache\<zone>.ff (a zone the game cannot
+// find would end the level's load).
+static int zone_file_exists(const char *zone)
+{
+	char dir[MAX_PATH], path[MAX_PATH];
+	const DWORD got = GetModuleFileNameA(NULL, dir, sizeof(dir));
+	char *slash = got && got < sizeof(dir) ? strrchr(dir, '\\') : NULL;
+	if (!slash)
+		return 0;
+	*slash = 0;
+	if (_strnicmp(zone, LOOKS_ZONE_PREFIX, sizeof(LOOKS_ZONE_PREFIX) - 1) == 0) {
+		snprintf(path, sizeof(path), "%s\\mw2coop\\looks\\cache\\%s.ff", dir, zone);
+		return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+	}
+	snprintf(path, sizeof(path), "%s\\zone\\*", dir);
+	WIN32_FIND_DATAA fd;
+	HANDLE h = FindFirstFileA(path, &fd);
+	int found = 0;
+	if (h == INVALID_HANDLE_VALUE)
+		return 0;
+	do {
+		if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != '.') {
+			snprintf(path, sizeof(path), "%s\\zone\\%s\\%s.ff", dir, fd.cFileName, zone);
+			found = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+		}
+	} while (!found && FindNextFileA(h, &fd));
+	FindClose(h);
+	return found;
+}
+
+// DB_SyncXAssets, with the waiting part answering Windows: the game's own Sys_SyncDatabase blocks the main thread, and the museum's seconds made Windows mark
+// the game's window "not responding" (owner, 2026-12-15). The same event is waited for in 10 ms steps, the main thread looking at its message queue between
+// them (PM_NOREMOVE: nothing is taken from the game); one wait that succeeds, as the game's own (whatever kind of event it is). The render thread draws the
+// loading screen meanwhile, as in the game's own wait. (The ready event of Sys_IsDatabaseReady is another one and is not set by then: a wait on it never ended.)
+static void wait_for_zones(void)
+{
+	uint8_t *b = img();
+	if (((int (*)(void))(b + RVA_DB_READY))())
+		return; // (DB_SyncXAssets does nothing either then)
+	((void (*)(void))(b + RVA_REMOTE_BEGIN))();
+	HANDLE done = *(HANDLE *)(b + RVA_DB_DONE_EVENT);
+	for (;;) {
+		const DWORD r = WaitForSingleObject(done, 10);
+		if (r != WAIT_TIMEOUT)
+			break;
+		MSG msg;
+		PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE);
+	}
+	((void (*)(void))(b + RVA_REMOTE_END))();
+	((void (*)(void))(b + RVA_DB_POST_LOAD))();
+}
+
+static int free_entries(void)
+{
+	void **p = *(void ***)(img() + RVA_ENTRY_FREE);
+	int n = 0;
+	while (p && n < 70000) {
+		p = (void **)*p;
+		n++;
+	}
+	return n;
+}
+#endif
+
+#ifdef _WIN64
+static void room_step_f(void); // the fitting room (below)
+static void hold_install(void);
+static DWORD WINAPI room_watch(LPVOID unused);
+static cmd_function_t room_commands[] = {
+	{NULL, "mw2coop_looks_step", NULL, NULL, room_step_f CMD_NODE_FLAG},
+};
+#endif
+
+void looks_install(void)
+{
+#ifdef _WIN64
+	if (!active)
+		return;
+	static const uint8_t add_head[] = {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
+	if (!hook_function(img() + RVA_DB_ADD_XASSET, add_head, sizeof(add_head), (void *)filter_add, (void **)&add_original)) {
+		active = 0; // a second level's world in the database ends the game: no source zone is loaded without the filter
+		log_printf("looks: the asset registration could not be hooked: the add-on is off");
+		return;
+	}
+	static const uint8_t err_head[] = {0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89, 0x44, 0x24, 0x18};
+	hook_function(img() + RVA_SYS_ERROR, err_head, sizeof(err_head), (void *)sys_error_logged, (void **)&sys_error_original);
+	log_printf("looks: the source zones' registration is filtered (their world and scripts left out, the level's assets kept)");
+	looks_zone_install();
+	for (size_t i = 0; i < sizeof(room_commands) / sizeof(room_commands[0]); i++)
+		game_add_command(&room_commands[i]);
+	if (catalog_count) {
+		hold_install();
+		CloseHandle(CreateThread(NULL, 0, room_watch, NULL, 0, NULL));
+	}
+#endif
+}
+
+#ifdef _WIN64
+// loaded_sound is extended beside its pool (as zones.c does for a co-op level: its 650 more, and 512 here); the larger pools are made in looks_early. No other
+// pool may be extended beside its array: the renderer sorts materials by their index in the material pool (the comparison at rva 0x49540 takes each material
+// by index, rva 0xefc20), and materials beside the pool crashed the render thread (QA 2026-12-15). What the source zones leave of each pool is logged.
+#define RVA_POOLS XR(0x3bfe00) // void *[43]: each type's pool, its free list head first
+static int pool_free(int type)
+{
+	void **head = ((void ***)(img() + RVA_POOLS))[type];
+	void **p = head ? (void **)*head : NULL;
+	int n = 0;
+	while (p && n < 100000) {
+		p = (void **)*p;
+		n++;
+	}
+	return n;
+}
+
+static void extend_pools(void)
+{
+	zones_pool_extend_once(13, 512); // loaded_sound (1350, + 650 in a co-op level): the museum alone adds 207
+}
+#endif
+
+#ifdef _WIN64
+// Whether the level is that zone, or a Spec Ops map on it (so_<op>_<zone>): then its assets are loaded already.
+static int level_is(const char *map, const char *zone)
+{
+	const size_t zl = strlen(zone), ml = strlen(map);
+	return _stricmp(map, zone) == 0 || (ml > zl + 1 && map[ml - zl - 1] == '_' && _stricmp(map + ml - zl, zone) == 0);
+}
+
+typedef void (*db_load_t)(XZoneInfo_looks *, uint32_t, int);
+
+// ---- The catalog's own zones, built once. A model is done when its zone is there (cache\looks_<model>.ff) or the index (cache\index.txt) says why it
+// could not be built. The index's first line is the stamp: the writer's version and the game exe's size and time; with another stamp (a new writer, another
+// game build) the old zones are deleted and everything is built again.
+#define LOOKS_WRITER_VERSION 1
+// The source zones load with a zone flag of their own, 0x20: the game's zones have 1 (code), 2 (menu), 4 (level), and unloads by 6 (a new level) or 0x1e; the
+// unload by 0x20 (DB_LoadXAssets with free flags 0x20, the game's own way) takes out only them, and their memory with them (rva 0xf19e0, per flag bit).
+#define BUILD_FLAG 0x20
+#define MAX_FAILED 512
+static struct {
+	char model[64], why[120];
+} failed[MAX_FAILED];
+static int failed_count;
+
+static int cache_file(char *out, size_t n, const char *file)
+{
+	char dir[MAX_PATH];
+	const DWORD got = GetModuleFileNameA(NULL, dir, sizeof(dir));
+	char *slash = got && got < sizeof(dir) ? strrchr(dir, '\\') : NULL;
+	if (!slash)
+		return 0;
+	*slash = 0;
+	return snprintf(out, n, "%s\\mw2coop\\looks\\cache\\%s", dir, file) < (int)n;
+}
+
+static void stamp(char *out, size_t n)
+{
+	char exe[MAX_PATH];
+	WIN32_FILE_ATTRIBUTE_DATA fa;
+	const DWORD got = GetModuleFileNameA(NULL, exe, sizeof(exe));
+	if (!got || got >= sizeof(exe) || !GetFileAttributesExA(exe, GetFileExInfoStandard, &fa))
+		memset(&fa, 0, sizeof(fa));
+	snprintf(out, n, "stamp %d %lu %lu %lu", LOOKS_WRITER_VERSION, (unsigned long)fa.nFileSizeLow, (unsigned long)fa.ftLastWriteTime.dwHighDateTime,
+		 (unsigned long)fa.ftLastWriteTime.dwLowDateTime);
+}
+
+static void delete_zones(const char *pattern)
+{
+	char path[MAX_PATH], one[MAX_PATH];
+	WIN32_FIND_DATAA fd;
+	if (!cache_file(path, sizeof(path), pattern))
+		return;
+	HANDLE h = FindFirstFileA(path, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	do
+		if (cache_file(one, sizeof(one), fd.cFileName))
+			DeleteFileA(one);
+	while (FindNextFileA(h, &fd));
+	FindClose(h);
+}
+
+static void index_read(void)
+{
+	char path[MAX_PATH], line[256], want[96];
+	failed_count = 0;
+	stamp(want, sizeof(want));
+	FILE *f = cache_file(path, sizeof(path), "index.txt") ? fopen(path, "r") : NULL;
+	int same = f && fgets(line, sizeof(line), f) && strncmp(line, want, strlen(want)) == 0 && (line[strlen(want)] == '\n' || !line[strlen(want)]);
+	if (same)
+		while (failed_count < MAX_FAILED && fgets(line, sizeof(line), f)) {
+			char *kind = strtok(line, " \r\n"), *model = strtok(NULL, " \r\n"), *why = strtok(NULL, "\r\n");
+			if (kind && model && !strcmp(kind, "failed") && strlen(model) < sizeof(failed[0].model)) {
+				lstrcpynA(failed[failed_count].model, model, sizeof(failed[0].model));
+				lstrcpynA(failed[failed_count].why, why ? why : "", sizeof(failed[0].why));
+				failed_count++;
+			}
+		}
+	if (f)
+		fclose(f);
+	if (!same) { // another writer or game build (or none yet): what is there is not used
+		delete_zones(LOOKS_ZONE_PREFIX "*.ff");
+		delete_zones("rt_*.ff");
+	}
+}
+
+static void index_write(void)
+{
+	char path[MAX_PATH], line[96];
+	if (!cache_file(path, sizeof(path), "index.txt"))
+		return;
+	FILE *f = fopen(path, "w");
+	if (!f)
+		return;
+	stamp(line, sizeof(line));
+	fprintf(f, "%s\n", line);
+	for (int i = 0; i < failed_count; i++)
+		fprintf(f, "failed %s %s\n", failed[i].model, failed[i].why);
+	fclose(f);
+}
+
+static int zone_built(const char *model)
+{
+	char file[96], path[MAX_PATH];
+	snprintf(file, sizeof(file), LOOKS_ZONE_PREFIX "%s.ff", model);
+	return cache_file(path, sizeof(path), file) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+static int model_done(const char *model)
+{
+	for (int i = 0; i < failed_count; i++)
+		if (!_stricmp(failed[i].model, model))
+			return 1;
+	return zone_built(model);
+}
+
+static void model_failed(const char *model, const char *why)
+{
+	if (failed_count < MAX_FAILED) {
+		lstrcpynA(failed[failed_count].model, model, sizeof(failed[0].model));
+		lstrcpynA(failed[failed_count].why, why, sizeof(failed[0].why));
+		for (char *c = failed[failed_count].why; *c; c++)
+			if (*c == '\n' || *c == '\r')
+				*c = ' ';
+		failed_count++;
+	}
+}
+
+static void answer_windows(void)
+{
+	MSG msg;
+	PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE);
+}
+
+// The models of one source zone that are not done yet, written from it (it is loaded: the level itself, or loaded here with BUILD_FLAG and unloaded after).
+static void build_from(const char *zone, int here, int *ok, int *bad)
+{
+	const DWORD t0 = GetTickCount();
+	int n = 0, k = 0;
+	for (int i = 0; i < catalog_count; i++)
+		n += !_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model);
+	if (!n)
+		return;
+	if (!here) {
+		if (!zone_file_exists(zone)) {
+			for (int i = 0; i < catalog_count; i++)
+				if (!_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model))
+					model_failed(catalog[i].model, "its zone is not in this game's zone folder");
+			*bad += n;
+			log_printf("looks: zone %s is not in this game's zone folder: its %d models are not built", zone, n);
+			return;
+		}
+		wait_for_zones();
+		looks_zone_capture_reset();
+		looks_zone_capture(1);
+		lstrcpynA(build_zone, zone, sizeof(build_zone));
+		XZoneInfo_looks load = {build_zone, BUILD_FLAG, 0};
+		InterlockedExchange(&filtering, 1);
+		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&load, 1, 0);
+		wait_for_zones();
+		InterlockedExchange(&filtering, 0);
+	}
+	const DWORD t1 = GetTickCount();
+	for (int i = 0; i < catalog_count; i++) {
+		if (_stricmp(catalog[i].zone, zone) || model_done(catalog[i].model))
+			continue;
+		char msg[400];
+		int bones = 0, verts = 0, tris = 0;
+		if (transplant_measure(catalog[i].model, &bones, &verts, &tris))
+			log_printf("looks: measure %s %s: %d bones, LOD0 %d vertices, %d triangles", catalog[i].model, zone, bones, verts, tris);
+		if (looks_zone_build(4, catalog[i].model, LOOKS_ZONE_PREFIX, msg, sizeof(msg))) {
+			k++;
+		} else {
+			model_failed(catalog[i].model, msg);
+			log_printf("looks: %s from %s: not built: %s", catalog[i].model, zone, msg);
+		}
+		answer_windows();
+	}
+	const DWORD t2 = GetTickCount();
+	if (!here) {
+		XZoneInfo_looks unload = {NULL, 0, BUILD_FLAG};
+		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
+		build_zone[0] = 0;
+	}
+	*ok += k;
+	*bad += n - k;
+	log_printf("looks: %s: %d of %d models built (%s %lu ms, written in %lu ms, unloaded in %lu ms)", zone, k, n, here ? "the level itself," : "loaded in",
+		   (unsigned long)(t1 - t0), (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2));
+}
+
+// The own zones of models the catalog no longer has (a model taken out of it, as the far crowds' low-poly characters on 2026-12-15) are deleted.
+static void drop_old_zones(void)
+{
+	char path[MAX_PATH], one[MAX_PATH];
+	WIN32_FIND_DATAA fd;
+	if (!cache_file(path, sizeof(path), LOOKS_ZONE_PREFIX "*.ff"))
+		return;
+	HANDLE h = FindFirstFileA(path, &fd);
+	if (h == INVALID_HANDLE_VALUE)
+		return;
+	int dropped = 0;
+	do {
+		const size_t pre = sizeof(LOOKS_ZONE_PREFIX) - 1, len = strlen(fd.cFileName);
+		if (len <= pre + 3)
+			continue;
+		char model[96];
+		lstrcpynA(model, fd.cFileName + pre, (int)(len - pre - 3 + 1) < (int)sizeof(model) ? (int)(len - pre - 3 + 1) : (int)sizeof(model));
+		int listed = 0;
+		for (int i = 0; i < catalog_count && !listed; i++)
+			listed = !_stricmp(catalog[i].model, model);
+		if (!listed && cache_file(one, sizeof(one), fd.cFileName) && DeleteFileA(one))
+			dropped++;
+	} while (FindNextFileA(h, &fd));
+	FindClose(h);
+	if (dropped)
+		log_printf("looks: %d own zones of models the catalog no longer has: deleted", dropped);
+}
+
+static void build_catalog(const char *map)
+{
+	if (!catalog_count)
+		return;
+	index_read();
+	drop_old_zones();
+	int missing = 0;
+	for (int i = 0; i < catalog_count; i++)
+		missing += !model_done(catalog[i].model);
+	if (!missing)
+		return;
+	log_printf("looks: building the own zones of %d of the catalog's %d models (once)", missing, catalog_count);
+	wait_for_zones(); // the level's own zones first (a source zone that is the level itself is built from them)
+	const DWORD t0 = GetTickCount();
+	int ok = 0, bad = 0;
+	for (int pass = 0; pass < 2; pass++) // the level's own zone first: its images were kept while it loaded (looks_level_begin)
+		for (int i = 0; i < catalog_count; i++) {
+			int first = 1;
+			for (int j = 0; j < i && first; j++)
+				first = _stricmp(catalog[j].zone, catalog[i].zone) != 0;
+			if (first && level_is(map, catalog[i].zone) == !pass)
+				build_from(catalog[i].zone, !pass, &ok, &bad);
+		}
+	looks_zone_capture(0);
+	index_write();
+	MEMORYSTATUSEX ms = {sizeof(ms), 0, 0, 0, 0, 0, 0, 0, 0};
+	GlobalMemoryStatusEx(&ms);
+	log_printf("looks: own zones built: %d, not built: %d, in %lu ms; asset table %d free, free RAM %llu MB", ok, bad, (unsigned long)(GetTickCount() - t0), free_entries(),
+		   (unsigned long long)(ms.ullAvailPhys >> 20));
+}
+
+// DB_LoadXAssets takes at most 8 zones a call: its queue (rva 0xb69450, 0x44 bytes a zone) ends where the table of each type's after-registration function
+// begins (rva 0xb69670), and a 9th zone's name was called as a function (QA 2026-12-15: the crash at rva 0xf0763 with "lum_civ_" in rax).
+#define LOAD_MAX 8
+
+// QA (MW2COOP_QA_VERIFY=1): every own zone loaded again, 8 at a time with BUILD_FLAG, each model written again from what loaded (rt_<model>.ff) and
+// compared with its zone file (the round trip), then unloaded.
+static void qa_verify(void)
+{
+	char v[8] = "";
+	if (!GetEnvironmentVariableA("MW2COOP_QA_VERIFY", v, sizeof(v)) || v[0] != '1')
+		return;
+	static char names[LOAD_MAX][96];
+	int pass = 0, fail = 0, absent = 0, i = 0;
+	const DWORD t0 = GetTickCount();
+	while (i < catalog_count) {
+		XZoneInfo_looks load[LOAD_MAX];
+		int idx[LOAD_MAX], n = 0;
+		for (; i < catalog_count && n < LOAD_MAX; i++)
+			if (zone_built(catalog[i].model)) {
+				snprintf(names[n], sizeof(names[0]), LOOKS_ZONE_PREFIX "%s", catalog[i].model);
+				load[n].name = names[n];
+				load[n].alloc_flags = BUILD_FLAG;
+				load[n].free_flags = 0;
+				idx[n++] = i;
+			}
+		if (!n)
+			break;
+		wait_for_zones();
+		looks_zone_capture_reset();
+		looks_zone_capture(1);
+		InterlockedExchange(&filtering, 1);
+		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(load, (uint32_t)n, 0);
+		wait_for_zones();
+		InterlockedExchange(&filtering, 0);
+		for (int k = 0; k < n; k++) {
+			const char *model = catalog[idx[k]].model;
+			uint8_t *e = find_entry(4, model);
+			char msg[400], file[96], path[MAX_PATH];
+			if (!e) {
+				absent++;
+				log_printf("looks: QA: verify %s: not loaded", model);
+				continue;
+			}
+			const long long size = looks_zone_build(4, model, "rt_", msg, sizeof(msg));
+			const int same = size && looks_zone_same(LOOKS_ZONE_PREFIX, "rt_", model, msg, sizeof(msg));
+			if (same)
+				pass++;
+			else {
+				fail++;
+				log_printf("looks: QA: verify %s (in zone %s): FAIL: %s", model, zone_name(e[0x10]), msg);
+			}
+			snprintf(file, sizeof(file), "rt_%s.ff", model);
+			if (cache_file(path, sizeof(path), file))
+				DeleteFileA(path);
+			answer_windows();
+		}
+		XZoneInfo_looks unload = {NULL, 0, BUILD_FLAG};
+		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
+	}
+	looks_zone_capture(0);
+	log_printf("looks: QA: verify: %d own zones loaded and written again the same, %d different, %d not loaded, in %lu ms", pass, fail, absent,
+		   (unsigned long)(GetTickCount() - t0));
+}
+#endif
+
+#ifdef _WIN64
+// ---- The fitting room (maps\_mw2coop_looks.gsc): the players try models on in the running level. What they wear is "<target> <donor> ..." pairs (a target:
+// a player's own copy of his co-op body or head, mw2coop_look_b0 ... (src/transplant.c); a donor: a catalog model), made from the level script's choice
+// (mw2coop_looks_p1 / p2), or for QA from the dvar mw2coop_looks_wear. A thread of this file (room_watch, every 40 ms) compares it with what is worn and
+// starts the main thread's steps, each a few frames after the last (the console's "wait"):
+//   1. the own zones of the donors not in yet are loaded (ROOM_FLAG, filtered as all the add-on's zones), beside the ones the room loaded before;
+//   2. once their models are in, each target wears its donor (transplant_wear), and a target no longer asked for gets its own back (transplant_undo).
+// Zones are only added while a choice moves (a zone unloaded and loaded again gave the models that stayed the default model for a frame: QA 2026-12-15).
+// When ROOM_ZONES are in and more are asked for, the room starts over: every target gets its own back, two frames later (the render thread is done with
+// a frame before what it drew goes away) all the room's zones are unloaded, and the ones asked for loaded.
+// The same thread writes the menu's rows (the strings the level script's hud elements show) and keeps the split screen's choice (cache\choice.txt).
+#define ROOM_FLAG BUILD_FLAG
+#define ROOM_PAIRS 4
+static char room_target[400];		    // what the players should wear (room_watch writes it, the steps read it)
+static SRWLOCK room_lock = SRWLOCK_INIT;
+static char room_want[400], room_have[400]; // (main thread)
+static volatile LONG room_queued;
+static volatile DWORD room_step_at;
+static int room_stage;
+static DWORD room_t0;
+#define ROOM_ZONES 10 // own zones the room keeps in at once (the game takes 32 zones in all; a level has about ten)
+static char room_zone[ROOM_ZONES][96]; // their names (looks_<model>), as DB_LoadXAssets keeps the pointers
+static int room_zones;
+static int room_reload[ROOM_PAIRS], room_reloads; // (the start over) the donors whose zones are loaded once the room's are out
+static DWORD room_t1;
+
+static int room_pairs(const char *list, char target[ROOM_PAIRS][64], char donor[ROOM_PAIRS][64])
+{
+	char copy[400];
+	lstrcpynA(copy, list, sizeof(copy));
+	int n = 0;
+	char *ctx = NULL;
+	for (char *t = strtok_s(copy, " ", &ctx), *d = t ? strtok_s(NULL, " ", &ctx) : NULL; t && d && n < ROOM_PAIRS;
+	     t = strtok_s(NULL, " ", &ctx), d = t ? strtok_s(NULL, " ", &ctx) : NULL)
+		if (is_name(t) && is_name(d) && strlen(t) < 64 && strlen(d) < 64) {
+			lstrcpynA(target[n], t, 64);
+			lstrcpynA(donor[n], d, 64);
+			n++;
+		}
+	return n;
+}
+
+// a model that is in: its entry holds it under its own name, from a zone. An entry may hold the default model: a lookup of a name that is not in,
+// or one whose zone went. The unload leaves the entry a copy of the default under the model's own name, with zone 0 (DB_UnloadXZone with
+// createDefault: KisakCOD db_registry.cpp; the entry's zoneIndex is its byte +0x10). Read as in, the body was worn from it after the room started
+// over (QA 2026-12-15: 4 surfaces, 1 a LOD, unseen).
+// A copy of the default (from the unload, or one a zone has not filled yet: DB_DelayedCloneXAsset) has the default model's surfaces: its first LOD's
+// surface pointer (XModel lodInfo[0] +0x60, its surfaces +0x28) is the one of "void", the default model.
+static int default_copy(const uint8_t *header)
+{
+	const uint8_t *e = find_entry(4, "void");
+	const uint8_t *def = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	return def && header != def && *(void *const *)(header + 0x60 + 0x28) == *(void *const *)(def + 0x60 + 0x28);
+}
+
+static int model_in(const char *name)
+{
+	const uint8_t *e = find_entry(4, name);
+	const uint8_t *header = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	const char *own = header ? *(const char *const *)header : NULL;
+	return own && !_stricmp(own, name) && e[0x10] != 0 && !default_copy(header);
+}
+
+// (log) a model's entry: its zone, and whether it holds the default's surfaces
+static void entry_state(const char *name, char *out, size_t n)
+{
+	const uint8_t *e = find_entry(4, name);
+	const uint8_t *header = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	if (!header)
+		snprintf(out, n, "%s none", name);
+	else
+		snprintf(out, n, "%s zone %d%s, %d surfaces in LOD0", name, e[0x10], default_copy(header) ? " the default's" : "", *(const uint16_t *)(header + 0x60 + 4));
+}
+
+static int room_has(const char *donor)
+{
+	char zone[96];
+	snprintf(zone, sizeof(zone), LOOKS_ZONE_PREFIX "%s", donor);
+	for (int i = 0; i < room_zones; i++)
+		if (!_stricmp(room_zone[i], zone))
+			return 1;
+	return 0;
+}
+
+// the donors of the list whose own zones must come in (not the level's, not in already, built)
+static int room_new(char donor[ROOM_PAIRS][64], int n, int *pick)
+{
+	int k = 0;
+	for (int i = 0; i < n; i++) {
+		int dup = 0;
+		for (int j = 0; j < i; j++)
+			dup |= !_stricmp(donor[j], donor[i]);
+		if (!dup && !model_in(donor[i]) && !room_has(donor[i]) && zone_built(donor[i]))
+			pick[k++] = i;
+	}
+	return k;
+}
+
+static void room_load(char donor[ROOM_PAIRS][64], const int *pick, int k)
+{
+	if (!k)
+		return;
+	XZoneInfo_looks load[ROOM_PAIRS];
+	for (int i = 0; i < k; i++) {
+		snprintf(room_zone[room_zones], sizeof(room_zone[0]), LOOKS_ZONE_PREFIX "%s", donor[pick[i]]);
+		load[i].name = room_zone[room_zones++];
+		load[i].alloc_flags = ROOM_FLAG;
+		load[i].free_flags = 0;
+	}
+	InterlockedExchange(&filtering, 1);
+	((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(load, (uint32_t)k, 0);
+}
+
+static void room_unload(void)
+{
+	if (!room_zones)
+		return;
+	XZoneInfo_looks unload = {NULL, 0, ROOM_FLAG};
+	((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
+	room_zones = 0;
+}
+
+// the next step a few frames on (the console's wait counts frames)
+static void room_next(int frames)
+{
+	char cmd[48];
+	snprintf(cmd, sizeof(cmd), "wait %d\nmw2coop_looks_step\n", frames);
+	game_cbuf_addtext(cmd);
+}
+
+static void room_step_f(void)
+{
+	room_step_at = GetTickCount();
+	char target[ROOM_PAIRS][64], donor[ROOM_PAIRS][64];
+	int pick[ROOM_PAIRS];
+	if (room_stage == 0) {
+		AcquireSRWLockShared(&room_lock);
+		lstrcpynA(room_want, room_target, sizeof(room_want));
+		ReleaseSRWLockShared(&room_lock);
+		if (!strcmp(room_want, room_have)) {
+			InterlockedExchange(&room_queued, 0);
+			return;
+		}
+		room_t0 = GetTickCount();
+		const int n = room_pairs(room_want, target, donor), k = room_new(donor, n, pick);
+		if (room_zones + k > ROOM_ZONES) { // full: everyone his own, then the room starts over
+			const int h = room_pairs(room_have, target, donor);
+			for (int i = 0; i < h; i++)
+				transplant_undo(target[i]);
+			room_have[0] = 0;
+			log_printf("looks: room: %d own zones in, %d more asked for: the room starts over", room_zones, k);
+			room_stage = 1;
+			room_next(2);
+			return;
+		}
+		room_load(donor, pick, k);
+		room_stage = 2;
+		room_next(1);
+	} else if (room_stage == 1) {
+		// every donor that needs its own zone: the room's (in now, and going out with the room's zones) and the ones not in (not the level's own). Asked
+		// after the unload, a model of a zone just unloaded still read as in, and its zone was not loaded again (QA 2026-12-15: the body worn from the
+		// default model)
+		// They are loaded once the unloaded ones are out (stage 3): a zone unloaded and loaded again in one step left its model read as in while
+		// its memory went, and the body worn from it had 4 of its 29 surfaces, unseen (QA 2026-12-15)
+		const int n = room_pairs(room_want, target, donor);
+		room_reloads = 0;
+		for (int i = 0; i < n; i++) {
+			int dup = 0;
+			for (int j = 0; j < i; j++)
+				dup |= !_stricmp(donor[j], donor[i]);
+			if (!dup && zone_built(donor[i]) && (room_has(donor[i]) || !model_in(donor[i])))
+				room_reload[room_reloads++] = i;
+		}
+		room_unload();
+		room_t1 = GetTickCount();
+		room_stage = 3;
+		room_next(1);
+	} else if (room_stage == 3) {
+		const int n = room_pairs(room_want, target, donor);
+		int still = 0;
+		for (int i = 0; i < room_reloads; i++)
+			still += room_reload[i] < n && model_in(donor[room_reload[i]]);
+		if (still && GetTickCount() - room_t1 < 3000) {
+			room_next(1); // the unload is not done
+			return;
+		}
+		log_printf("looks: room: the room's zones %s in %lu ms; %d loaded again", still ? "still read as in (models of them still found)" : "are out",
+			   (unsigned long)(GetTickCount() - room_t1), room_reloads);
+		room_load(donor, room_reload, room_reloads);
+		room_stage = 2;
+		room_next(1);
+	} else {
+		uint8_t *b = img();
+		const int n = room_pairs(room_want, target, donor);
+		int missing = 0; // (the database may call itself ready before it has started on the new zones)
+		for (int i = 0; i < n; i++)
+			missing += !model_in(donor[i]) && zone_built(donor[i]);
+		if (missing && GetTickCount() - room_t0 < 5000) {
+			room_next(1); // still loading
+			return;
+		}
+		if (WaitForSingleObject(*(HANDLE *)(b + RVA_DB_DONE_EVENT), 0) != WAIT_OBJECT_0) { // (the database's queue; DB_READY may read ready before)
+			room_next(1); // still loading
+			return;
+		}
+		// also when the database reads ready: a model whose entry held a default (its zone unloaded when the room started over) is copied into that
+		// entry only by DB_PostLoadXZone (DB_LinkXAssetEntry, DB_DelayedCloneXAsset: KisakCOD db_registry.cpp), and before it the body was worn from
+		// the default (QA 2026-12-15). Nothing waiting, it does nothing.
+		((void (*)(void))(b + RVA_DB_POST_LOAD))();
+		InterlockedExchange(&filtering, 0);
+		if (room_reloads) { // (the start over: what the zones loaded again gave)
+			char line[400] = "", one[120];
+			for (int i = 0; i < room_reloads; i++) {
+				entry_state(donor[room_reload[i]], one, sizeof(one));
+				snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s%s", i ? "; " : "", one);
+			}
+			int stubs = 0;
+			for (int t = 0; t < 43; t++)
+				stubs += (int)over_stub[t];
+			log_printf("looks: room: loaded again: %s (assets over an unload's stub so far: %d)", line, stubs);
+			room_reloads = 0;
+		}
+		// a target no longer asked for: its own back
+		char old_target[ROOM_PAIRS][64], old_donor[ROOM_PAIRS][64];
+		const int h = room_pairs(room_have, old_target, old_donor);
+		for (int j = 0; j < h; j++) {
+			int kept = 0;
+			for (int i = 0; i < n; i++)
+				kept |= !strcmp(old_target[j], target[i]);
+			if (!kept)
+				transplant_undo(old_target[j]);
+		}
+		int worn_ok = 0;
+		for (int i = 0; i < n; i++) {
+			const int r = model_in(donor[i]) ? transplant_wear(target[i], donor[i]) : 0; // (a model that is not in: the game's lookup would answer the default)
+			worn_ok += r == 1;
+			if (r != 1) {
+				transplant_undo(target[i]);
+				log_printf("looks: room: %s could not wear %s (%s)", target[i], donor[i], r ? "failed" : "the model is not in");
+			}
+		}
+		lstrcpynA(room_have, room_want, sizeof(room_have)); // (a pair that failed is not tried again until the choice changes)
+		room_stage = 0;
+		log_printf("looks: room: %d of %d worn in %lu ms, %d own zones in (%s)", worn_ok, n, (unsigned long)(GetTickCount() - room_t0), room_zones,
+			   room_want[0] ? room_want : "their own");
+		InterlockedExchange(&room_queued, 0);
+	}
+}
+
+// ---- The menu's rows and the kept choice
+// each player's seat as the level script published it: "<head> <body> <row> <state>" (state 0 playing, 1 choosing, 2 ready)
+typedef struct {
+	int head, body, row, state, ok;
+} seat_t;
+
+static seat_t seat_read(int n)
+{
+	char name[24], v[64] = "";
+	seat_t s = {0, 0, 0, 0, 0};
+	snprintf(name, sizeof(name), "mw2coop_looks_p%d", n + 1);
+	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d", &s.head, &s.body, &s.row, &s.state) == 4)
+		s.ok = 1;
+	if (s.head < 0 || s.head > head_count)
+		s.head = 0;
+	if (s.body < 0 || s.body > body_count)
+		s.body = 0;
+	return s;
+}
+
+// a catalog name in the game's code page (the Russian game's fonts are Windows-1251, the others' 1252)
+static void game_name(int line, char *out, int size)
+{
+	const int ru = localize_is_russian();
+	WCHAR wide[200];
+	if (!MultiByteToWideChar(CP_UTF8, 0, ru ? catalog[line].ru : catalog[line].en, -1, wide, 200) ||
+	    !WideCharToMultiByte(ru ? 1251 : 1252, 0, wide, -1, out, size, "?", NULL))
+		lstrcpynA(out, catalog[line].model, size);
+}
+
+// "^3> Head: Price (Gulag) <   ^712/144" (the chosen row in yellow)
+static void row_text(const seat_t *s, int row, char *out, int size)
+{
+	const int idx = row ? s->body : s->head, count = row ? body_count : head_count;
+	const char *label = localize_mod_text(row ? "MW2COOP_LOOKS_BODY" : "MW2COOP_LOOKS_HEAD");
+	char name[200];
+	if (idx <= 0) {
+		const char *own = localize_mod_text("MW2COOP_LOOKS_OWN");
+		lstrcpynA(name, own ? own : "Mission's own", sizeof(name));
+	} else
+		game_name(row ? body_list[idx - 1] : head_list[idx - 1], name, sizeof(name));
+	const int on = s->row == row && s->state == 1;
+	snprintf(out, (size_t)size, "%s%s: %s%s   ^7%d/%d", on ? "^3> " : "^7", label ? label : row ? "Body" : "Head", name, on ? " <" : "", idx, count);
+}
+
+// cache\choice.txt: the split screen's last choice, a line a player: "<head model or -> <body model or ->" (beside the own zones: no part of the mod's version)
+static int model_index(const short *list, int count, const char *model)
+{
+	for (int i = 0; i < count; i++)
+		if (!strcmp(catalog[list[i]].model, model))
+			return i + 1;
+	return 0;
+}
+
+static void choice_dvar(int saved[4])
+{
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_saved \"%d %d %d %d\"\n", saved[0], saved[1], saved[2], saved[3]);
+	game_cbuf_addtext(cmd);
+}
+
+static void choice_load(int saved[4])
+{
+	char path[MAX_PATH], line[200];
+	saved[0] = saved[1] = saved[2] = saved[3] = 0;
+	FILE *f = cache_file(path, sizeof(path), "choice.txt") ? fopen(path, "r") : NULL;
+	for (int n = 0; f && n < 2 && fgets(line, sizeof(line), f); n++) {
+		char head[64] = "", body[64] = "";
+		if (sscanf(line, "%63s %63s", head, body) == 2) {
+			saved[n * 2] = model_index(head_list, head_count, head);
+			saved[n * 2 + 1] = model_index(body_list, body_count, body);
+		}
+	}
+	if (f)
+		fclose(f);
+}
+
+static void choice_save(const seat_t seats[2])
+{
+	char path[MAX_PATH];
+	FILE *f = cache_file(path, sizeof(path), "choice.txt") ? fopen(path, "w") : NULL;
+	if (!f)
+		return;
+	int saved[4];
+	for (int n = 0; n < 2; n++) {
+		fprintf(f, "%s %s\n", seats[n].head ? catalog[head_list[seats[n].head - 1]].model : "-", seats[n].body ? catalog[body_list[seats[n].body - 1]].model : "-");
+		saved[n * 2] = seats[n].head;
+		saved[n * 2 + 1] = seats[n].body;
+	}
+	fclose(f);
+	choice_dvar(saved);
+	log_printf("looks: room: the split screen's choice is kept (%d %d, %d %d)", saved[0], saved[1], saved[2], saved[3]);
+}
+
+
+// ---- The level held while the room is open
+// The mission waits for the fitting room (owner, 2026-12-15: "in that mod the scripts do not start until the fitting room is over"). The level script
+// (maps\_mw2coop_looks::room) puts the players in the room and sets mw2coop_looks_hold to 1; from the next game frame the level is held until both are
+// ready:
+//   - the script time stands: Scr_IncTime (the end of the game frame: the threads of this script time, the freed entities, the time + 1) runs the
+//     threads of the time it stands at and frees the entities, but does not step on, so no thread that waits (wait, a timeout) goes on, the room's
+//     own included; a thread woken by a notify of this frame still runs;
+//   - nothing but the players thinks (G_RunFrameForEntity) or moves its animations on (G_DObjUpdateServerTime: no notetrack wakes a thread): the AI,
+//     vehicles, movers, the room's own characters stand. The game frame and the level time go on (the players, their weapons, the snapshots).
+// The room itself is run here, in the game frame (room_tick): each player's sticks and keys from the last command the server got from him (a held
+// player's would be zero for the game), the choice published in mw2coop_looks_p1 / p2 for the menu and the wear (room_watch). When all are ready the
+// choice is published with the state 0, mw2coop_looks_hold set to 0, and the level goes on; the script then takes the players out of the room.
+// A network game: both PCs hold and choose the same, frame by frame. The hold begins at the end of the frame whose script set mw2coop_looks_hold (both
+// PCs run it), the choice is made here from the commands of the lockstep frame (the same on both PCs), and the script does not wait for a dvar set
+// through the console's buffer (run at the next frame on one PC and two frames on on the other after a frame of catching up): its wait from the frame it
+// asked for the hold ends in the first frame after it.
+#define RVA_SCR_INC_TIME XR(0x223600)	  // void Scr_IncTime(void)
+#define RVA_SCR_RUN_THREADS XR(0x223ac0)  // void Scr_RunCurrentThreads(void): the threads of the script time
+#define RVA_SCR_FREE_ENTITIES XR(0x220ee0) // void Scr_FreeEntityList(void)
+#define RVA_SCR_TIME XR(0x15a038c)	  // scrVarPub.time (24 bits)
+#define RVA_RUN_ENTITY XR(0x174920)	  // void G_RunFrameForEntity(gentity *)
+#define RVA_ANIM_TIME_CALL_A XR(0x174421) // G_RunFrame's (rva 0x173e90) two calls of int G_DObjUpdateServerTime(gentity *, int notify) (rva 0x19efd0)
+#define RVA_ANIM_TIME_CALL_B XR(0x1744e7)
+#define RVA_GENTITIES XR(0xd9e070)	  // gentity[], 0x2a0 bytes each; +0x108: the gclient of a player (UseButtonPressed, rva 0x160ed0)
+#define GENTITY_SIZE 0x2a0
+#define GENTITY_CLIENT 0x108
+#define GCLIENT_BUTTONS 0xad64		 // the buttons held; +0xad58 the buttons pressed since the last frame (0x28: Use, as UseButtonPressed reads them)
+#define GCLIENT_BUTTONS_NEW 0xad58
+#define RVA_SV_CLIENTS_ROOM XR(0x19ada98) // client_t[] (native.c RVA_SV_CLIENTS), +0x1630 the last command: +0x1a forward, +0x1b right (signed bytes)
+#define SV_CLIENT_SIZE_ROOM 0x1678
+
+static volatile LONG hold_on; // the level is held (the main thread sets it; read by the hooks on it and by the QA thread)
+static int hold_ended;	      // (main thread) the hold ended, and mw2coop_looks_hold may still read 1 until the console has set it
+static int hold_frames;
+static unsigned hold_time;
+typedef struct {
+	int head, body, row, ready;
+	int fwd_was, dir_was, use_was, repeat;
+	int shown_head, shown_body, shown_row, shown_state;
+} chooser_t;
+static chooser_t chooser[2];
+static int choosers;
+static void (*inc_time_original)(void);
+static void (*run_entity_original)(uint8_t *);
+static int (*anim_time_original_a)(uint8_t *, int);
+static int (*anim_time_original_b)(uint8_t *, int);
+
+static unsigned script_time(void)
+{
+	return *(const uint32_t *)(img() + RVA_SCR_TIME) & 0xffffff;
+}
+
+static int player_entity(const uint8_t *ent)
+{
+	return *(void *const *)(ent + GENTITY_CLIENT) != NULL;
+}
+
+static void run_entity_held(uint8_t *ent)
+{
+	if (hold_on && !player_entity(ent))
+		return;
+	run_entity_original(ent);
+}
+
+static int anim_time_held_a(uint8_t *ent, int notify)
+{
+	return hold_on && !player_entity(ent) ? 0 : anim_time_original_a(ent, notify);
+}
+
+static int anim_time_held_b(uint8_t *ent, int notify)
+{
+	return hold_on && !player_entity(ent) ? 0 : anim_time_original_b(ent, notify);
+}
+
+static void chooser_publish(int n, int state)
+{
+	chooser_t *c = &chooser[n];
+	if (c->shown_head == c->head && c->shown_body == c->body && c->shown_row == c->row && c->shown_state == state)
+		return;
+	c->shown_head = c->head, c->shown_body = c->body, c->shown_row = c->row, c->shown_state = state;
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_p%d \"%d %d %d %d\"\n", n + 1, c->head, c->body, c->row, state);
+	game_cbuf_addtext(cmd);
+}
+
+static DWORD WINAPI qa_menu(LPVOID unused);
+
+// (main thread, the end of a game frame that was not held) the script asks for the hold
+static void hold_check(void)
+{
+	char v[8] = "";
+	game_dvar_raw("mw2coop_looks_hold", v, sizeof(v));
+	if (v[0] != '1') {
+		hold_ended = 0;
+		return;
+	}
+	if (hold_ended)
+		return;
+	choosers = 0;
+	for (int n = 0; n < 2; n++) {
+		const seat_t s = seat_read(n);
+		memset(&chooser[n], 0, sizeof(chooser[n]));
+		chooser[n].shown_state = -1;
+		if (!s.ok || s.state != 1)
+			continue;
+		chooser[n].head = s.head, chooser[n].body = s.body, chooser[n].row = s.row;
+		chooser[n].use_was = 1; // (a Use held from before the room gives nothing)
+		choosers = n + 1;
+	}
+	if (!choosers) {
+		log_printf("looks: room: a hold was asked for with nobody choosing: not held");
+		game_cbuf_addtext("set mw2coop_looks_hold 0\n");
+		hold_ended = 1;
+		return;
+	}
+	game_cbuf_addtext("set mw2coop_looks_qa_ready \"\"\n");
+	hold_time = script_time();
+	hold_frames = 0;
+	InterlockedExchange(&hold_on, 1);
+	log_printf("looks: room: the level is held at script time %u (%d player%s choosing)", hold_time, choosers, choosers == 1 ? "" : "s");
+	char qa[16] = "";
+	if (game_dvar_raw("mw2coop_looks_qa", qa, sizeof(qa)) && !strcmp(qa, "menu"))
+		CloseHandle(CreateThread(NULL, 0, qa_menu, NULL, 0, NULL));
+}
+
+static void step_choice(chooser_t *c, int d)
+{
+	const int count = (c->row ? body_count : head_count) + 1;
+	int *v = c->row ? &c->body : &c->head;
+	*v = (*v + d + count) % count;
+}
+
+// (main thread, the end of each held game frame) the players' choice from their last commands
+static void room_tick(void)
+{
+	uint8_t *b = img();
+	hold_frames++;
+	char qa[16] = "";
+	game_dvar_raw("mw2coop_looks_qa_ready", qa, sizeof(qa)); // (QA: "<player 1> <player 2>", 1 ready)
+	int all = 1;
+	for (int n = 0; n < choosers; n++) {
+		chooser_t *c = &chooser[n];
+		const uint8_t *cmd = b + RVA_SV_CLIENTS_ROOM + (size_t)n * SV_CLIENT_SIZE_ROOM + 0x1630;
+		const uint8_t *cl = *(uint8_t *const *)(b + RVA_GENTITIES + (size_t)n * GENTITY_SIZE + GENTITY_CLIENT);
+		const int forward = (int8_t)cmd[0x1a], right = (int8_t)cmd[0x1b];
+		const int use = cl && ((*(const uint32_t *)(cl + GCLIENT_BUTTONS) | *(const uint32_t *)(cl + GCLIENT_BUTTONS_NEW)) & 0x28);
+		if (!c->ready) {
+			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the other row
+			if (v && v != c->fwd_was)
+				c->row ^= 1;
+			c->fwd_was = v;
+			const int d = right > 40 ? 1 : right < -40 ? -1 : 0; // right / left: the next or the last; held, on after 0.4 s every 0.1 s (frames of 50 ms)
+			if (!d)
+				c->repeat = 0;
+			else if (d != c->dir_was) {
+				step_choice(c, d);
+				c->repeat = 8;
+			} else if (--c->repeat <= 0) {
+				step_choice(c, d);
+				c->repeat = 2;
+			}
+			c->dir_was = d;
+			if ((use && !c->use_was) || (strlen(qa) > (size_t)n * 2 && qa[n * 2] == '1')) {
+				c->ready = 1;
+				log_printf("looks: room: player %d is ready (head %d, body %d) after %d frames", n + 1, c->head, c->body, hold_frames);
+			}
+			c->use_was = use;
+		}
+		all &= c->ready;
+		chooser_publish(n, c->ready ? 2 : 1);
+	}
+	if (all) {
+		for (int n = 0; n < choosers; n++)
+			chooser_publish(n, 0);
+		game_cbuf_addtext("set mw2coop_looks_hold 0\n");
+		hold_ended = 1;
+		InterlockedExchange(&hold_on, 0);
+		log_printf("looks: room: all ready: the level goes on after %d held frames (script time %u, held at %u)", hold_frames, script_time(), hold_time);
+	}
+}
+
+static void inc_time_held(void)
+{
+	if (!hold_on) {
+		inc_time_original();
+		hold_check();
+		return;
+	}
+	((void (*)(void))(img() + RVA_SCR_RUN_THREADS))(); // the threads a notify of this frame woke
+	((void (*)(void))(img() + RVA_SCR_FREE_ENTITIES))();
+	room_tick();
+}
+
+static void hold_install(void)
+{
+	static const uint8_t inc_head[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
+	static const uint8_t run_head[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x60};
+	uint8_t *b = img();
+	const int anim_a = b[RVA_ANIM_TIME_CALL_A] == 0xe8 && hook_call(b + RVA_ANIM_TIME_CALL_A, (void *)anim_time_held_a, (void **)&anim_time_original_a);
+	const int anim_b = b[RVA_ANIM_TIME_CALL_B] == 0xe8 && hook_call(b + RVA_ANIM_TIME_CALL_B, (void *)anim_time_held_b, (void **)&anim_time_original_b);
+	const int run = hook_function_near(b + RVA_RUN_ENTITY, run_head, sizeof(run_head), (void *)run_entity_held, (void **)&run_entity_original);
+	// the time's hook last: without the others the level is not held
+	const int inc = anim_a && anim_b && run && hook_function(b + RVA_SCR_INC_TIME, inc_head, sizeof(inc_head), (void *)inc_time_held, (void **)&inc_time_original);
+	log_printf("looks: room: the level's hold %s (script time %d, entities %d, animations %d %d)", inc ? "is ready" : "could not be hooked: the room opens with the level going on",
+		   inc, run, anim_a, anim_b);
+}
+
+// QA (mw2coop_looks_qa "menu", set before the level; the scenario looksmenu checks what comes after): player 1's keys pressed as a player would
+// (mw2coop_qa_press: control.c), frames lm-<step>. In the split screen player 2's choice and readiness are set here; in a network pair both PCs run this
+// and each presses its own player's keys (control.c presses only the local player's), so player 2 chooses with his own keys and both PCs check the same.
+#define QA_UNTIL(cond, ms) for (int qa_t = 0; qa_t < (ms) / 50 && !(cond); qa_t++) Sleep(50) // (a pair: the partner's presses come a little later)
+static int qa_count;
+static void qa_check(int ok, const char *what, int value)
+{
+	log_printf("qa: looks %d: %s looksmenu: %s %d", ++qa_count, ok ? "PASS" : "FAIL", what, value);
+}
+
+static void qa_press_as(int player, const char *button, int ms)
+{
+	static int seq = 7000;
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_qa_press \"%d %s %d %d\"\n", player, button, ms, ++seq);
+	game_cbuf_addtext(cmd);
+	Sleep(ms < 250 ? 450 : (DWORD)ms + 350);
+}
+
+static void qa_press(const char *button, int ms)
+{
+	qa_press_as(1, button, ms);
+}
+
+static void qa_frame(const char *name)
+{
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_qa_shot %s\n", name);
+	game_cbuf_addtext(cmd);
+	Sleep(700);
+}
+
+static DWORD WINAPI qa_menu(LPVOID unused)
+{
+	(void)unused;
+	Sleep(1500);
+	qa_frame("lm-open");
+	log_printf("qa: looksmenu: open: player 1 %d %d %d, player 2 %d %d %d (%d choosing)", chooser[0].head, chooser[0].body, chooser[0].row, chooser[1].head,
+		   chooser[1].body, chooser[1].row, choosers);
+	const int pair = !native_split_active();
+	log_printf("qa: looksmenu: %s", pair ? "a network pair: each PC presses its own player's keys" : "the split screen");
+	for (int i = 0; i < 3; i++)
+		qa_press("moveright", 150);
+	Sleep(400);
+	QA_UNTIL(chooser[0].head == 3, 3000);
+	qa_check(chooser[0].head == 3 && chooser[0].row == 0, "three steps right: head", chooser[0].head);
+	qa_frame("lm-head3");
+	qa_press("back", 150);
+	for (int i = 0; i < 5; i++)
+		qa_press("moveright", 150);
+	qa_press("moveleft", 150);
+	Sleep(400);
+	QA_UNTIL(chooser[0].row == 1 && chooser[0].body == 4, 3000);
+	qa_check(chooser[0].row == 1 && chooser[0].body == 4, "down, five right, one left: row 1, body", chooser[0].body);
+	qa_frame("lm-body4");
+	qa_press("moveright", 2000);
+	QA_UNTIL(chooser[0].body > 10, 3000);
+	qa_check(chooser[0].body > 10, "a held key steps on: body", chooser[0].body);
+	if (choosers > 1 && pair) { // player 2 with his own keys on his own PC: two heads on, then the body row and one body back
+		qa_press_as(2, "moveright", 150);
+		qa_press_as(2, "moveright", 150);
+		qa_press_as(2, "back", 150);
+		qa_press_as(2, "moveleft", 150);
+		Sleep(400);
+		QA_UNTIL(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, 3000);
+		qa_check(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, "player 2's own keys: head 2, row 1, the last body", chooser[1].body);
+	} else if (choosers > 1)
+		chooser[1].head = 20, chooser[1].body = 40;
+	Sleep(1500);
+	qa_frame("lm-both");
+	if (pair)
+		qa_press_as(2, "activate", 150);
+	else
+		game_cbuf_addtext("set mw2coop_looks_qa_ready \"0 1\"\n");
+	Sleep(800);
+	QA_UNTIL(choosers < 2 || chooser[1].ready, 3000);
+	qa_frame("lm-p2ready");
+	qa_check(hold_on && script_time() == hold_time, "the script time stood while the room was open: held frames", hold_frames);
+	qa_press("activate", 150);
+	for (int i = 0; i < 50 && hold_on; i++)
+		Sleep(100);
+	qa_check(!hold_on, "both ready: the level goes on after held frames", hold_frames);
+	return 0;
+}
+
+static DWORD WINAPI room_watch(LPVOID unused)
+{
+	(void)unused;
+	{ // what the level script reads (maps\_mw2coop_looks: flagged for co-op scripts by control.c)
+		int saved[4];
+		char cmd[64];
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_n \"%d %d\"\n", head_count + 1, body_count + 1);
+		game_cbuf_addtext(cmd);
+		game_cbuf_addtext("set mw2coop_looks_hold 0\nset mw2coop_looks_p1 \"\"\nset mw2coop_looks_p2 \"\"\nset mw2coop_looks_opened \"\"\n");
+		choice_load(saved);
+		choice_dvar(saved);
+		log_printf("looks: room: %d heads and %d bodies to choose from; the split screen's last choice %d %d, %d %d", head_count, body_count, saved[0], saved[1],
+			   saved[2], saved[3]);
+	}
+	static const char *const rows[4] = {"MW2COOP_LOOKS_ROW_H1", "MW2COOP_LOOKS_ROW_B1", "MW2COOP_LOOKS_ROW_H2", "MW2COOP_LOOKS_ROW_B2"};
+	char shown[4][256] = {"", "", "", ""};
+	seat_t last[2] = {{0, 0, 0, 0, 0}, {0, 0, 0, 0, 0}};
+	for (;;) {
+		Sleep(40);
+		char running[8] = "", qa[400] = "", want[400] = "";
+		game_dvar_raw("sv_running", running, sizeof(running));
+		if (running[0] != '1')
+			continue;
+		seat_t seats[2] = {seat_read(0), seat_read(1)};
+		for (int n = 0; n < 2; n++) {
+			if (!seats[n].ok)
+				continue;
+			for (int row = 0; row < 2; row++) {
+				char text[256];
+				const char *wait = seats[n].state == 2 ? localize_mod_text("MW2COOP_LOOKS_WAIT") : NULL;
+				if (wait) // ready: "Ready. Waiting for your partner" in the head's row, the body's empty
+					lstrcpynA(text, row ? " " : wait, sizeof(text));
+				else
+					row_text(&seats[n], row, text, sizeof(text));
+				if (strcmp(text, shown[n * 2 + row])) {
+					lstrcpynA(shown[n * 2 + row], text, sizeof(shown[0]));
+					localize_set_text(rows[n * 2 + row], text);
+				}
+			}
+		}
+		if (native_split_active() && seats[0].ok && last[0].state && !seats[0].state) // the room closed: the split screen's choice is kept for its next missions
+			choice_save(seats);
+		last[0] = seats[0], last[1] = seats[1];
+		game_dvar_raw("mw2coop_looks_wear", qa, sizeof(qa)); // (QA: pairs of its own)
+		if (qa[0])
+			lstrcpynA(want, qa, sizeof(want));
+		else
+			for (int n = 0; n < 2; n++) {
+				char target[24];
+				snprintf(target, sizeof(target), "mw2coop_look_h%d", n);
+				if (seats[n].ok && seats[n].head && transplant_look_made(target))
+					snprintf(want + strlen(want), sizeof(want) - strlen(want), "%s%s %s", want[0] ? " " : "", target, catalog[head_list[seats[n].head - 1]].model);
+				snprintf(target, sizeof(target), "mw2coop_look_b%d", n);
+				if (seats[n].ok && seats[n].body && transplant_look_made(target))
+					snprintf(want + strlen(want), sizeof(want) - strlen(want), "%s%s %s", want[0] ? " " : "", target, catalog[body_list[seats[n].body - 1]].model);
+			}
+		AcquireSRWLockExclusive(&room_lock);
+		const int changed = strcmp(room_target, want) != 0;
+		if (changed)
+			lstrcpynA(room_target, want, sizeof(room_target));
+		ReleaseSRWLockExclusive(&room_lock);
+		if (room_queued && GetTickCount() - room_step_at > 5000) { // a step that never came (the console's buffer was cleared): start again
+			log_printf("looks: room: no step for 5 s, starting again");
+			InterlockedExchange(&room_queued, 0);
+		}
+		if (!room_queued && (changed || room_stage != 0 || strcmp(want, room_have))) {
+			room_step_at = GetTickCount();
+			InterlockedExchange(&room_queued, 1);
+			game_cbuf_addtext("mw2coop_looks_step\n");
+		}
+	}
+	return 0;
+}
+#endif
+
+// Before a level's own zones: the fitting room's zones go (the level change unloads only the level's), and the images' loadDefs are kept while the level's
+// zones load (a source zone that is the level itself is built from them).
+int looks_room_held(void)
+{
+#ifdef _WIN64
+	return hold_on;
+#else
+	return 0;
+#endif
+}
+
+void looks_level_begin(void)
+{
+#ifdef _WIN64
+	if (!active)
+		return;
+	room_unload();
+	room_stage = 0;
+	room_have[0] = 0;
+	InterlockedExchange(&hold_on, 0);
+	hold_ended = 0;
+	// a level loaded anew (from the menu, the next mission): its room opens again. A restart of the level without a load (the mod's restart at the start
+	// point after a checkpoint that led to the failure again: The Enemy of My Enemy, QA 2026-12-15) keeps the dvar, and the room stays shut (the choice stays)
+	game_cbuf_addtext("set mw2coop_looks_opened \"\"\n");
+	AcquireSRWLockExclusive(&room_lock);
+	room_target[0] = 0;
+	ReleaseSRWLockExclusive(&room_lock);
+	InterlockedExchange(&filtering, 0);
+	looks_zone_capture_reset();
+	looks_zone_capture(1);
+#endif
+}
+
+void looks_level_zones(const char *map)
+{
+#ifdef _WIN64
+	if (!active || !map || !map[0])
+		return;
+	extend_pools();
+	build_catalog(map);
+	qa_verify();
+	looks_zone_capture(0);
+	XZoneInfo_looks info[MAX_ZONES];
+	int n = 0;
+	for (int i = 0; i < zone_count; i++) {
+		if (level_is(map, zones[i]))
+			continue; // the level is that zone, or a Spec Ops map on it: already loaded
+		if (!zone_file_exists(zones[i])) {
+			log_printf("looks: zone %s is not in this game's zone folder: left out", zones[i]);
+			continue;
+		}
+		info[n].name = zones[i];
+		info[n].alloc_flags = 4; // as a Spec Ops zone over a level: unloaded with the level
+		info[n].free_flags = 0;
+		n++;
+	}
+	if (!n)
+		return;
+	memset((void *)added, 0, sizeof(added));
+	memset((void *)kept, 0, sizeof(kept));
+	memset((void *)left_out, 0, sizeof(left_out));
+	const int free_before = free_entries();
+	const DWORD t0 = GetTickCount();
+	InterlockedExchange(&filtering, 1);
+	looks_zone_capture(1);
+	((void (*)(XZoneInfo_looks *, uint32_t, int))(img() + RVA_DB_LOAD_XASSETS))(info, (uint32_t)n, 0); // (first waits for the level's own zones)
+	const DWORD t1 = GetTickCount();
+	wait_for_zones(); // the level's load waits for them: both PCs start it with them in
+	InterlockedExchange(&filtering, 0);
+	looks_zone_capture(0);
+	char line[700];
+	int len = 0;
+	long all = 0;
+	for (int t = 0; t < 43; t++)
+		if (added[t] || kept[t] || left_out[t]) {
+			all += added[t] + kept[t] + left_out[t];
+			if (len < (int)sizeof(line) - 40)
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " %s %ld/%ld/%ld", type_names[t], added[t], kept[t], left_out[t]);
+		}
+	MEMORYSTATUSEX ms = {sizeof(ms), 0, 0, 0, 0, 0, 0, 0, 0};
+	GlobalMemoryStatusEx(&ms);
+	log_printf("looks: %d source zone%s in %lu ms over %s (the level's own zones before them %lu ms), %ld registrations (added/the level's kept/left out):%s; asset table %d -> %d free, free RAM %llu MB", n,
+		   n == 1 ? "" : "s", (unsigned long)(GetTickCount() - t1), map, (unsigned long)(t1 - t0), all, line, free_before, free_entries(), (unsigned long long)(ms.ullAvailPhys >> 20));
+	static const int watched[] = {4, 3, 2, 5, 9, 10, 6, 7, 11, 13, 28, 30, 27, 1};
+	len = 0;
+	for (size_t i = 0; i < sizeof(watched) / sizeof(watched[0]); i++)
+		len += snprintf(line + len, sizeof(line) - (size_t)len, " %s %d", type_names[watched[i]], pool_free(watched[i]));
+	log_printf("looks: left in the pools:%s", line);
+	char names[512] = "";
+	if (GetEnvironmentVariableA("MW2COOP_QA_LOOKUP", names, sizeof(names)))
+		for (char *tok = strtok(names, " "); tok; tok = strtok(NULL, " ")) { // "<name>" (an xmodel) or "<type number>:<name>"
+			int type = 4;
+			char *colon = strchr(tok, ':');
+			if (colon && colon[1]) {
+				type = atoi(tok);
+				tok = colon + 1;
+			}
+			uint8_t *e = type >= 0 && type < 43 ? find_entry(type, tok) : NULL;
+			const char *text = ""; // a string's text, the start of a raw file
+			if (e && (type == 27 || type == 36)) {
+				uint8_t *h = *(uint8_t **)(e + 8);
+				if (type == 27)
+					text = *(const char **)h;
+				else if (*(int *)(h + 8) == 0) // (not compressed)
+					text = *(const char **)(h + 16);
+			}
+			log_printf("looks: QA: %s %s %s%.40s%s%.60s%s", type_names[type < 0 || type >= 43 ? 0 : type], tok, e ? "found in zone " : "not found", e ? zone_name(e[0x10]) : "",
+				   *text ? ": \"" : "", text, *text ? "\"" : "");
+		}
+	// QA of the own zones (looks_zone.c): MW2COOP_QA_BUILD="<xmodel>|<type>:<name> ..." writes each (loaded now) with what it needs into
+	// mw2coop\looks\cache\looks_<name>.ff; with MW2COOP_QA_ROUNDTRIP=1 into rt_<name>.ff instead, then compares it with looks_<name>.ff (the round trip:
+	// the zone loaded, written again, must give the same file).
+	char build[512] = "";
+	if (GetEnvironmentVariableA("MW2COOP_QA_BUILD", build, sizeof(build))) {
+		char rt[8] = "";
+		const int roundtrip = GetEnvironmentVariableA("MW2COOP_QA_ROUNDTRIP", rt, sizeof(rt)) && rt[0] == '1';
+		for (char *tok = strtok(build, " "); tok; tok = strtok(NULL, " ")) {
+			int type = 4;
+			char *colon = strchr(tok, ':');
+			if (colon && colon[1]) {
+				type = atoi(tok);
+				tok = colon + 1;
+			}
+			char msg[400];
+			if (type == 100) { // "100:<xmodel>": a zone for each of the model's materials (the writer's material part on its own)
+				const uint8_t *model = looks_find_header(4, tok);
+				for (int i = 0; model && i < model[0xa]; i++) {
+					const uint8_t *m = (*(const uint8_t *const **)(model + 0x58))[i];
+					const char *mname = looks_asset_name(5, m);
+					const long long size = mname ? looks_zone_build(5, mname, LOOKS_ZONE_PREFIX, msg, sizeof(msg)) : 0;
+					log_printf("looks: QA: zone of %s's material %d %s: %s%lld bytes: %s", tok, i, mname ? mname : "?", size ? "" : "FAILED, ", size, size || mname ? msg : "");
+				}
+				continue;
+			}
+			const DWORD t = GetTickCount();
+			const long long size = looks_zone_build(type, tok, roundtrip ? "rt_" : LOOKS_ZONE_PREFIX, msg, sizeof(msg));
+			log_printf("looks: QA: zone of %s %s: %s%lld bytes in %lu ms: %s", type_names[type < 0 || type >= 43 ? 0 : type], tok, size ? "" : "FAILED, ", size,
+				   (unsigned long)(GetTickCount() - t), msg);
+			if (size && roundtrip) {
+				const int same = looks_zone_same(LOOKS_ZONE_PREFIX, "rt_", tok, msg, sizeof(msg));
+				log_printf("looks: QA: round trip of %s: %s (%s)", tok, same ? "PASS" : "FAIL", msg);
+			}
+		}
+	}
+#else
+	(void)map;
+#endif
+}

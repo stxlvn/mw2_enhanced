@@ -550,7 +550,7 @@ typedef struct {
 	uint8_t ip[4];
 	uint16_t port;
 	DWORD used, noted, asked, told; // last use; its note; its first connect without a note (0: none); the log about it
-	char version[48], content[24];
+	char version[48], content[40];
 } Ver;
 static Ver vers[MAX_VERS];
 static CRITICAL_SECTION ver_lock;
@@ -603,7 +603,7 @@ static Ver *ver_slot(const uint8_t ip[4], uint16_t port)
 // Host: "mw2coop_modver <protocol> <version> <content>" from a PC about to connect (net.c sends it before each of its connects)
 static void ver_note(const char *s, const char *end, const uint8_t ip[4], uint16_t port)
 {
-	char proto[8], v[48], c[24];
+	char proto[8], v[48], c[40];
 	ver_word(proto, sizeof(proto), &s, end);
 	ver_word(v, sizeof(v), &s, end);
 	ver_word(c, sizeof(c), &s, end);
@@ -623,7 +623,7 @@ static int ver_refused(const uint8_t ip[4], uint16_t port, char *reply, int repl
 	if (!settings_version_check())
 		return 0;
 	const DWORD now = ver_tick();
-	char v[48] = "", c[24] = "";
+	char v[48] = "", c[40] = "";
 	int noted = 0, log_it = 0;
 	DWORD waited = 0;
 	EnterCriticalSection(&ver_lock);
@@ -677,14 +677,24 @@ static int ver_refused(const uint8_t ip[4], uint16_t port, char *reply, int repl
 // Joining PC: "mw2coop_modhost <version> <content>", the host's answer to a note that did not match its mod; the refusal's text says it
 static void ver_host(const char *s, const char *end)
 {
-	char v[48], c[24], text[256];
+	char v[48], c[40], text[256];
 	ver_word(v, sizeof(v), &s, end);
 	ver_word(c, sizeof(c), &s, end);
 	if (!v[0])
 		return;
 	const int same_version = strcmp(v, modver_version()) == 0;
+	// the same mod but the looks add-on on one PC only (modver.c: "-looks<its own hash>" after the mod's digits): the text says which, not "install the
+	// same version again"
+	const char *mine = modver_content(), *host_mark = strstr(c, "-looks"), *my_mark = strstr(mine, "-looks");
+	const int host_looks = host_mark != NULL, my_looks = my_mark != NULL;
+	const size_t hb = host_looks ? (size_t)(host_mark - c) : strlen(c), mb = my_looks ? (size_t)(my_mark - mine) : strlen(mine);
+	const char *looks_text = host_looks != my_looks && hb == mb && strncmp(c, mine, hb) == 0
+					 ? localize_mod_text(host_looks ? "MW2COOP_VER_LOOKS_HOST" : "MW2COOP_VER_LOOKS_HERE")
+					 : NULL;
 	const char *fmt = localize_mod_text(same_version ? "MW2COOP_VER_FILES_FMT" : "MW2COOP_VER_FMT");
-	if (fmt) {
+	if (looks_text && (same_version || !strcmp(v, "dev") || !strcmp(modver_version(), "dev")))
+		localize_set_text("MW2COOP_VER_REJECT", looks_text);
+	else if (fmt) {
 		if (same_version)
 			snprintf(text, sizeof(text), fmt, v);
 		else
@@ -694,7 +704,10 @@ static void ver_host(const char *s, const char *end)
 	static DWORD logged;
 	if (GetTickCount() - logged > 2000) {
 		logged = GetTickCount();
-		log_printf("access: the host refuses this mod: the host runs %s (content %s), this PC %s (content %s)", v, c, modver_version(), modver_content());
+		log_printf("access: the host refuses this mod: the host runs %s (content %s), this PC %s (content %s)%s", v, c, modver_version(), modver_content(),
+			   looks_text ? (host_looks ? "; only the looks add-on differs: the host has it (the player is told so)"
+						    : "; only the looks add-on differs: this PC has it (the player is told so)")
+				      : "");
 	}
 }
 

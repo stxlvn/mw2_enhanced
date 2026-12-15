@@ -70,6 +70,10 @@
 //              player 2 through his pad, then 12 s for a real mouse click from outside ("dualfire: click window"): each player's attack button and clip every 0.4 s;
 //              the one who does not press must keep his clip (a player's clip, 2026-11-30: "when one fires, the other fires too")
 //   dualfire2 - the same face to face, 200 units apart, each aiming 25 degrees past the other, a frame at every step (df-<phase>-<step>, mw2coop_qa_shot)
+//   looksmenu - (any co-op level; the looks add-on with its own zones built) the fitting room at the mission's start (maps\_mw2coop_looks): player 1
+//              moves its menu with real key presses, player 2's choice is set by the scenario; frames lm-<step>; at the end both can move again
+//   looksroom - (any co-op level; the looks add-on with its own zones built) the fitting room experiment: a mannequin in front of each player wearing his
+//              co-op body and head, then one look after another through the dvar mw2coop_looks_wear (src/looks.c wears them live): frames lr-<n>
 //   museumlook - (ending, the lobby's Museum: "set mw2coop_museum 1", native split) Vlad's clip of 2026-11-30: parts of a half showed another place (seams, the snow
 //              diorama beside a room). Player 2 turns in eight steps of 45 degrees where he starts, then 300 units ahead in four directions (stopped by walls), a
 //              composed frame at each step (ml-<spot>-<step>); player 1 stands
@@ -218,6 +222,12 @@ main()
 			break;
 		case "museumlook":
 			museumlook();
+			break;
+		case "looksroom":
+			looksroom();
+			break;
+		case "looksmenu":
+			looksmenu();
 			break;
 		case "dualfire2":
 			dualfire2();
@@ -10424,4 +10434,95 @@ museumlook()
 		}
 	}
 	report( "museumlook: done" );
+}
+
+// looksroom: see the list at the top. mw2coop_qa_looks_at <s>: when the mannequins come (after the level's opening; default 45).
+looksroom()
+{
+	at = GetDvarInt( "mw2coop_qa_looks_at" );
+	if ( at <= 0 )
+		at = 45;
+	wait at;
+	yaw = level.player GetPlayerAngles()[ 1 ];
+	if ( level.players.size > 1 )	// side by side, facing the same way: neither stands between the other and his mannequin
+		yaw = VectorToAngles( level.players[ 1 ].origin - level.players[ 0 ].origin )[ 1 ] - 90;
+	for ( n = 0; n < level.players.size; n++ )
+	{
+		p = level.players[ n ];
+		m = Spawn( "script_model", p.origin + AnglesToForward( ( 0, yaw, 0 ) ) * 120 );
+		m.angles = ( 0, yaw + 180, 0 );
+		m maps\_mw2coop_bodies::mannequin( maps\_mw2coop_bodies::player_bodies( level.script, n ) );
+		p FreezeControls( true );
+		p DisableWeapons();
+		p SetPlayerAngles( ( 6, yaw, 0 ) );
+		report( "looksroom: player " + n + " at " + p.origin + " yaw " + int( yaw ) + ", mannequin at " + m.origin );
+	}
+	wait 2;
+	SetDvar( "mw2coop_qa_shot", "lr-own" );
+	wait 1;
+	models = maps\_mw2coop_bodies::player_bodies( level.script, 0 );
+	looks = [];
+	looks[ looks.size ] = "body_hero_price_gulag head_hero_price_gulag";
+	looks[ looks.size ] = "body_arctic_tf141_ghost head_hero_ghost_arctic";
+	looks[ looks.size ] = "body_airport_com_a head_vil_makarov";
+	looks[ looks.size ] = "body_vil_faust head_vil_faust";
+	looks[ looks.size ] = "body_shadow_co_assault head_hero_soap_arctic";
+	looks[ looks.size ] = "body_vil_shepherd head_vil_shepherd";
+	for ( i = 0; i < looks.size; i++ )
+	{
+		pair = StrTok( looks[ i ], " " );
+		SetDvar( "mw2coop_looks_wear", models[ 0 ] + " " + pair[ 0 ] + " " + models[ 1 ] + " " + pair[ 1 ] );
+		wait 2.5;
+		SetDvar( "mw2coop_qa_shot", "lr-" + i );
+		report( "looksroom: look " + i + ": " + looks[ i ] );
+		wait 1;
+	}
+	SetDvar( "mw2coop_looks_wear", "" );
+	wait 2.5;
+	SetDvar( "mw2coop_qa_shot", "lr-back" );
+	report( "looksroom: done" );
+}
+
+// looksmenu: see the list at the top.
+looksmenu()
+{
+	// The room's keys are pressed by the DLL while it holds the level (mw2coop_looks_qa "menu", set before the level: src/looks.c qa_menu, its checks
+	// "qa: looks N"); this thread waits with the level, and checks what comes before and after.
+	p1 = level.players[ 0 ];
+	for ( t = 0; t < 120 && !isdefined( level.mw2coop_looks_title_was ) && !isdefined( level.mw2coop_looks_why ); t += 0.05 )	// (set when the room opens; this thread may wake only when it closes)
+		wait 0.05;
+	if ( isdefined( level.mw2coop_looks_why ) )
+	{
+		report( "looksmenu: done: the room is left out on this level: " + level.mw2coop_looks_why );
+		return;
+	}
+	check( isdefined( level.mw2coop_looks_title_was ), "looksmenu: the fitting room opened (seen " + t + " s after the scenario started)" );
+	check( isdefined( level.mw2coop_looks_title_was ) && !level.mw2coop_looks_title_was, "looksmenu: the mission's title had not begun when the room opened" );
+	while ( !isdefined( level.mw2coop_looks_open_at ) && flag_exist( "mw2coop_looks_done" ) && !flag( "mw2coop_looks_done" ) )
+		wait 0.05;
+	if ( !flag_exist( "mw2coop_looks_done" ) )
+	{
+		report( "looksmenu: done (no room on this level)" );
+		return;
+	}
+	if ( isdefined( level.mw2coop_looks_open_at ) )
+		report( "looksmenu: open at " + level.mw2coop_looks_open_at + " (from " + p1.mw2coop_room_from + "), " + GetAIArray().size + " AI" );
+	flag_wait( "mw2coop_looks_done" );
+	check( isdefined( level.mw2coop_looks_triggers_back ) && level.mw2coop_looks_triggers_back == level.mw2coop_looks_moved && !isdefined( level.mw2coop_looks_triggers ),
+		"looksmenu: the triggers are back (" + level.mw2coop_looks_moved + " moved)" );
+	// (measured by the room 0.1 s after he went back, before the mission's intro, which may move him: Estate's did, QA 2026-12-15)
+	check( isdefined( level.mw2coop_looks_back_off ) && level.mw2coop_looks_back_off < 4, "looksmenu: player 1 is back where he stood (" + maps\_mw2coop_looks::text( level.mw2coop_looks_back_off ) + " units)" );
+	report( "looksmenu: closed: player 1 " + GetDvar( "mw2coop_looks_p1" ) + ", player 2 " + GetDvar( "mw2coop_looks_p2" ) );
+	wait 1;
+	SetDvar( "mw2coop_qa_shot", "lm-after" );
+	wait 2;
+	SetDvar( "mw2coop_qa_shot", "lm-title" );	// the mission's title, after the room
+	wait 1;
+	if ( flag_exist( "introscreen_complete" ) )
+		flag_wait( "introscreen_complete" );
+	from = p1.origin;
+	press( p1, "forward", 1500 );
+	wait 2;	// (a network pair: the press reaches the lockstep frames later; in 1 s player 1 had walked 23 units, QA 2026-12-15)
+	check( Distance( from, p1.origin ) > 30, "looksmenu: player 1 walks once the title is over (" + int( Distance( from, p1.origin ) ) + " units)" );
+	report( "looksmenu: done" );
 }

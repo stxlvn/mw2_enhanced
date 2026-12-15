@@ -103,3 +103,13 @@ give_body( model_func )
 	self maps\_utility::SetModelFunc( model_func );
 	self SetAnim( %code, 1, 0 );
 }
+
+// The looks add-on's fitting room: a model that stands as a player stands (pb_stand_alert, the idle of the multiplayer tree, in common.ff), wearing a
+// player's body and head ([ body, head ]): the DLL dresses those two models live (src/looks.c), so the mannequin shows what the player wears.
+mannequin( models )
+{
+	self SetModel( models[ 0 ] );
+	self Attach( models[ 1 ] );
+	self UseAnimTree( #animtree );
+	self SetAnim( %pb_stand_alert, 1, 0 );
+}

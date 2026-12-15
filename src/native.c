@@ -19,6 +19,7 @@
 #include "pads.h"
 #include "hook.h"
 #include "log.h"
+#include "looks.h"
 #include "localize.h"
 #include "menus_ui.h"
 #include "menus.h"
@@ -8974,6 +8975,15 @@ static void (*hudelem_original)(int, void *);
 static void hudelem_hook(int lc, void *e)
 {
 #ifdef _WIN64
+	// The looks add-on's fitting room (src/looks.c) holds the level before its intro: a black or white screen of the whole picture the level put up at its start
+	// (No Russian's elevator, QA 2026-12-15) stood over the room. Not drawn while the room is open; the level's intro has it as before once it closes. (The
+	// element: width +0x44 and height +0x48, 640 x 480 for the whole screen; the shader's name from the configstring of its index at +0x4c.)
+	if (looks_room_held() && e && !IsBadReadPtr(e, 0x50) && *(const int *)((const uint8_t *)e + 0x44) >= 640 && *(const int *)((const uint8_t *)e + 0x48) >= 480) {
+		char nm[64] = "";
+		((int (*)(int, int, char *, int))(base + XR(0xb0610)))(lc, *(const int *)((const uint8_t *)e + 0x4c), nm, sizeof(nm));
+		if (!strcmp(nm, "black") || !strcmp(nm, "white"))
+			return;
+	}
 	if (mode == 11 && split_on && CFG_ONCE("hudelemlog", 0) && GetTickCount() - split_tick > 15000) { // QA: the HUD elements each context draws: shader name (configstring of the index at +0x4c), colour, sort, position
 		static unsigned hn, marks, marks_logged;
 		if ((hn < 150 || marks_logged < 60) && e && !IsBadReadPtr(e, 0xb0)) {
