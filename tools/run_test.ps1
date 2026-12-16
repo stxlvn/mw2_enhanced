@@ -10,7 +10,8 @@ param(
     [string]$RealInstall = $env:MW2COOP_REAL_INSTALL,
     # Stop early (close the test copies) once every one of these logs has a line matching $DonePattern.
     [string]$DoneLogs = '',
-    [string]$DonePattern = 'qa: [0-9]+: done'
+    # (a scenario's own name may stand before it: "qa: 15: looksmenu: done"; without it such a run waited for its timeout and a quiet pair read as a HANG)
+    [string]$DonePattern = 'qa: [0-9]+: ([a-z0-9_]+: )?done'
 )
 # Launch the TEST copies of iw4sp.exe (one process per folder in -Dirs, $Stagger s apart).
 # Guard: any iw4sp.exe whose path is not under $TestRoot (e.g. Steam relaunching your real

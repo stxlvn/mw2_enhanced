@@ -26,11 +26,13 @@
 #include "game.h"
 #include "hook.h"
 #include "log.h"
+#include "looks.h"
 #include "native.h"
 #include "net.h"
 #include "netwatch.h"
 #include "progress.h"
 #include "saves.h"
+#include "transplant.h"
 
 #ifdef _WIN64
 #define RVA_SV_CMD_FAST_RESTART 0x1904d80 // the server command node of fast_restart ({next, name, dir, ext, function})
@@ -425,7 +427,10 @@ static uintptr_t (*commit_write_orig)(void *); // (32 bits: cdecl, the slot push
 // the snapshot too) and set again once G_LoadGame is done (g_load_hook). Lockstep: the same values on both PCs.
 // ui_deadquote and mw2coop_deadscreen: a failed mission's death quote and the mark that opened the dead screen (maps\_mw2coop::mission_failed, deadquote.c) go
 // back to the checkpoint's (none, or a hint the level set ahead), which closes the dead screen after "back to the last checkpoint".
-static const char *const kept_names[] = {"mw2coop_split_view", "mw2coop_hide_names", "mw2coop_ride", "mw2coop_fov_pilot", "ui_deadquote", "mw2coop_deadscreen"};
+// mw2coop_look_b0 ...: the models the looks add-on's copies of the players' models copy (maps\_mw2coop_looks::player_models), which a continued session
+// needs before its load (map_cmd: transplant_look_sources), with or without the add-on now.
+static const char *const kept_names[] = {"mw2coop_split_view", "mw2coop_hide_names", "mw2coop_ride", "mw2coop_fov_pilot", "ui_deadquote", "mw2coop_deadscreen",
+					  "mw2coop_look_b0", "mw2coop_look_h0", "mw2coop_look_b1", "mw2coop_look_h1"};
 static char kept[1024]; // "set <name> \"<value>\"\n" for each, ready for the command buffer
 static void keep_dvars(void)
 {
@@ -532,6 +537,7 @@ static void map_cmd(void)
 			lstrcpynA((char *)(base + XR(RVA_LOAD_NAME)), file, 0x40);
 			const char *old = game_sv_cmd_set_argv(1, file);
 			progress_snapshot_extra(key, kept, sizeof(kept)); // (set again when the load is done: g_load_hook)
+			transplant_look_sources(kept);
 			log_printf("saves: the session goes on from the checkpoint %s (%s)", tag, file);
 			map_orig();
 			if (old)
@@ -563,6 +569,7 @@ static void LOAD_CC g_load_hook(void *f)
 		trace_begin('r', "G_LoadGame");
 #endif
 	g_load_orig(f);
+	const int continued = loading_key[0] != 0;
 	loading_key[0] = 0; // (the load went through; an error of the game's ends it before this line)
 #ifdef _WIN64
 	if (on)
@@ -572,6 +579,8 @@ static void LOAD_CC g_load_hook(void *f)
 		game_cbuf_addtext(kept);
 		log_printf("saves: the mod's dvars of the checkpoint set again after the load");
 	}
+	if (continued)
+		looks_after_continue(); // (the looks add-on: the players wear their kept choice)
 	// QA (dvar mw2coop_qa_loaddelay <ms>, set on the host only, e.g. by qa_pair.sh's MW2COOP_QA_LATE): the host holds its first frame after a checkpoint load,
 	// so the client finishes its load first (netwatch.c wait_for_frame; the Favela drop of 2026-11-23)
 	char qd[16];

@@ -19,6 +19,7 @@
 #include "pads.h"
 #include "hook.h"
 #include "log.h"
+#include "looks.h"
 #include "localize.h"
 #include "menus_ui.h"
 #include "menus.h"
@@ -4003,6 +4004,9 @@ static void cg_draw_hook(unsigned local_client, int a, int b)
 	p2_view_drawn = 0;
 	cg_draw_hook_inner(local_client, a, b);
 	chat_draw(); // the co-op text chat's open line (chat.c; network co-op only: one cgame draw a frame there)
+#ifdef _WIN64
+	looks_menu_draw(); // the fitting room's menu over this view (looks_menu.c)
+#endif
 	deadquote_draw(); // the split screen's one death quote of a failed mission, over the whole screen (deadquote.c)
 	{ // [native] burn=<ms>: busy-wait this long after every cgame draw (QA: does a longer frame alone make the plain game jitter like the split screen?)
 		static int burn = -1;
@@ -4439,6 +4443,9 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 		}
 		if (ctx_on)
 			ctx_after_draw();
+#ifdef _WIN64
+		looks_menu_draw_view(0); // the fitting room's menu of player 1, in his own frame (looks_menu.c; player 2's after his view, below)
+#endif
 		if (CFG_ONCE("exp11raw", 0)) { // QA: the picture as it is after player 1's draw, before player 2's: "raw1-<n>.bmp", four of them from exp11rawat on, exp11rawstep presents apart
 			static LONG raw_n;
 			const LONG at = CFG_ONCE("exp11rawat", 0), st = CFG_ONCE("exp11rawstep", 600) > 0 ? CFG_ONCE("exp11rawstep", 600) : 1;
@@ -4620,6 +4627,9 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 #ifdef _WIN64
 			if (CFG_ONCE("flipwatch", 0))
 				flip_watch(1);
+#endif
+#ifdef _WIN64
+			looks_menu_draw_view(1); // the fitting room's menu of player 2, in his frame while his context is live (his pad's buttons in its keys: padglyphs.c)
 #endif
 			if (!CFG_ONCE("exp11same", 0))
 				ctx_swap_after_p2_draw();
@@ -8974,6 +8984,15 @@ static void (*hudelem_original)(int, void *);
 static void hudelem_hook(int lc, void *e)
 {
 #ifdef _WIN64
+	// The looks add-on's fitting room (src/looks.c) holds the level before its intro: a black or white screen of the whole picture the level put up at its start
+	// (No Russian's elevator, QA 2026-12-15) stood over the room. Not drawn while the room is open; the level's intro has it as before once it closes. (The
+	// element: width +0x44 and height +0x48, 640 x 480 for the whole screen; the shader's name from the configstring of its index at +0x4c.)
+	if (looks_room_held() && e && !IsBadReadPtr(e, 0x50) && *(const int *)((const uint8_t *)e + 0x44) >= 640 && *(const int *)((const uint8_t *)e + 0x48) >= 480) {
+		char nm[64] = "";
+		((int (*)(int, int, char *, int))(base + XR(0xb0610)))(lc, *(const int *)((const uint8_t *)e + 0x4c), nm, sizeof(nm));
+		if (!strcmp(nm, "black") || !strcmp(nm, "white"))
+			return;
+	}
 	if (mode == 11 && split_on && CFG_ONCE("hudelemlog", 0) && GetTickCount() - split_tick > 15000) { // QA: the HUD elements each context draws: shader name (configstring of the index at +0x4c), colour, sort, position
 		static unsigned hn, marks, marks_logged;
 		if ((hn < 150 || marks_logged < 60) && e && !IsBadReadPtr(e, 0xb0)) {
@@ -12842,6 +12861,20 @@ int native_p2_view_offset(float *x, float *y)
 	const int sw = *(const int *)(base + M11_PLACE_SW), sh = *(const int *)(base + M11_PLACE_SH);
 	*y = vr[1] * 480.0f;
 	*x = sw > 0 && sh > 0 && vr[0] > 0.0f ? vr[0] * (float)sw * 480.0f / (float)sh : 0.0f;
+	return 1;
+}
+
+// looks_menu.c: the size of a player's view of the mode 11 split screen in pixels (each view's frame draws its 2D from the view's own top left corner)
+int native_split_view_px(int idx, float *w, float *h)
+{
+	if (!native_active || !split_on || mode != 11 || idx < 0 || idx > 1)
+		return 0;
+	float r[4];
+	exp11_view(idx, r);
+	const int sw = *(const int *)(base + M11_DISP_W), sh = *(const int *)(base + M11_DISP_H);
+	if (sw <= 0 || sh <= 0)
+		return 0;
+	*w = r[2] * (float)sw, *h = r[3] * (float)sh;
 	return 1;
 }
 

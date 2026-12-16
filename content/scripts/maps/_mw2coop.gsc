@@ -208,6 +208,7 @@ main()
 		thread maps\_mw2coop_rec::start();	// what both players do and where they are, into mw2coop.log
 	}
 	set_bodies();
+	thread maps\_mw2coop_looks::room();	// the looks add-on's fitting room at the mission's start (nothing without the add-on)
 	thread sync_weapons();
 	thread partner_overlap();
 	thread watch_false_falls();
@@ -240,6 +241,7 @@ set_bodies()
 		models = maps\_mw2coop_bodies::player_bodies( level.script, n );
 		if ( !isdefined( models ) )
 			return;
+		models = maps\_mw2coop_looks::player_models( n, models );	// the looks add-on: his own copies, which its fitting room dresses
 		PrecacheModel( models[ 0 ] );
 		PrecacheModel( models[ 1 ] );
 		if ( level.script == "cliffhanger" )
@@ -626,7 +628,10 @@ regroup_after_start()
 {
 	level endon( "mw2coop_level_end" );
 	if ( !isdefined( level.player2 ) )
+	{
+		flag_set( "mw2coop_regrouped" );	// (nobody to regroup: what waits for it goes on; the looks add-on's room waited for ever on Ending, QA 2026-12-15)
 		return;
+	}
 	wait 0.1;
 	restore_checkpoint_spot();
 	thread restore_ally_positions();

@@ -22,6 +22,7 @@
 #include "guards.h"
 #include "scrdebug.h"
 #include "native.h"
+#include "looks.h"
 #ifdef _WIN64
 #include "game.h"
 #include "transplant.h"
@@ -71,6 +72,7 @@ static load_level_zones_t original;
 
 static int pool_added[43]; // entries pool_extend() added to each type's size table entry (undone by zones_pools_reset)
 static int pools_extended;
+static int pool_once[43]; // the pools zones_pool_extend_once() extended since the last DB_Init
 
 static void pool_extend(int type, int extra, size_t entry_size)
 {
@@ -110,10 +112,37 @@ void zones_pools_reset(void)
 			pool_added[i] = 0;
 		}
 	pools_extended = 0;
+	memset(pool_once, 0, sizeof(pool_once));
+}
+
+// For the looks add-on's source zones (looks.c): a pool extended once per database; its entries the type's own size (DB_GetXAssetTypeSize, 64-bit rva 0xdb6f0,
+// the size DB_AddXAsset copies into a pool entry), rounded up to 16. 64-bit only (the add-on is).
+void zones_pool_extend_once(int type, int extra)
+{
+#ifdef _WIN64
+	if (type < 0 || type >= 43 || pool_once[type]++)
+		return;
+	const int size = ((int (*)(int))((uint8_t *)GetModuleHandleA(NULL) + XR(0xdb6f0)))(type);
+	if (size > 0 && size <= 4096)
+		pool_extend(type, extra, ((size_t)size + 15) & ~(size_t)15);
+#else
+	(void)type;
+	(void)extra;
+#endif
 }
 
 
+static void load_level_zones_game(const char *map, int flag);
+
+// The level's zones, then the looks add-on's source zones (looks.c; nothing without the add-on).
 static void load_level_zones(const char *map, int flag)
+{
+	looks_level_begin();
+	load_level_zones_game(map, flag);
+	looks_level_zones(map);
+}
+
+static void load_level_zones_game(const char *map, int flag)
 {
 	guards_invalidate_caches();
 	native_level_load();

@@ -665,7 +665,11 @@ static void exec_hook(int server_id, int time)
 				log_printf("netwatch: frame %d host %08x ours %08x difference %08x", time, (unsigned)host_hash, (unsigned)ours, (unsigned)d);
 			if (!dv.have_diff) {
 				dv.have_diff = 1, dv.diff = d, dv.steady_since = GetTickCount();
-				log_printf("netwatch: comparing the host's state hash with ours from level time %d on (difference %08x)", time, (unsigned)d);
+				// (the hash sums every step's additions and is not reset at a level change: a difference here that stays is a step that differed once
+				// before, as the last frame of the level before, which one PC ran and the other did not (QA 2026-12-16: the next level's start was the
+				// same on both, addition for addition). Only its changes count.)
+				log_printf("netwatch: comparing the host's state hash with ours from level time %d on (difference %08x%s)", time, (unsigned)d,
+					   d ? ": left from before; only its changes count" : "");
 			} else if (d != dv.diff) {
 				diverged(time, dv.diff, d, host_hash, ours);
 				dv.diff = d;

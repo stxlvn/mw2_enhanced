@@ -23,6 +23,11 @@
 // Host: the "If not revived" row under that one: a downed player whose time runs out fails the mission ("0", as the game has it; the default) or gets up beside
 //   his partner ("1"). Both down fails it either way. The dvar mw2coop_bledout, sent like mw2coop_ff; maps\_mw2coop::bled_out_returns().
 //
+// Host, with the looks add-on only (src/looks.c): the "Change of looks" row under that one (owner, 2026-12-15) cycles off ("0": the players wear the
+//   mission's own models, no fitting room) -> once a session ("1": the room at the session's first mission, the choice kept after it) -> before each mission
+//   ("2", the default). The host's pick is kept for its next games (looks_mode_set). The dvar mw2coop_looks_mode, sent like mw2coop_ff; set to it again
+//   while the lobby is open, which also ends a "once" session's "3" (the room was open: maps\_mw2coop_looks::room).
+//
 // Client: a locked lobby from the list, or an address typed in, opens a text popup
 // ("mw2coop_edit", a copy of the create-profile popup with its edit field bound to the dvar
 // mw2coop_edit). The same popup sets the host's password.
@@ -36,6 +41,7 @@
 #include "game.h"
 #include "localize.h"
 #include "log.h"
+#include "looks.h"
 #include "settings.h"
 #include "steamnet.h"
 #include "menus.h"
@@ -281,6 +287,20 @@ static void bledout_f(void)
 	log_printf("access: a player not revived in time: %s", bledout_back ? "gets up beside his partner" : "the mission fails");
 }
 
+// mw2coop_looks_row: the lobby's Change of looks row (the looks add-on)
+static void looks_row_f(void)
+{
+	if (!base[RVA_PARTY_IS_HOST] || !looks_active())
+		return;
+	const int m = (looks_mode() + 1) % 3;
+	looks_mode_set(m);
+	char cmd[40];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_mode %d\n", m);
+	game_cbuf_addtext(cmd);
+	static const char *const what[3] = {"off", "once a session", "before each mission"};
+	log_printf("access: change of looks: %s", what[m]);
+}
+
 static uint8_t *lobby_row(uint8_t *from, uint8_t *menu, const char *name, const char *text, const char *action, float y)
 {
 	uint8_t *row = ui_clone_item(from, menu);
@@ -297,8 +317,10 @@ static uint8_t *lobby_row(uint8_t *from, uint8_t *menu, const char *name, const 
 
 // The Nickname, Access and Friendly fire rows: inserted into coop_lobby's items. The Nickname row (nick.c; owner, 2026-11-20) is in both of its lobbies, the campaign's
 // and Spec Ops', for the host and the client alike, on the free line under Invite a friend; in the campaign lobby the host's rows follow it.
-#define LOBBY_ROWS 7 // nickname, access, friendly fire, if not revived, password, and the split screen lobby's two difficulty rows (shown by menus.c)
-#define LOBBY_SHIFT_ROWS 5 // the lines the rows below move down (the first five rows; the difficulty rows only exist in the split screen lobby, which lays them out itself)
+// lobby_rows: nickname, access, friendly fire, if not revived, the looks add-on's change of looks (only with it), password, and the split screen lobby's two
+// difficulty rows (shown by menus.c). shift_rows: the lines the rows below move down (the rows before the difficulty rows, which only exist in the split
+// screen lobby, which lays them out itself).
+static int lobby_rows = 7, shift_rows = 5;
 static uint8_t *lobby_menu, **native_items, **campaign_items, **specops_items, **spec_split_items, *password_row;
 
 // The campaign lobby's texts beside the operation panel: right of the operation's name row (x 0..216) and of its picture, from the name's line down,
@@ -346,22 +368,31 @@ static void patch_lobby_row(int campaign, int spec_split)
 					"\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_ff\" ; ", y + 2 * BUTTON_HEIGHT);
 		uint8_t *bledout = lobby_row(items[at], menu, "mw2coop_bledout", "@MW2COOP_BLEDOUT",
 					     "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_bledout_row\" ; ", y + 3 * BUTTON_HEIGHT);
+		const int lk = looks_active() ? 1 : 0; // (the add-on is known from the game's start: looks_early)
+		lobby_rows = 7 + lk;
+		shift_rows = 5 + lk;
+		uint8_t *looks = lk ? lobby_row(items[at], menu, "mw2coop_looks", "@MW2COOP_LOOKS_MODE",
+						"\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_looks_row\" ; ", y + 4 * BUTTON_HEIGHT)
+				    : NULL;
 		password_row = lobby_row(items[at], menu, "mw2coop_password", "@MW2COOP_PW",
-					 "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_password\" ; ", y + 4 * BUTTON_HEIGHT);
+					 "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_password\" ; ", y + (4 + lk) * BUTTON_HEIGHT);
 		uint8_t *skill1 = lobby_row(items[at], menu, "mw2coop_skill1", "@MW2COOP_SKILL1",
-					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p1\" ; ", y + 5 * BUTTON_HEIGHT);
+					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p1\" ; ", y + (5 + lk) * BUTTON_HEIGHT);
 		uint8_t *skill2 = lobby_row(items[at], menu, "mw2coop_skill2", "@MW2COOP_SKILL2",
-					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p2\" ; ", y + 6 * BUTTON_HEIGHT);
-		campaign_items = HeapAlloc(GetProcessHeap(), 0, (native_count + LOBBY_ROWS) * sizeof(*campaign_items));
+					    "\"play\" \"mouse_click\" ; \"open\" \"mw2coop_skill_p2\" ; ", y + (6 + lk) * BUTTON_HEIGHT);
+		campaign_items = HeapAlloc(GetProcessHeap(), 0, (native_count + lobby_rows) * sizeof(*campaign_items));
 		memcpy(campaign_items, native_items, (at + 1) * sizeof(*campaign_items));
-		campaign_items[at + 1] = nick;
-		campaign_items[at + 2] = access;
-		campaign_items[at + 3] = ff;
-		campaign_items[at + 4] = bledout;
-		campaign_items[at + 5] = password_row;
-		campaign_items[at + 6] = skill1;
-		campaign_items[at + 7] = skill2;
-		memcpy(campaign_items + at + 8, native_items + at + 1, (native_count - at - 1) * sizeof(*campaign_items));
+		int k = at + 1;
+		campaign_items[k++] = nick;
+		campaign_items[k++] = access;
+		campaign_items[k++] = ff;
+		campaign_items[k++] = bledout;
+		if (looks)
+			campaign_items[k++] = looks;
+		campaign_items[k++] = password_row;
+		campaign_items[k++] = skill1;
+		campaign_items[k++] = skill2;
+		memcpy(campaign_items + k, native_items + at + 1, (native_count - at - 1) * sizeof(*campaign_items));
 		// Spec Ops: the game's items with the Nickname row on the free line, nothing moves
 		specops_items = HeapAlloc(GetProcessHeap(), 0, (native_count + 1) * sizeof(*specops_items));
 		memcpy(specops_items, native_items, (at + 1) * sizeof(*specops_items));
@@ -417,7 +448,7 @@ static void patch_lobby_row(int campaign, int spec_split)
 		// moved down with the rows they lay on the operation's name and picture, and the mission's description (menus.c) on the Friendly fire and NAT type
 		// rows (a player's report and the QA frames, 2026-11-26, 1920 x 1080). They go beside the operation panel, right of its name and picture (side_panel).
 		// Copies, so the Spec Ops lobby keeps its layout.
-		for (int i = at + LOBBY_ROWS + 1; i < native_count + LOBBY_ROWS; i++) {
+		for (int i = at + lobby_rows + 1; i < native_count + lobby_rows; i++) {
 			uint8_t *it = campaign_items[i];
 			float iy = *(float *)(it + ITEM_RECT_Y);
 			const char *name = *(const char **)it;
@@ -438,14 +469,14 @@ static void patch_lobby_row(int campaign, int spec_split)
 			else if (hint && name && !strcmp(name, "description2"))
 				side_panel(moved, -86.0f, 44.0f, 1);
 			else {
-				*(float *)(moved + ITEM_RECT_Y) += (LOBBY_SHIFT_ROWS - 1) * BUTTON_HEIGHT;
-				*(float *)(moved + ITEM_RECT_CLIENT_Y) += (LOBBY_SHIFT_ROWS - 1) * BUTTON_HEIGHT;
+				*(float *)(moved + ITEM_RECT_Y) += (shift_rows - 1) * BUTTON_HEIGHT;
+				*(float *)(moved + ITEM_RECT_CLIENT_Y) += (shift_rows - 1) * BUTTON_HEIGHT;
 			}
 			campaign_items[i] = moved;
 		}
 	}
 	uint8_t **want = campaign ? campaign_items : spec_split ? spec_split_items : specops_items;
-	const int want_count = campaign ? native_count + LOBBY_ROWS : spec_split ? native_count + 3 : native_count + 1;
+	const int want_count = campaign ? native_count + lobby_rows : spec_split ? native_count + 3 : native_count + 1;
 	if (items != want) {
 		// shrink the count before the array goes back, grow it after the new one is in
 		if (want_count < *(int *)(menu + MENU_ITEM_COUNT))
@@ -487,6 +518,7 @@ void access_tick(int campaign_lobby, int host, int spec_split)
 		localize_set_text("MW2COOP_ACCESS", ""); // the host's settings are not ours to show
 		localize_set_text("MW2COOP_FF", "");
 		localize_set_text("MW2COOP_BLEDOUT", "");
+		localize_set_text("MW2COOP_LOOKS_MODE", "");
 		localize_set_text("MW2COOP_PW", "");
 		return;
 	}
@@ -498,6 +530,16 @@ void access_tick(int campaign_lobby, int host, int spec_split)
 	localize_select("MW2COOP_BLEDOUT", bledout_back ? "MW2COOP_BLEDOUT_BACK" : "MW2COOP_BLEDOUT_FAIL");
 	if (!game_dvar_raw("mw2coop_bledout", cur, sizeof(cur)) || cur[0] != (bledout_back ? '1' : '0'))
 		game_cbuf_addtext(bledout_back ? "set mw2coop_bledout 1\n" : "set mw2coop_bledout 0\n");
+	if (looks_active()) {
+		static const char *const looks_texts[3] = {"MW2COOP_LOOKS_MODE_OFF", "MW2COOP_LOOKS_MODE_ONCE", "MW2COOP_LOOKS_MODE_EVERY"};
+		const int m = looks_mode();
+		localize_select("MW2COOP_LOOKS_MODE", looks_texts[m]);
+		if (!game_dvar_raw("mw2coop_looks_mode", cur, sizeof(cur)) || cur[0] != '0' + m || cur[1]) { // (also a "once" session's "3": the next session's room opens)
+			char cmd[40];
+			snprintf(cmd, sizeof(cmd), "set mw2coop_looks_mode %d\n", m);
+			game_cbuf_addtext(cmd);
+		}
+	}
 	static const char *const texts[] = {"MW2COOP_ACCESS_OPEN", "MW2COOP_ACCESS_PASSWORD", "MW2COOP_ACCESS_STEAM"};
 	localize_select("MW2COOP_ACCESS", texts[access_mode]);
 }
@@ -550,7 +592,7 @@ typedef struct {
 	uint8_t ip[4];
 	uint16_t port;
 	DWORD used, noted, asked, told; // last use; its note; its first connect without a note (0: none); the log about it
-	char version[48], content[24];
+	char version[48], content[40];
 } Ver;
 static Ver vers[MAX_VERS];
 static CRITICAL_SECTION ver_lock;
@@ -603,7 +645,7 @@ static Ver *ver_slot(const uint8_t ip[4], uint16_t port)
 // Host: "mw2coop_modver <protocol> <version> <content>" from a PC about to connect (net.c sends it before each of its connects)
 static void ver_note(const char *s, const char *end, const uint8_t ip[4], uint16_t port)
 {
-	char proto[8], v[48], c[24];
+	char proto[8], v[48], c[40];
 	ver_word(proto, sizeof(proto), &s, end);
 	ver_word(v, sizeof(v), &s, end);
 	ver_word(c, sizeof(c), &s, end);
@@ -623,7 +665,7 @@ static int ver_refused(const uint8_t ip[4], uint16_t port, char *reply, int repl
 	if (!settings_version_check())
 		return 0;
 	const DWORD now = ver_tick();
-	char v[48] = "", c[24] = "";
+	char v[48] = "", c[40] = "";
 	int noted = 0, log_it = 0;
 	DWORD waited = 0;
 	EnterCriticalSection(&ver_lock);
@@ -677,14 +719,24 @@ static int ver_refused(const uint8_t ip[4], uint16_t port, char *reply, int repl
 // Joining PC: "mw2coop_modhost <version> <content>", the host's answer to a note that did not match its mod; the refusal's text says it
 static void ver_host(const char *s, const char *end)
 {
-	char v[48], c[24], text[256];
+	char v[48], c[40], text[256];
 	ver_word(v, sizeof(v), &s, end);
 	ver_word(c, sizeof(c), &s, end);
 	if (!v[0])
 		return;
 	const int same_version = strcmp(v, modver_version()) == 0;
+	// the same mod but the looks add-on on one PC only (modver.c: "-looks<its own hash>" after the mod's digits): the text says which, not "install the
+	// same version again"
+	const char *mine = modver_content(), *host_mark = strstr(c, "-looks"), *my_mark = strstr(mine, "-looks");
+	const int host_looks = host_mark != NULL, my_looks = my_mark != NULL;
+	const size_t hb = host_looks ? (size_t)(host_mark - c) : strlen(c), mb = my_looks ? (size_t)(my_mark - mine) : strlen(mine);
+	const char *looks_text = host_looks != my_looks && hb == mb && strncmp(c, mine, hb) == 0
+					 ? localize_mod_text(host_looks ? "MW2COOP_VER_LOOKS_HOST" : "MW2COOP_VER_LOOKS_HERE")
+					 : NULL;
 	const char *fmt = localize_mod_text(same_version ? "MW2COOP_VER_FILES_FMT" : "MW2COOP_VER_FMT");
-	if (fmt) {
+	if (looks_text && (same_version || !strcmp(v, "dev") || !strcmp(modver_version(), "dev")))
+		localize_set_text("MW2COOP_VER_REJECT", looks_text);
+	else if (fmt) {
 		if (same_version)
 			snprintf(text, sizeof(text), fmt, v);
 		else
@@ -694,7 +746,10 @@ static void ver_host(const char *s, const char *end)
 	static DWORD logged;
 	if (GetTickCount() - logged > 2000) {
 		logged = GetTickCount();
-		log_printf("access: the host refuses this mod: the host runs %s (content %s), this PC %s (content %s)", v, c, modver_version(), modver_content());
+		log_printf("access: the host refuses this mod: the host runs %s (content %s), this PC %s (content %s)%s", v, c, modver_version(), modver_content(),
+			   looks_text ? (host_looks ? "; only the looks add-on differs: the host has it (the player is told so)"
+						    : "; only the looks add-on differs: this PC has it (the player is told so)")
+				      : "");
 	}
 }
 
@@ -826,6 +881,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_access", NULL, NULL, access_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_ff", NULL, NULL, ff_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_bledout_row", NULL, NULL, bledout_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_looks_row", NULL, NULL, looks_row_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_nick_edit", NULL, NULL, nick_edit_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_invite", NULL, NULL, invite_f CMD_NODE_FLAG},
 };

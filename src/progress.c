@@ -474,9 +474,17 @@ static void snap_file(const char *key, char *out)
 #define BUILD_LINE "// build "
 #define REFUSED	   "refused"
 
+// The mod's content without the looks add-on's part ("-looks<hash>", src/modver.c): the add-on adds no script, and a checkpoint made with it loads without
+// it and the other way round (owner, 2026-12-15: a save must stay offered when the add-on is put in or taken out). The players' copies of their models
+// come back from the checkpoint's own (src/saves.c map_cmd), and they wear the kept choice (looks_after_continue).
 static void build_stamp(char *out, int size)
 {
-	snprintf(out, (size_t)size, "%s %s", modver_version(), modver_content());
+	char content[64];
+	lstrcpynA(content, modver_content(), sizeof(content));
+	char *looks = strstr(content, "-looks");
+	if (looks)
+		*looks = 0;
+	snprintf(out, (size_t)size, "%s %s", modver_version(), content);
 }
 
 void progress_snapshot_note(const char *key, const char *tag, const char *extra, int host)
@@ -656,7 +664,8 @@ static void continue_f(void)
 // Host dvars the client must match before the level loads (level scripts read them).
 static const char *const session_dvars[] = {"start", "mw2coop_god", "mw2coop_skill", "mw2coop_ff", "mw2coop_bledout", "mw2coop_cp_start", "mw2coop_cp_pos",
 							  "mw2coop_fall_damage", "mw2coop_jump_height", "mw2coop_gravity", "mw2coop_saves", "mw2coop_snapkey",
-							  "mw2coop_snapload", "mw2coop_museum"};
+							  "mw2coop_snapload", "mw2coop_museum", "mw2coop_looks_net", // (the looks add-on: the host's last choice, src/looks.c,
+							  "mw2coop_looks_mode"}; // and its lobby row: src/access.c)
 #define SESSION_DVARS (int)(sizeof(session_dvars) / sizeof(session_dvars[0]))
 
 static const char *const skill_dvars[] = {"g_gameskill", "g_gameskill_player_1", "g_gameskill_player_2"};

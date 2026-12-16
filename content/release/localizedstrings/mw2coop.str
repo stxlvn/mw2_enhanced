@@ -37,6 +37,18 @@ REFERENCE           MW2COOP_BLEDOUT_BACK
 LANG_ENGLISH        "If not revived: back in action"
 LANG_RUSSIAN        "Не подняли: вернётся в строй"
 
+REFERENCE           MW2COOP_LOOKS_MODE_OFF
+LANG_ENGLISH        "Change of looks: off"
+LANG_RUSSIAN        "Смена внешности: выкл"
+
+REFERENCE           MW2COOP_LOOKS_MODE_ONCE
+LANG_ENGLISH        "Change of looks: once a session"
+LANG_RUSSIAN        "Смена внешности: раз за сессию"
+
+REFERENCE           MW2COOP_LOOKS_MODE_EVERY
+LANG_ENGLISH        "Change of looks: each mission"
+LANG_RUSSIAN        "Смена внешности: каждая миссия"
+
 REFERENCE           MW2COOP_READY_SET
 LANG_ENGLISH        "Ready"
 LANG_RUSSIAN        "Готов"
@@ -164,6 +176,14 @@ LANG_RUSSIAN        "У хоста MW2 Enhanced %s, у вас %s: нужна о�
 REFERENCE           MW2COOP_VER_FILES_FMT
 LANG_ENGLISH        "Your mod's files are not the host's (MW2 Enhanced %s): install the same version again, in full"
 LANG_RUSSIAN        "Файлы мода у вас не такие, как у хоста (MW2 Enhanced %s): установите ту же версию заново, целиком"
+
+REFERENCE           MW2COOP_VER_LOOKS_HOST
+LANG_ENGLISH        "The host plays with the looks add-on: both players need it (the 64-bit game). Install it too, or the host takes it out"
+LANG_RUSSIAN        "Хост играет с дополнением внешности: оно нужно обоим (64-битная игра). Поставьте его тоже, или пусть хост его уберёт"
+
+REFERENCE           MW2COOP_VER_LOOKS_HERE
+LANG_ENGLISH        "You have the looks add-on and the host does not: both players need it. The host installs it too, or you take it out"
+LANG_RUSSIAN        "У вас стоит дополнение внешности, а у хоста нет: оно нужно обоим. Пусть хост поставит его тоже, или уберите его"
 
 REFERENCE           MW2COOP_SPLITSCREEN
 LANG_ENGLISH        "SPLIT SCREEN"
@@ -1451,3 +1471,95 @@ LANG_RUSSIAN        "UMP45 с магазином повышенной ёмкос
 
 REFERENCE           WEAPON_WA2000_FMJ
 LANG_RUSSIAN        "WA2000 с ЦМ патронами"
+
+REFERENCE           MW2COOP_LOOKS_TITLE
+LANG_ENGLISH        "Fitting room"
+LANG_RUSSIAN        "Примерочная"
+
+REFERENCE           MW2COOP_LOOKS_PLAYER
+LANG_ENGLISH        "Player"
+LANG_RUSSIAN        "Игрок"
+
+REFERENCE           MW2COOP_LOOKS_READY
+LANG_ENGLISH        "Ready"
+LANG_RUSSIAN        "Готов"
+
+REFERENCE           MW2COOP_LOOKS_WAITING
+LANG_ENGLISH        "waiting for your partner"
+LANG_RUSSIAN        "ждём напарника"
+
+REFERENCE           MW2COOP_LOOKS_PARTNER_CHOOSING
+LANG_ENGLISH        "Your partner is choosing"
+LANG_RUSSIAN        "Напарник выбирает"
+
+REFERENCE           MW2COOP_LOOKS_PARTNER_READY
+LANG_ENGLISH        "Your partner is ready"
+LANG_RUSSIAN        "Напарник готов"
+
+REFERENCE           MW2COOP_LOOKS_KEY_ROW
+LANG_ENGLISH        "Row"
+LANG_RUSSIAN        "Строка"
+
+REFERENCE           MW2COOP_LOOKS_KEY_CHANGE
+LANG_ENGLISH        "Change"
+LANG_RUSSIAN        "Сменить"
+
+REFERENCE           MW2COOP_LOOKS_KEY_READY
+LANG_ENGLISH        "Done"
+LANG_RUSSIAN        "Готово"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_DESERT
+LANG_ENGLISH        "desert camo"
+LANG_RUSSIAN        "пустынный камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_WOODLAND
+LANG_ENGLISH        "woodland camo"
+LANG_RUSSIAN        "лесной камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_ARCTIC
+LANG_ENGLISH        "arctic camo"
+LANG_RUSSIAN        "арктический камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_DIGITAL
+LANG_ENGLISH        "digital camo"
+LANG_RUSSIAN        "цифровой камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_URBAN
+LANG_ENGLISH        "urban camo"
+LANG_RUSSIAN        "городской камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_WINTER
+LANG_ENGLISH        "winter camo"
+LANG_RUSSIAN        "зимний камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_RED_TIGER
+LANG_ENGLISH        "red tiger"
+LANG_RUSSIAN        "красный тигр"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_BLUE_TIGER
+LANG_ENGLISH        "blue tiger"
+LANG_RUSSIAN        "синий тигр"
+
+REFERENCE           MW2COOP_LOOKS_CAMO_FALL
+LANG_ENGLISH        "fall camo"
+LANG_RUSSIAN        "осенний камуфляж"
+
+REFERENCE           MW2COOP_LOOKS_HEAD
+LANG_ENGLISH        "Head"
+LANG_RUSSIAN        "Голова"
+
+REFERENCE           MW2COOP_LOOKS_BODY
+LANG_ENGLISH        "Body"
+LANG_RUSSIAN        "Тело"
+
+REFERENCE           MW2COOP_LOOKS_PRIMARY
+LANG_ENGLISH        "Primary weapon"
+LANG_RUSSIAN        "Основное оружие"
+
+REFERENCE           MW2COOP_LOOKS_SECONDARY
+LANG_ENGLISH        "Secondary weapon"
+LANG_RUSSIAN        "Второе оружие"
+
+REFERENCE           MW2COOP_LOOKS_OWN
+LANG_ENGLISH        "the mission's own"
+LANG_RUSSIAN        "как в миссии"

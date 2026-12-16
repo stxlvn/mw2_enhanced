@@ -3078,13 +3078,15 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 		static uint8_t *seen; // the row as first seen (access.c makes it again when the UI is reloaded)
 		static float ff_y, ff_cy;
 		static void *ff_float_exps, *ff_disabled_exp;
-		uint8_t *ff = NULL, *ready = NULL, *bledout = NULL;
+		uint8_t *ff = NULL, *ready = NULL, *bledout = NULL, *looks = NULL;
 		for (int i = 0; i < count; i++) {
 			const char *name = *(const char **)items[i];
 			if (name && !strcmp(name, "mw2coop_ff") && !ff)
 				ff = items[i];
 			if (name && !strcmp(name, "mw2coop_bledout") && !bledout)
 				bledout = items[i]; // (the If not revived row stays right under the friendly fire row)
+			if (name && !strcmp(name, "mw2coop_looks") && !looks)
+				looks = items[i]; // (the looks add-on's Change of looks row under that one: access.c)
 			if (name && !strcmp(name, "dont_selectdiff") && !ready)
 				ready = items[i];
 		}
@@ -3104,6 +3106,12 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 				*(void **)(bledout + ITEM_FLOAT_EXPS) = *(void **)(ff + ITEM_FLOAT_EXPS);
 				*(void **)(bledout + ITEM_DISABLED_EXP) = *(void **)(ff + ITEM_DISABLED_EXP);
 			}
+			if (looks) {
+				*(float *)(looks + ITEM_RECT_Y) = *(float *)(ff + ITEM_RECT_Y) + 2 * BUTTON_HEIGHT;
+				*(float *)(looks + ITEM_RECT_CLIENT_Y) = *(float *)(ff + ITEM_RECT_CLIENT_Y) + 2 * BUTTON_HEIGHT;
+				*(void **)(looks + ITEM_FLOAT_EXPS) = *(void **)(ff + ITEM_FLOAT_EXPS);
+				*(void **)(looks + ITEM_DISABLED_EXP) = *(void **)(ff + ITEM_DISABLED_EXP);
+			}
 		}
 	}
 	// the two difficulty rows of the console's split screen lobby (its menu_splitscreen_setup has a difficulty button for each player, each opening its own popup): in a campaign
@@ -3112,12 +3120,15 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 	// popmenu_specialops_splitscreen_difficulty_p1 / _p2)
 	{
 		uint8_t *ff = NULL, *diff = NULL;
+		int looks_row = 0; // (the looks add-on's Change of looks row is under If not revived: the difficulty rows one line lower)
 		static int diff_hidden; // the game's difficulty rows were hidden here: they come back for the next lobby (dont_selectdiff itself: update_texts)
 		const int hide_diff = split && spec_split;
 		for (int i = 0; i < count; i++) {
 			const char *name = *(const char **)items[i];
 			if (name && !strcmp(name, "mw2coop_ff") && !ff)
 				ff = items[i];
+			if (name && !strcmp(name, "mw2coop_looks"))
+				looks_row = 1;
 			if (name && !strcmp(name, "selectdiff") && !diff)
 				diff = items[i];
 			if (!name || (strcmp(name, "selectdiff") && strcmp(name, "dont_selectdiff")))
@@ -3151,7 +3162,7 @@ static void patch_split_lobby(uint8_t *menu, int spec_split)
 				continue;
 			uint32_t *flags = (uint32_t *)(row + ITEM_DYNAMIC_FLAGS);
 			uint8_t *above = spec_split ? diff : ff; // the row this one is placed from
-			const float step = (float)(spec_split ? pl : pl + 2) * BUTTON_HEIGHT; // (under the friendly fire row: the If not revived row first)
+			const float step = (float)(spec_split ? pl : pl + 2 + looks_row) * BUTTON_HEIGHT; // (under the friendly fire row: the If not revived row first)
 			if (split && above) {
 				const float y = *(float *)(above + ITEM_RECT_Y) + step, cy = *(float *)(above + ITEM_RECT_CLIENT_Y) + step;
 				*(float *)(row + ITEM_RECT_Y) = y;

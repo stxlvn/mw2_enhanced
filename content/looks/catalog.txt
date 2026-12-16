@@ -1,0 +1,313 @@
+# The looks add-on: every head and body of the game. Made by tools/make_looks_catalog.py.
+# kind<TAB>model<TAB>zone it is built from<TAB>English name<TAB>Russian name
+body	body_ally_arab_trn_assault_a	ending	Afghan army (training) A (1)	Афганская армия (учения) A (1)
+body	body_ally_arab_trn_smg_a	ending	Afghan army (training) A (2)	Афганская армия (учения) A (2)
+body	body_corpse_civ_male_a	arcadia	Civilian (dead): man A	Мирный житель (убитый): мужчина A
+body	body_city_civ_male_a	ending	Civilians (city): man A	Мирные жители (город): мужчина A
+body	body_slum_civ_male_aa_wht	favela	Civilians (favela): man (1)	Жители фавелы: мужчина (1)
+body	body_slum_civ_male_ab_wht	favela	Civilians (favela): man (2)	Жители фавелы: мужчина (2)
+body	body_slum_civ_male_ba_wht	favela	Civilians (favela): man (3)	Жители фавелы: мужчина (3)
+body	body_slum_civ_male_bb_wht	favela	Civilians (favela): man (4)	Жители фавелы: мужчина (4)
+body	body_slum_civ_male_aa	favela	Civilians (favela): man AA	Жители фавелы: мужчина AA
+body	body_slum_civ_male_ab	favela	Civilians (favela): man AB	Жители фавелы: мужчина AB
+body	body_slum_civ_male_ba	favela	Civilians (favela): man BA	Жители фавелы: мужчина BA
+body	body_slum_civ_male_bb	favela	Civilians (favela): man BB	Жители фавелы: мужчина BB
+body	body_urban_civ_male_aa	ending	Civilians (USA): man AA	Мирные жители (США): мужчина AA
+body	body_urban_civ_male_ab	ending	Civilians (USA): man AB	Мирные жители (США): мужчина AB
+body	body_urban_civ_male_ac	ending	Civilians (USA): man AC	Мирные жители (США): мужчина AC
+body	body_urban_civ_male_ba	ending	Civilians (USA): man BA	Мирные жители (США): мужчина BA
+body	body_urban_civ_male_bb	ending	Civilians (USA): man BB	Мирные жители (США): мужчина BB
+body	body_urban_civ_male_bc	ending	Civilians (USA): man BC	Мирные жители (США): мужчина BC
+body	body_urban_civ_female_a	ending	Civilians (USA): woman A	Мирные жители (США): женщина A
+body	body_urban_civ_female_b	ending	Civilians (USA): woman B	Мирные жители (США): женщина B
+body	body_opforce_fsb_assault_a	ending	FSB: assault A	ФСБ: штурмовик A
+body	body_opforce_fsb_shotgun	ending	FSB: shotgunner	ФСБ: с дробовиком
+body	body_opforce_fsb_smg	ending	FSB: SMG	ФСБ: автоматчик
+body	body_arctic_tf141_ghost	ending	Ghost (arctic)	Гоуст (Арктика)
+body	body_forest_tf141_ghost	ending	Ghost (forest)	Гоуст (лес)
+body	body_hero_seal_udt_ghost	ending	Ghost (SEAL diver)	Гоуст (боевой пловец)
+body	body_hero_ghost_socom	ending	Ghost (SEAL)	Гоуст («морской котик»)
+body	body_forest_tf141_ghost_dmg	estate	Ghost (wounded)	Гоуст (раненый)
+body	body_complete_enemy_drone_a	gulag	Gulag drone A	Манекен («Гулаг») A
+body	body_complete_sp_juggernaut	ending	Juggernaut	Джаггернаут
+body	body_airport_com_a	ending	Makarov	Макаров
+body	body_airport_com_b	ending	Makarov's men (airport) B	Люди Макарова (аэропорт) B
+body	body_airport_com_c	ending	Makarov's men (airport) C	Люди Макарова (аэропорт) C
+body	body_airport_com_d	ending	Makarov's men (airport) D	Люди Макарова (аэропорт) D
+body	body_opforce_merc_assault_a	gulag	Mercenaries: assault A	Наёмники: штурмовик A
+body	body_opforce_merc_assault_b	gulag	Mercenaries: assault B	Наёмники: штурмовик B
+body	body_opforce_merc_assault_c	gulag	Mercenaries: assault C	Наёмники: штурмовик C
+body	body_opforce_merc_lmg_a	ending	Mercenaries: machine gunner A	Наёмники: пулемётчик A
+body	body_opforce_merc_lmg_b	ending	Mercenaries: machine gunner B	Наёмники: пулемётчик B
+body	body_opforce_merc_shotgun_a	gulag	Mercenaries: shotgunner A	Наёмники: с дробовиком A
+body	body_opforce_merc_shotgun_b	gulag	Mercenaries: shotgunner B	Наёмники: с дробовиком B
+body	body_opforce_merc_smg_a	gulag	Mercenaries: SMG A	Наёмники: автоматчик A
+body	body_opforce_merc_smg_b	gulag	Mercenaries: SMG B	Наёмники: автоматчик B
+body	body_opforce_merc_smg_c	boneyard	Mercenaries: SMG C	Наёмники: автоматчик C
+body	body_opforce_sniper_ghillie	ending	Mercenaries: sniper	Наёмники: снайпер
+body	body_militia_assault_aa_blk	ending	Militia (Brazil): assault (1)	Ополченцы (Бразилия): штурмовик (1)
+body	body_militia_assault_aa_wht	ending	Militia (Brazil): assault (2)	Ополченцы (Бразилия): штурмовик (2)
+body	body_militia_assault_ab_blk	ending	Militia (Brazil): assault (3)	Ополченцы (Бразилия): штурмовик (3)
+body	body_militia_assault_ac_blk	ending	Militia (Brazil): assault (4)	Ополченцы (Бразилия): штурмовик (4)
+body	body_militia_lmg_aa_blk	ending	Militia (Brazil): machine gunner (1)	Ополченцы (Бразилия): пулемётчик (1)
+body	body_militia_lmg_ab_blk	ending	Militia (Brazil): machine gunner (2)	Ополченцы (Бразилия): пулемётчик (2)
+body	body_militia_lmg_ac_blk	ending	Militia (Brazil): machine gunner (3)	Ополченцы (Бразилия): пулемётчик (3)
+body	body_militia_smg_aa_blk	ending	Militia (Brazil): SMG (1)	Ополченцы (Бразилия): автоматчик (1)
+body	body_militia_smg_aa_wht	ending	Militia (Brazil): SMG (2)	Ополченцы (Бразилия): автоматчик (2)
+body	body_militia_smg_ab_blk	ending	Militia (Brazil): SMG (3)	Ополченцы (Бразилия): автоматчик (3)
+body	body_militia_smg_ac_blk	ending	Militia (Brazil): SMG (4)	Ополченцы (Бразилия): автоматчик (4)
+body	body_seal_udt_assault_a	gulag	Navy SEALs (divers): assault A	«Морские котики» (пловцы): штурмовик A
+body	body_seal_udt_assault_b	oilrig	Navy SEALs (divers): assault B	«Морские котики» (пловцы): штурмовик B
+body	body_seal_udt_smg	gulag	Navy SEALs (divers): SMG	«Морские котики» (пловцы): автоматчик
+body	body_seal_soccom_assault_b_blk	favela	Navy SEALs: assault (1)	«Морские котики»: штурмовик (1)
+body	body_seal_soccom_assault_c_blk	ending	Navy SEALs: assault (2)	«Морские котики»: штурмовик (2)
+body	body_seal_soccom_assault_c	ending	Navy SEALs: assault C	«Морские котики»: штурмовик C
+body	body_seal_soccom_assault_d	ending	Navy SEALs: assault D	«Морские котики»: штурмовик D
+body	body_hero_nikolai	ending	Nikolai	Николай
+body	body_opforce_arab_assault_a	roadkill	OpFor (Middle East): assault A	Боевики (Ближний Восток): штурмовик A
+body	body_opforce_arab_lmg_a	roadkill	OpFor (Middle East): machine gunner A	Боевики (Ближний Восток): пулемётчик A
+body	body_opforce_arab_smg_a	roadkill	OpFor (Middle East): SMG A	Боевики (Ближний Восток): автоматчик A
+body	body_opforce_arab_unarmed_a	roadkill	OpFor (Middle East): unarmed A	Боевики (Ближний Восток): без оружия A
+body	body_black_flightsuit	ending	Pilot (black flight suit)	Пилот (чёрный лётный костюм)
+body	body_complete_sp_cobra_pilot_desert_velinda	oilrig	Pilot Velinda (desert)	Пилот Велинда (пустыня)
+body	body_complete_sp_cobra_pilot_woodland_velinda	gulag	Pilot Velinda (woodland)	Пилот Велинда (лес)
+body	body_complete_sp_cobra_pilot_desert_zack	oilrig	Pilot Zack (desert)	Пилот Зак (пустыня)
+body	body_complete_sp_cobra_pilot_woodland_zack	gulag	Pilot Zack (woodland)	Пилот Зак (лес)
+body	body_desert_tf141_zodiac	ending	Price (boat)	Прайс (лодка)
+body	body_desert_tf141_assault_a	ending	Price (desert)	Прайс (пустыня)
+body	body_complete_sp_usmc_ghillie_price	estate	Price (ghillie suit)	Прайс (маскхалат)
+body	body_hero_price_gulag	gulag	Price (Gulag)	Прайс («Гулаг»)
+body	body_vil_faust	favela	Rojas	Рохас
+body	body_vil_faust_beaten	favela_escape	Rojas (beaten)	Рохас (избитый)
+body	body_vil_faust_assist	favela	Rojas' assistant	Помощник Рохаса
+body	body_opforce_arctic_assault_a	ending	Russian army (arctic): assault A	Российская армия (Арктика): штурмовик A
+body	body_opforce_arctic_assault_b	ending	Russian army (arctic): assault B	Российская армия (Арктика): штурмовик B
+body	body_opforce_arctic_assault_c	ending	Russian army (arctic): assault C	Российская армия (Арктика): штурмовик C
+body	body_opforce_arctic_lmg	ending	Russian army (arctic): machine gunner	Российская армия (Арктика): пулемётчик
+body	body_opforce_arctic_lmg_b	ending	Russian army (arctic): machine gunner B	Российская армия (Арктика): пулемётчик B
+body	body_opforce_arctic_lmg_c	ending	Russian army (arctic): machine gunner C	Российская армия (Арктика): пулемётчик C
+body	body_opforce_arctic_sitter	cliffhanger	Russian army (arctic): seated	Российская армия (Арктика): сидящий
+body	body_opforce_arctic_shotgun	gulag	Russian army (arctic): shotgunner	Российская армия (Арктика): с дробовиком
+body	body_opforce_arctic_shotgun_b	gulag	Russian army (arctic): shotgunner B	Российская армия (Арктика): с дробовиком B
+body	body_opforce_arctic_shotgun_c	gulag	Russian army (arctic): shotgunner C	Российская армия (Арктика): с дробовиком C
+body	body_opforce_arctic_smg	ending	Russian army (arctic): SMG	Российская армия (Арктика): автоматчик
+body	body_opforce_arctic_smg_b	ending	Russian army (arctic): SMG B	Российская армия (Арктика): автоматчик B
+body	body_opforce_arctic_smg_c	ending	Russian army (arctic): SMG C	Российская армия (Арктика): автоматчик C
+body	body_sp_opforce_b	cliffhanger	Russian army B	Российская армия B
+body	body_sp_opforce_c	cliffhanger	Russian army C	Российская армия C
+body	body_sp_opforce_e	cliffhanger	Russian army E	Российская армия E
+body	body_sp_opforce_d	cliffhanger	Russian army: Collins D	Российская армия: Коллинз D
+body	body_sp_opforce_f	cliffhanger	Russian army: Derik F	Российская армия: Дерик F
+body	body_seal_udt_dive_a	ending	SEAL diver (cutscene): diver A	Боевой пловец (сцена): пловец A
+body	body_secret_service_assault_a	airport	Secret Service: assault A	Секретная служба: штурмовик A
+body	body_secret_service_shotgun	ending	Secret Service: shotgunner	Секретная служба: с дробовиком
+body	body_secret_service_smg	ending	Secret Service: SMG	Секретная служба: автоматчик
+body	body_shadow_co_assault	ending	Shadow Company: assault	Shadow Company: штурмовик
+body	body_shadow_co_lmg	ending	Shadow Company: machine gunner	Shadow Company: пулемётчик
+body	body_riot_udt	af_caves	Shadow Company: riot shield	Shadow Company: со щитом
+body	body_shadow_co_shotgun	ending	Shadow Company: shotgunner	Shadow Company: с дробовиком
+body	body_shadow_co_smg	ending	Shadow Company: SMG	Shadow Company: автоматчик
+body	body_vil_shepherd	ending	Shepherd (1)	Шепард (1)
+body	body_vil_shepherd_no_gun	ending	Shepherd (2)	Шепард (2)
+body	body_hero_soap_arctic	ending	Soap (arctic)	Соуп (Арктика)
+body	body_hero_seal_udt_soap	ending	Soap (SEAL diver)	Соуп (боевой пловец)
+body	body_hero_soap_socom	ending	Soap (SEAL)	Соуп («морской котик»)
+body	body_op_arctic_sniper	gulag	Spec Ops: arctic: sniper	Спецоперации: Арктика: снайпер
+body	body_op_miltia_sniper	ending	Spec Ops: militia: sniper	Спецоперации: ополченец: снайпер
+body	body_riot_op_airborne	gulag	Spec Ops: Ranger: riot shield	Спецоперации: рейнджер: со щитом
+body	body_op_airborne_sniper	ending	Spec Ops: Ranger: sniper	Спецоперации: рейнджер: снайпер
+body	body_tf141_assault_a	ending	Task Force 141 (arctic): assault A	Отряд 141 (Арктика): штурмовик A
+body	body_tf141_assault_b	ending	Task Force 141 (arctic): assault B	Отряд 141 (Арктика): штурмовик B
+body	body_tf141_lmg	contingency	Task Force 141 (arctic): machine gunner	Отряд 141 (Арктика): пулемётчик
+body	body_tf141_shotgun	ending	Task Force 141 (arctic): shotgunner	Отряд 141 (Арктика): с дробовиком
+body	body_desert_tf141_lmg	boneyard	Task Force 141 (desert): machine gunner	Отряд 141 (пустыня): пулемётчик
+body	body_forest_tf141_assault_a	ending	Task Force 141 (forest): assault A	Отряд 141 (лес): штурмовик A
+body	body_forest_tf141_assault_b	ending	Task Force 141 (forest): assault B	Отряд 141 (лес): штурмовик B
+body	body_forest_tf141_shotgun	ending	Task Force 141 (forest): shotgunner	Отряд 141 (лес): с дробовиком
+body	body_complete_sp_vip_pres	favela	The President	Президент
+body	body_airborne_assault_a	ending	US Army Rangers (desert): assault A	Рейнджеры армии США (пустыня): штурмовик A
+body	body_airborne_assault_b	ending	US Army Rangers (desert): assault B	Рейнджеры армии США (пустыня): штурмовик B
+body	body_airborne_assault_c	ending	US Army Rangers (desert): assault C	Рейнджеры армии США (пустыня): штурмовик C
+body	body_airborne_lmg	dcburning	US Army Rangers (desert): machine gunner	Рейнджеры армии США (пустыня): пулемётчик
+body	body_airborne_lmg_b	dcburning	US Army Rangers (desert): machine gunner B	Рейнджеры армии США (пустыня): пулемётчик B
+body	body_airborne_lmg_c	dcburning	US Army Rangers (desert): machine gunner C	Рейнджеры армии США (пустыня): пулемётчик C
+body	body_airborne_shotgun	gulag	US Army Rangers (desert): shotgunner	Рейнджеры армии США (пустыня): с дробовиком
+body	body_airborne_shotgun_b	gulag	US Army Rangers (desert): shotgunner B	Рейнджеры армии США (пустыня): с дробовиком B
+body	body_airborne_shotgun_c	gulag	US Army Rangers (desert): shotgunner C	Рейнджеры армии США (пустыня): с дробовиком C
+body	body_airborne_smg	ending	US Army Rangers (desert): SMG	Рейнджеры армии США (пустыня): автоматчик
+body	body_airborne_smg_b	ending	US Army Rangers (desert): SMG B	Рейнджеры армии США (пустыня): автоматчик B
+body	body_airborne_smg_c	ending	US Army Rangers (desert): SMG C	Рейнджеры армии США (пустыня): автоматчик C
+body	body_us_army_assault_a	ending	US Army Rangers: assault A	Рейнджеры армии США: штурмовик A
+body	body_us_army_assault_b	ending	US Army Rangers: assault B	Рейнджеры армии США: штурмовик B
+body	body_us_army_assault_c	ending	US Army Rangers: assault C	Рейнджеры армии США: штурмовик C
+body	body_us_army_casual_a_blk	ending	US Army Rangers: casual (1)	Рейнджеры армии США: без снаряжения (1)
+body	body_us_army_casual_a_wht	ending	US Army Rangers: casual (2)	Рейнджеры армии США: без снаряжения (2)
+body	body_us_army_lmg	ending	US Army Rangers: machine gunner	Рейнджеры армии США: пулемётчик
+body	body_us_army_lmg_b	arcadia	US Army Rangers: machine gunner B	Рейнджеры армии США: пулемётчик B
+body	body_us_army_lmg_c	arcadia	US Army Rangers: machine gunner C	Рейнджеры армии США: пулемётчик C
+body	body_us_army_riot	ending	US Army Rangers: riot shield	Рейнджеры армии США: со щитом
+body	body_us_army_shotgun	ending	US Army Rangers: shotgunner	Рейнджеры армии США: с дробовиком
+body	body_us_army_shotgun_b	ending	US Army Rangers: shotgunner B	Рейнджеры армии США: с дробовиком B
+body	body_us_army_shotgun_c	ending	US Army Rangers: shotgunner C	Рейнджеры армии США: с дробовиком C
+body	body_us_army_smg	roadkill	US Army Rangers: SMG	Рейнджеры армии США: автоматчик
+body	body_us_army_smg_b	roadkill	US Army Rangers: SMG B	Рейнджеры армии США: автоматчик B
+body	body_us_army_smg_c	roadkill	US Army Rangers: SMG C	Рейнджеры армии США: автоматчик C
+body	body_us_army_dmg_a_blk	dcburning	US Army Rangers: wounded (1)	Рейнджеры армии США: раненый (1)
+body	body_us_army_dmg_a_wht	dcburning	US Army Rangers: wounded (2)	Рейнджеры армии США: раненый (2)
+body	body_us_army_dmg_b_blk	dcburning	US Army Rangers: wounded (3)	Рейнджеры армии США: раненый (3)
+body	body_us_army_dmg_b_wht	dcburning	US Army Rangers: wounded (4)	Рейнджеры армии США: раненый (4)
+body	body_us_army_dmg_c_blk	dcburning	US Army Rangers: wounded (5)	Рейнджеры армии США: раненый (5)
+body	body_us_army_dmg_c_wht	dcburning	US Army Rangers: wounded (6)	Рейнджеры армии США: раненый (6)
+body	body_sp_usmc_force_a	cliffhanger	US Marines A	Морская пехота США A
+body	body_sp_usmc_force_b	cliffhanger	US Marines B	Морская пехота США B
+body	body_sp_usmc_force_c	cliffhanger	US Marines C	Морская пехота США C
+body	body_sp_usmc_at4	co_hunted	US Marines: AT4	Морская пехота США: с AT4
+body	body_sp_usmc_james	co_hunted	US Marines: James	Морская пехота США: Джеймс
+body	body_sp_usmc_ryan	co_hunted	US Marines: Ryan	Морская пехота США: Райан
+body	body_sp_usmc_zach	co_hunted	US Marines: Zach	Морская пехота США: Зак
+body	body_work_civ_male_a_bomb	ending	Workers: bomb vest (1)	Рабочие: с бомбой (1)
+body	body_work_civ_male_b_bomb	ending	Workers: bomb vest (2)	Рабочие: с бомбой (2)
+body	body_work_civ_male_c_bomb	ending	Workers: bomb vest (3)	Рабочие: с бомбой (3)
+body	body_work_civ_male_a	ending	Workers: hostage A	Рабочие: заложник A
+body	body_work_civ_male_b	ending	Workers: hostage B	Рабочие: заложник B
+body	body_work_civ_male_c	ending	Workers: hostage C	Рабочие: заложник C
+head	head_trn_arab_a	ending	Afghan army (training): head A	Афганская армия (учения): голова A
+head	head_trn_arab_b	ending	Afghan army (training): head B	Афганская армия (учения): голова B
+head	head_trn_arab_c	ending	Afghan army (training): head C	Афганская армия (учения): голова C
+head	head_trn_arab_d	ending	Afghan army (training): head D	Афганская армия (учения): голова D
+head	head_trn_arab_e	ending	Afghan army (training): head E	Афганская армия (учения): голова E
+head	head_trn_arab_f	ending	Afghan army (training): head F	Афганская армия (учения): голова F
+head	head_corpse_civ_male_a	arcadia	Civilian (dead): head A	Мирный житель (убитый): голова A
+head	head_slum_civ_male_a	favela	Civilians (favela): head A	Жители фавелы: голова A
+head	head_slum_civ_male_b	favela	Civilians (favela): head B	Жители фавелы: голова B
+head	head_slum_civ_male_c	favela	Civilians (favela): head C	Жители фавелы: голова C
+head	head_slum_civ_male_d	favela	Civilians (favela): head D	Жители фавелы: голова D
+head	head_slum_civ_male_e	favela	Civilians (favela): head E	Жители фавелы: голова E
+head	head_slum_civ_male_f	favela	Civilians (favela): head F	Жители фавелы: голова F
+head	head_slum_civ_male_g	favela	Civilians (favela): head G	Жители фавелы: голова G
+head	head_slum_civ_male_h	favela	Civilians (favela): head H	Жители фавелы: голова H
+head	head_urban_civ_female_a	ending	Civilians (USA): head A (1)	Мирные жители (США): голова A (1)
+head	head_urban_civ_male_a	ending	Civilians (USA): head A (2)	Мирные жители (США): голова A (2)
+head	head_urban_civ_female_b	ending	Civilians (USA): head B (1)	Мирные жители (США): голова B (1)
+head	head_urban_civ_male_b	ending	Civilians (USA): head B (2)	Мирные жители (США): голова B (2)
+head	head_urban_civ_male_c	ending	Civilians (USA): head C	Мирные жители (США): голова C
+head	head_urban_civ_male_d	ending	Civilians (USA): head D	Мирные жители (США): голова D
+head	head_hero_dunn	ending	Dunn: head	Данн: голова
+head	head_hero_foley	ending	Foley: head	Фоули: голова
+head	head_opforce_fsb_a	ending	FSB: head A	ФСБ: голова A
+head	head_opforce_fsb_b	ending	FSB: head B	ФСБ: голова B
+head	head_hero_ghost_arctic	ending	Ghost (arctic): head	Гоуст (Арктика): голова
+head	head_hero_ghost_forest	ending	Ghost (forest): head	Гоуст (лес): голова
+head	head_hero_ghost_udt	ending	Ghost (SEAL diver): head	Гоуст (боевой пловец): голова
+head	head_hero_ghost_soccom	ending	Ghost (SEAL): head	Гоуст («морской котик»): голова
+head	head_hero_ghost_forest_dmg	estate	Ghost (wounded): head	Гоуст (раненый): голова
+head	head_airport_b	ending	Makarov's men (airport): head B	Люди Макарова (аэропорт): голова B
+head	head_airport_d	ending	Makarov's men (airport): head D	Люди Макарова (аэропорт): голова D
+head	head_vil_makarov	ending	Makarov: head	Макаров: голова
+head	head_opforce_merc_b_hat	ending	Mercenaries: head (1)	Наёмники: голова (1)
+head	head_opforce_sniper_ghillie	ending	Mercenaries: head (2)	Наёмники: голова (2)
+head	head_opforce_merc_c	ending	Mercenaries: head C	Наёмники: голова C
+head	head_opforce_merc_d	ending	Mercenaries: head D	Наёмники: голова D
+head	head_opforce_merc_e	ending	Mercenaries: head E	Наёмники: голова E
+head	head_opforce_merc_f	ending	Mercenaries: head F	Наёмники: голова F
+head	head_militia_ba_blk	ending	Militia (Brazil): head (1)	Ополченцы (Бразилия): голова (1)
+head	head_militia_bb_blk_hat	ending	Militia (Brazil): head (2)	Ополченцы (Бразилия): голова (2)
+head	head_militia_bc_blk	ending	Militia (Brazil): head (3)	Ополченцы (Бразилия): голова (3)
+head	head_militia_bd_blk	ending	Militia (Brazil): head (4)	Ополченцы (Бразилия): голова (4)
+head	head_seal_udt_a	gulag	Navy SEALs (divers): head A	«Морские котики» (пловцы): голова A
+head	head_seal_udt_c	gulag	Navy SEALs (divers): head C	«Морские котики» (пловцы): голова C
+head	head_seal_udt_d	gulag	Navy SEALs (divers): head D	«Морские котики» (пловцы): голова D
+head	head_seal_udt_e	gulag	Navy SEALs (divers): head E	«Морские котики» (пловцы): голова E
+head	head_seal_soccom_a	ending	Navy SEALs: head A	«Морские котики»: голова A
+head	head_seal_soccom_b	favela	Navy SEALs: head B	«Морские котики»: голова B
+head	head_seal_soccom_ba	ending	Navy SEALs: head BA	«Морские котики»: голова BA
+head	head_seal_soccom_c	favela	Navy SEALs: head C	«Морские котики»: голова C
+head	head_seal_soccom_ca	ending	Navy SEALs: head CA	«Морские котики»: голова CA
+head	head_hero_nikolai	ending	Nikolai: head	Николай: голова
+head	head_opforce_arab_d_hat	roadkill	OpFor (Middle East): head	Боевики (Ближний Восток): голова
+head	head_opforce_arab_a	roadkill	OpFor (Middle East): head A	Боевики (Ближний Восток): голова A
+head	head_opforce_arab_b	roadkill	OpFor (Middle East): head B	Боевики (Ближний Восток): голова B
+head	head_opforce_arab_c	roadkill	OpFor (Middle East): head C	Боевики (Ближний Восток): голова C
+head	head_opforce_arab_e	roadkill	OpFor (Middle East): head E	Боевики (Ближний Восток): голова E
+head	head_hero_price_arctic	ending	Price (arctic): head	Прайс (Арктика): голова
+head	head_hero_price_desert	ending	Price (desert): head	Прайс (пустыня): голова
+head	head_hero_price_gulag	gulag	Price (Gulag): head	Прайс («Гулаг»): голова
+head	head_vil_faust_beaten	favela_escape	Rojas (beaten): head	Рохас (избитый): голова
+head	head_vil_faust_assist	favela	Rojas' assistant: head	Помощник Рохаса: голова
+head	head_vil_faust	favela	Rojas: head	Рохас: голова
+head	head_opforce_arctic_a	ending	Russian army (arctic): head A	Российская армия (Арктика): голова A
+head	head_opforce_arctic_b	ending	Russian army (arctic): head B	Российская армия (Арктика): голова B
+head	head_opforce_arctic_c	ending	Russian army (arctic): head C	Российская армия (Арктика): голова C
+head	head_opforce_arctic_d	ending	Russian army (arctic): head D	Российская армия (Арктика): голова D
+head	head_sp_opforce_3hole_ski_mask_body_b	cliffhanger	Russian army: head B	Российская армия: голова B
+head	head_sp_opforce_david_beanie_body_c	cliffhanger	Russian army: head C (1)	Российская армия: голова C (1)
+head	head_sp_opforce_geoff_headset_body_c	cliffhanger	Russian army: head C (2)	Российская армия: голова C (2)
+head	head_sp_opforce_collins_headset_body_d	cliffhanger	Russian army: head D (1)	Российская армия: голова D (1)
+head	head_sp_opforce_fullwrap_body_d	cliffhanger	Russian army: head D (2)	Российская армия: голова D (2)
+head	head_sp_opforce_justin_beanie_body_e	cliffhanger	Russian army: head E	Российская армия: голова E
+head	head_sp_opforce_derik_body_f	cliffhanger	Russian army: head F (1)	Российская армия: голова F (1)
+head	head_sp_opforce_gas_mask_body_f	cliffhanger	Russian army: head F (2)	Российская армия: голова F (2)
+head	head_secret_service_a	ending	Secret Service: head A	Секретная служба: голова A
+head	head_secret_service_b	ending	Secret Service: head B	Секретная служба: голова B
+head	head_secret_service_c	ending	Secret Service: head C	Секретная служба: голова C
+head	head_riot_udt	af_caves	Shadow Company: head	Shadow Company: голова
+head	head_shadow_co_b	ending	Shadow Company: head B	Shadow Company: голова B
+head	head_shadow_co_c	ending	Shadow Company: head C	Shadow Company: голова C
+head	head_vil_shepherd	ending	Shepherd: head	Шепард: голова
+head	head_hero_soap_arctic	ending	Soap (arctic): head	Соуп (Арктика): голова
+head	head_hero_soap_udt	ending	Soap (SEAL diver): head	Соуп (боевой пловец): голова
+head	head_hero_soap_soccom_a	ending	Soap (SEAL): head	Соуп («морской котик»): голова
+head	head_op_arctic_sniper	gulag	Spec Ops: arctic: head	Спецоперации: Арктика: голова
+head	head_op_militia_sniper	ending	Spec Ops: militia: head	Спецоперации: ополченец: голова
+head	head_op_airborne_sniper	ending	Spec Ops: Ranger: head (1)	Спецоперации: рейнджер: голова (1)
+head	head_riot_op_airborne	gulag	Spec Ops: Ranger: head (2)	Спецоперации: рейнджер: голова (2)
+head	head_tf141_arctic_a	ending	Task Force 141 (arctic): head A	Отряд 141 (Арктика): голова A
+head	head_tf141_arctic_b	ending	Task Force 141 (arctic): head B	Отряд 141 (Арктика): голова B
+head	head_tf141_arctic_c	ending	Task Force 141 (arctic): head C	Отряд 141 (Арктика): голова C
+head	head_tf141_arctic_d	ending	Task Force 141 (arctic): head D	Отряд 141 (Арктика): голова D
+head	head_tf141_desert_a	boneyard	Task Force 141 (desert): head A	Отряд 141 (пустыня): голова A
+head	head_tf141_desert_b	boneyard	Task Force 141 (desert): head B	Отряд 141 (пустыня): голова B
+head	head_tf141_desert_c	boneyard	Task Force 141 (desert): head C	Отряд 141 (пустыня): голова C
+head	head_tf141_desert_d	boneyard	Task Force 141 (desert): head D	Отряд 141 (пустыня): голова D
+head	head_tf141_forest_a	ending	Task Force 141 (forest): head A	Отряд 141 (лес): голова A
+head	head_tf141_forest_b	ending	Task Force 141 (forest): head B	Отряд 141 (лес): голова B
+head	head_tf141_forest_c	ending	Task Force 141 (forest): head C	Отряд 141 (лес): голова C
+head	head_tf141_forest_d	ending	Task Force 141 (forest): head D	Отряд 141 (лес): голова D
+head	head_airborne_a	ending	US Army Rangers (desert): head A (1)	Рейнджеры армии США (пустыня): голова A (1)
+head	head_airport_a	ending	US Army Rangers (desert): head A (2)	Рейнджеры армии США (пустыня): голова A (2)
+head	head_airborne_b	ending	US Army Rangers (desert): head B	Рейнджеры армии США (пустыня): голова B
+head	head_airborne_c	ending	US Army Rangers (desert): head C	Рейнджеры армии США (пустыня): голова C
+head	head_airborne_d	ending	US Army Rangers (desert): head D	Рейнджеры армии США (пустыня): голова D
+head	head_airborne_e	ending	US Army Rangers (desert): head E	Рейнджеры армии США (пустыня): голова E
+head	head_army_b_casual_wht	ending	US Army Rangers: head (1)	Рейнджеры армии США: голова (1)
+head	head_army_b_dmg_a_wht	dcburning	US Army Rangers: head (2)	Рейнджеры армии США: голова (2)
+head	head_army_b_dmg_b_wht	dcburning	US Army Rangers: head (3)	Рейнджеры армии США: голова (3)
+head	head_army_b_dmg_c_wht	dcburning	US Army Rangers: head (4)	Рейнджеры армии США: голова (4)
+head	head_army_c_dmg_a_blk	dcburning	US Army Rangers: head (5)	Рейнджеры армии США: голова (5)
+head	head_army_c_dmg_b_blk	dcburning	US Army Rangers: head (6)	Рейнджеры армии США: голова (6)
+head	head_army_c_dmg_c_blk	dcburning	US Army Rangers: head (7)	Рейнджеры армии США: голова (7)
+head	head_army_d_casual_wht	ending	US Army Rangers: head (8)	Рейнджеры армии США: голова (8)
+head	head_army_d_dmg_a_wht	dcburning	US Army Rangers: head (9)	Рейнджеры армии США: голова (9)
+head	head_army_d_dmg_b_wht	dcburning	US Army Rangers: head (10)	Рейнджеры армии США: голова (10)
+head	head_army_d_dmg_c_wht	dcburning	US Army Rangers: head (11)	Рейнджеры армии США: голова (11)
+head	head_army_welder	trainer	US Army Rangers: head (12)	Рейнджеры армии США: голова (12)
+head	head_us_army_a	ending	US Army Rangers: head A	Рейнджеры армии США: голова A
+head	head_us_army_b	ending	US Army Rangers: head B	Рейнджеры армии США: голова B
+head	head_us_army_c	ending	US Army Rangers: head C	Рейнджеры армии США: голова C
+head	head_us_army_d	ending	US Army Rangers: head D	Рейнджеры армии США: голова D
+head	head_us_army_f	ending	US Army Rangers: head F	Рейнджеры армии США: голова F
+head	head_sp_usmc_force_chad	cliffhanger	US Marines: head (1)	Морская пехота США: голова (1)
+head	head_sp_usmc_force_nomex	cliffhanger	US Marines: head (2)	Морская пехота США: голова (2)
+head	head_sp_usmc_james_james_body	co_hunted	US Marines: head (3)	Морская пехота США: голова (3)
+head	head_sp_usmc_ryan_ryan_body	co_hunted	US Marines: head (4)	Морская пехота США: голова (4)
+head	head_sp_usmc_sami_goggles_zach_body	co_hunted	US Marines: head (5)	Морская пехота США: голова (5)
+head	head_sp_usmc_sami_zach_body	co_hunted	US Marines: head (6)	Морская пехота США: голова (6)
+head	head_sp_usmc_zach_zach_body	co_hunted	US Marines: head (7)	Морская пехота США: голова (7)
+head	head_sp_usmc_zach_zach_body_goggles	co_hunted	US Marines: head (8)	Морская пехота США: голова (8)
+head	head_work_civ_male_a_hostage	ending	Workers: head (1)	Рабочие: голова (1)
+head	head_work_civ_male_b_hostage	ending	Workers: head (2)	Рабочие: голова (2)
+head	head_work_civ_male_c_hostage	ending	Workers: head (3)	Рабочие: голова (3)
+head	head_work_civ_welder	cliffhanger	Workers: head (4)	Рабочие: голова (4)
+head	head_work_civ_male_a	oilrig	Workers: head A	Рабочие: голова A
+head	head_work_civ_male_b	oilrig	Workers: head B	Рабочие: голова B
+head	head_work_civ_male_c	oilrig	Workers: head C	Рабочие: голова C
