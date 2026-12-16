@@ -72,7 +72,8 @@
 //   dualfire2 - the same face to face, 200 units apart, each aiming 25 degrees past the other, a frame at every step (df-<phase>-<step>, mw2coop_qa_shot)
 //   looksmenu - (any co-op level; the looks add-on with its own zones built) the fitting room at the mission's start (maps\_mw2coop_looks): player 1
 //              moves its menu with real key presses, player 2's choice is set by the scenario; frames lm-<step>; at the end both can move again
-//   lookshop - (split screen or pair on Trainer; the looks add-on, mw2coop_looks_qa menu) the room's choice at the first mission is worn from the start of the next
+//   lookshop - (split screen or pair; the looks add-on, mw2coop_looks_qa menu) the room's choice at the first mission is worn from the start of the next;
+//              started on Trainer (no room there): the room is at the next mission instead, in a once a session game too
 //   looksroom - (any co-op level; the looks add-on with its own zones built) the fitting room experiment: a mannequin in front of each player wearing his
 //              co-op body and head, then one look after another through the dvar mw2coop_looks_wear (src/looks.c wears them live): frames lr-<n>
 //   museumlook - (ending, the lobby's Museum: "set mw2coop_museum 1", native split) Vlad's clip of 2026-11-30: parts of a half showed another place (seams, the snow
@@ -10598,12 +10599,42 @@ lookshop()
 		report( "lookshop: done" );
 		return;
 	}
+	if ( phase.size == 2 && phase[ 0 ] == "trainer" )	// the mission after Trainer: its room (at the start, or later for a linked start)
+	{
+		SetDvar( "mw2coop_qa_phase", "done" );
+		for ( t = 0; t < 30 && !( flag_exist( "mw2coop_looks_done" ) && flag( "mw2coop_looks_done" ) ) && !isdefined( level.mw2coop_looks_open_at ); t += 0.25 )
+			wait 0.25;
+		wait 1;
+		mode = GetDvar( "mw2coop_looks_mode" );
+		late = isdefined( level.mw2coop_looks_late ) && level.mw2coop_looks_late;
+		room = isdefined( level.mw2coop_looks_open_at ) || late;
+		when = "";
+		if ( late )
+			when = ", later: a linked start";
+		check( room && ( mode == phase[ 1 ] || ( phase[ 1 ] == "1" && mode == "3" ) ), "lookshop: " + level.script + ": the room is at the mission after Trainer (mode "
+			+ mode + ", Trainer's " + phase[ 1 ] + when + ")" );
+		qa_shot( "lookshop-next" );
+		report( "lookshop: done" );
+		return;
+	}
 	if ( GetDvar( "mw2coop_qa_phase" ) != "" )
 		return;
 	// the room at this first mission: closed, or left out (the reason: maps\_mw2coop::state keeps only the last line of 250 ms), or left for later (a
 	// linked start: up to 2 minutes for it)
 	for ( t = 0; t < 240 && !isdefined( level.mw2coop_looks_closed ) && !( isdefined( level.mw2coop_looks_why ) && !isdefined( level.mw2coop_looks_late ) ); t += 0.05 )
 		wait 0.05;
+	if ( !isdefined( level.mw2coop_looks_closed ) && level.script == "trainer" )	// (owner, 2026-12-16: no room on Trainer)
+	{
+		mode = GetDvar( "mw2coop_looks_mode" );
+		check( isdefined( level.mw2coop_looks_why ) && mode != "3", "lookshop: trainer: no room here, the once a session room kept for the next mission (mode " + mode + ")" );
+		SetDvar( "mw2coop_qa_phase", "trainer_" + mode );
+		report( "lookshop: trainer: the mission is completed in 3 s" );
+		wait 3;
+		maps\_mw2coop::mission_complete();
+		wait 60;
+		report( "lookshop: still here after 60 s (the next mission did not start)" );
+		return;
+	}
 	if ( !isdefined( level.mw2coop_looks_closed ) )
 	{
 		why = "not opened in 4 minutes";

@@ -135,6 +135,15 @@ room()
 		flag_set( "mw2coop_looks_done" );
 		return;
 	}
+	// S.S.D.D. (owner, 2026-12-16: "На тренировке и не нужна примерочная"): no room. The players wear the choice kept from before (the split screen's;
+	// a network game's first mission: the mission's own), and a "once a session" game keeps its room for the next mission (the mode stays "1")
+	if ( level.script == "trainer" )
+	{
+		level.mw2coop_looks_why = "S.S.D.D. has no fitting room (once a session: it opens at the next mission)";
+		maps\_mw2coop::state( "looks: the fitting room is left out: " + level.mw2coop_looks_why );
+		flag_set( "mw2coop_looks_done" );
+		return;
+	}
 	if ( GetDvar( "mw2coop_looks_room" ) == "0" )	// (QA: the saved choice only)
 	{
 		flag_set( "mw2coop_looks_done" );
