@@ -3,7 +3,7 @@
 # the fonts (SIL OFL, with their licenses), the firewall helper script and INSTALL.txt, ready to copy into the game folder.
 # Usage: tools/make_release.sh <version> [x86]   e.g. tools/make_release.sh v0.2.0-alpha
 #   x86:  the experimental archive for the older 32-bit game (build/x86/winmm.dll, INSTALL-x86.txt)
-# Output: dist/mw2coop-<version>[-x86].zip and its .sha256
+# Output: dist/mw2coop-<version>[-x86].zip; its SHA-256 is printed (no .sha256 file beside it: owner, 2026-12-16; GitHub gives each release file's SHA-256, and the in-game updater checks the archive against it, src/update.c)
 set -e
 cd "$(dirname "$0")/.."
 VERSION=${1:?version, e.g. v0.2.0-alpha}
@@ -20,7 +20,7 @@ if grep -a -q -i -E -e '[a-z]:[\\/]users[\\/]' -e '/home/' -e '\.pdb' $DLL; then
 	echo "release winmm.dll contains local paths or a pdb name"; exit 1
 fi
 OUT=dist/mw2coop-$NAME
-rm -rf "$OUT" "$OUT.zip"
+rm -rf "$OUT" "$OUT.zip" "$OUT.zip.sha256"
 mkdir -p "$OUT/mw2coop"
 cp $DLL "$OUT/winmm.dll"
 cp -r content/scripts content/patches content/fonts "$OUT/mw2coop/"
@@ -67,5 +67,5 @@ with zipfile.ZipFile(root + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
             p = os.path.join(d, f)
             z.write(p, os.path.relpath(p, root))
 " "mw2coop-$NAME" )
-( cd dist && sha256sum "mw2coop-$NAME.zip" > "mw2coop-$NAME.zip.sha256" && cat "mw2coop-$NAME.zip.sha256" )
+echo "mw2coop-$NAME.zip sha256: $(sha256sum "$OUT.zip" | cut -d' ' -f1)"
 echo "winmm.dll sha256: $(sha256sum $DLL | cut -d' ' -f1)"

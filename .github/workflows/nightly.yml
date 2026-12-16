@@ -107,7 +107,7 @@ jobs:
           sh tools/make_release.sh "$version" x86
           sh tools/make_dlss_archive.sh "$version"
           sh tools/make_looks_archive.sh "$version"
-          ls -l dist/*.zip dist/*.sha256
+          ls -l dist/*.zip
 
       - name: Release notes
         if: steps.moved.outputs.build == 'true'
@@ -122,7 +122,7 @@ jobs:
             echo "- \`mw2coop-dlss-${VERSION}.zip\`: DLSS for the 64-bit game (GeForce RTX), the mod's bridge \`mw2coop\\dlss\\mw2coop_dlss.dll\` of this build; NVIDIA's \`nvngx_dlss.dll\` is not in it (INSTALL-DLSS.txt inside says where to get it), NVIDIA's terms are in NOTICE-DLSS.txt"
             echo "- \`mw2coop-looks-${VERSION}.zip\`: the character looks add-on for the 64-bit game (a fitting room at a mission's start: each player picks a head and a body from every character of the game, and the weapons), \`mw2coop\\looks\\catalog.txt\`; both PCs of a network game need it (INSTALL-LOOKS.txt inside)"
             echo
-            echo "SHA-256 of each archive is in the \`.sha256\` file next to it."
+            echo "GitHub shows the SHA-256 of each archive next to it (no \`.sha256\` files: owner, 2026-12-16)."
             echo
             echo "### Changes not in a release yet"
             echo
@@ -137,7 +137,6 @@ jobs:
           name: ${{ env.VERSION }}
           path: |
             dist/*.zip
-            dist/*.sha256
           retention-days: 14
 
       - name: Replace the rolling "nightly" pre-release
@@ -151,4 +150,4 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes.md" \
             --prerelease \
             --target "${{ steps.moved.outputs.head }}" \
-            dist/*.zip dist/*.sha256
+            dist/*.zip

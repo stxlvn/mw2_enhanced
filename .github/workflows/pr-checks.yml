@@ -69,5 +69,4 @@ jobs:
           name: pr-${{ github.event.pull_request.number }}-build
           path: |
             dist/*.zip
-            dist/*.sha256
           retention-days: 14
