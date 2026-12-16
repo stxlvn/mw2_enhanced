@@ -1260,6 +1260,25 @@ static int script_weapon(const char *name)
 	return 0;
 }
 
+// a weapon's camouflage from its name (ak47_desert_reflex: desert), as the menu shows it; NULL: none
+static const char *camo_of(const char *name)
+{
+	static const char *const camos[][2] = {{"_desert", "MW2COOP_LOOKS_CAMO_DESERT"}, {"_woodland", "MW2COOP_LOOKS_CAMO_WOODLAND"},
+					       {"_arctic", "MW2COOP_LOOKS_CAMO_ARCTIC"}, {"_digital", "MW2COOP_LOOKS_CAMO_DIGITAL"},
+					       {"_urban", "MW2COOP_LOOKS_CAMO_URBAN"},   {"_winter", "MW2COOP_LOOKS_CAMO_WINTER"},
+					       {"_snow", "MW2COOP_LOOKS_CAMO_WINTER"},    {"_red_tiger", "MW2COOP_LOOKS_CAMO_RED_TIGER"},
+					       {"_blue_tiger", "MW2COOP_LOOKS_CAMO_BLUE_TIGER"}, {"_fall", "MW2COOP_LOOKS_CAMO_FALL"}};
+	for (size_t i = 0; i < sizeof(camos) / sizeof(camos[0]); i++) {
+		const char *at = strstr(name, camos[i][0]);
+		const size_t n = strlen(camos[i][0]);
+		if (at && (at[n] == 0 || at[n] == '_')) {
+			const char *t = localize_mod_text(camos[i][1]);
+			return t && t[0] ? t : camos[i][0] + 1;
+		}
+	}
+	return NULL;
+}
+
 static void weapons_publish(void)
 {
 	static weapon_found_t found[200];
@@ -1326,15 +1345,28 @@ static void weapons_publish(void)
 		len += snprintf(list + len, sizeof(list) - (size_t)len, "%s%s", len ? " " : "", found[i].name);
 		weapon_count++;
 	}
-	// two that show the same name (the camouflaged AK-47 and the plain one): each with its own name after it
+	// two that show the same name (the camouflaged AK-47 and the plain one): the camouflaged one with its camouflage after it ("AK-47, desert camo"), the
+	// plain one as it is; two that differ in something else, each with its own name after it
+	static char same_as[MAX_ROOM_WEAPONS][96];
 	for (int i = 0; i < weapon_count; i++)
+		lstrcpynA(same_as[i], weapon_shown[i], sizeof(same_as[0]));
+	for (int i = 0; i < weapon_count; i++) {
+		int twins = 0, twins_camo = 0;
 		for (int j = 0; j < weapon_count; j++)
-			if (i != j && !strcmp(weapon_shown[i], weapon_shown[j]) && !strstr(weapon_shown[i], " (")) {
-				char both[96];
-				snprintf(both, sizeof(both), "%s (%s)", weapon_shown[i], weapon_name[i]);
-				lstrcpynA(weapon_shown[i], both, sizeof(weapon_shown[0]));
-				break;
-			}
+			if (i != j && !strcmp(same_as[i], same_as[j]))
+				twins++, twins_camo += camo_of(weapon_name[j]) != NULL;
+		if (!twins)
+			continue;
+		const char *camo = camo_of(weapon_name[i]);
+		char both[96];
+		if (camo)
+			snprintf(both, sizeof(both), "%s, %s", same_as[i], camo);
+		else if (twins_camo == twins)
+			continue; // (the plain one of camouflaged twins)
+		else
+			snprintf(both, sizeof(both), "%s (%s)", same_as[i], weapon_name[i]);
+		lstrcpynA(weapon_shown[i], both, sizeof(weapon_shown[0]));
+	}
 	dvar_set_now("mw2coop_looks_w", list);
 	log_printf("looks: the room's weapons here: %d of the zones' %d weapons (%d others)%s: %s", weapon_count, all, other, weapon_count < n ? " (cut)" : "", list);
 }
@@ -1374,24 +1406,44 @@ static void game_name(int line, char *out, int size)
 		lstrcpynA(out, catalog[line].model, size);
 }
 
-// "^3> Head: Price (Gulag) <   ^712/144" (the chosen row in yellow). Rows 0 head, 1 body, 2 primary weapon, 3 secondary weapon.
-static void row_text(const seat_t *s, int row, char *out, int size)
+// a row's value ("Price (Gulag)", or the mission's own), its place in its list and the list's length. Rows 0 head, 1 body, 2 primary weapon, 3 secondary.
+static void row_value(const seat_t *s, int row, int weapons, char *out, int size, int *index, int *count)
 {
-	static const char *const labels[4] = {"MW2COOP_LOOKS_HEAD", "MW2COOP_LOOKS_BODY", "MW2COOP_LOOKS_PRIMARY", "MW2COOP_LOOKS_SECONDARY"};
-	static const char *const english[4] = {"Head", "Body", "Primary weapon", "Secondary weapon"};
 	const int idx = row == 0 ? s->head : row == 1 ? s->body : row == 2 ? s->prim : s->sec;
-	const int count = row == 0 ? head_count : row == 1 ? body_count : room_weapons;
-	const char *label = localize_mod_text(labels[row]);
-	char name[200];
-	if (idx <= 0) {
+	*count = row == 0 ? head_count : row == 1 ? body_count : weapons;
+	*index = idx > *count ? 0 : idx;
+	if (*index <= 0) {
 		const char *own = localize_mod_text("MW2COOP_LOOKS_OWN");
-		lstrcpynA(name, own ? own : "Mission's own", sizeof(name));
+		lstrcpynA(out, own ? own : "the mission's own", size);
 	} else if (row >= 2)
-		lstrcpynA(name, weapon_shown[idx - 1], sizeof(name));
+		lstrcpynA(out, weapon_shown[idx - 1], size);
 	else
-		game_name(row ? body_list[idx - 1] : head_list[idx - 1], name, sizeof(name));
-	const int on = s->row == row && s->state == 1;
-	snprintf(out, (size_t)size, "%s%s: %s%s   ^7%d/%d", on ? "^3> " : "^7", label ? label : english[row], name, on ? " <" : "", idx, count);
+		game_name(row ? body_list[idx - 1] : head_list[idx - 1], out, size);
+}
+
+// (looks_menu.c) a player's menu while his room is open: the rows as the level script and the DLL published them (mw2coop_looks_p1 / p2: set in the game
+// frame, the same on both PCs of a network game), the weapon rows as the room has them (none in a "once a session" game)
+int looks_menu_get(int seat, looks_menu_t *m)
+{
+	if (!active || seat < 0 || seat > 1)
+		return 0;
+	const seat_t s = seat_read(seat);
+	if (!s.ok || (s.state != 1 && s.state != 2))
+		return 0;
+	char mode[8] = "";
+	game_dvar_raw("mw2coop_looks_mode", mode, sizeof(mode));
+	const int weapons = mode[0] == '1' && !mode[1] ? 0 : weapon_count;
+	m->rows = weapons ? 4 : 2;
+	m->row = s.row >= 0 && s.row < m->rows ? s.row : 0;
+	m->state = s.state;
+	for (int r = 0; r < 4; r++) {
+		m->value[r][0] = 0, m->index[r] = m->count[r] = 0;
+		if (r < m->rows)
+			row_value(&s, r, weapons, m->value[r], sizeof(m->value[r]), &m->index[r], &m->count[r]);
+	}
+	const seat_t o = seat_read(1 - seat);
+	m->partner = o.ok && (o.state == 1 || o.state == 2) ? o.state : 0;
+	return 1;
 }
 
 // The kept choice, a line a player: "<head model or -> <body model or ->" (beside the own zones: no part of the mod's version). cache\choice.txt: the split
@@ -1712,10 +1764,35 @@ static DWORD WINAPI qa_menu(LPVOID unused);
 // than the usual one gets the usual one (1, or the split screen's 0.75 of the console: maps\_load, src/native.c) and the edges go; after it the level's
 // come back (its script time stood, so it set neither meanwhile). This PC's drawing alone: no game state, lockstep-safe.
 static float view_fovscale;
-static int view_fov_kept, view_mask_kept;
+static int view_fov_kept, view_mask_kept, view_2d_kept;
+// The game's own 2D (the compass, the ammo, the hud elements, the subtitles) is not drawn while the room is open (owner, 2026-12-16: the menu alone over
+// the picture): cg_draw2D off, on again after it, or at the next level when this one ended while held. Not when the player's config keeps the dvar
+// (archived: a game closed in the room would keep it off).
+static void view_2d(int on)
+{
+	dvar_t *d = game_find_dvar("cg_draw2D");
+	if (!d || d->type != DVAR_TYPE_BOOL) {
+		static int logged;
+		if (on && !logged++)
+			log_printf("looks: room: no cg_draw2D here: the game's own 2D stays while the room is open");
+		return;
+	}
+	if (on) {
+		if (d->current.enabled && !(d->flags & 1)) {
+			d->current.enabled = 0;
+			view_2d_kept = 1;
+		}
+		return;
+	}
+	if (view_2d_kept)
+		d->current.enabled = 1;
+	view_2d_kept = 0;
+}
+
 static void view_plain(int on)
 {
 	dvar_t *f = game_find_dvar("cg_fovscale"), *m = game_find_dvar("hud_gasMaskOverlay");
+	view_2d(on);
 	if (on) {
 		const float usual = native_split_active() ? 0.75f : 1.0f;
 		view_fov_kept = f && f->type == DVAR_TYPE_FLOAT && f->current.value < usual - 0.05f;
@@ -2020,9 +2097,6 @@ static DWORD WINAPI room_watch(LPVOID unused)
 		choice_dvar(saved, 1);
 		log_printf("looks: room: the last network game this PC hosted: %d %d, %d %d", saved[0], saved[1], saved[2], saved[3]);
 	}
-	static const char *const rows[8] = {"MW2COOP_LOOKS_ROW_H1", "MW2COOP_LOOKS_ROW_B1", "MW2COOP_LOOKS_ROW_P1", "MW2COOP_LOOKS_ROW_S1",
-					    "MW2COOP_LOOKS_ROW_H2", "MW2COOP_LOOKS_ROW_B2", "MW2COOP_LOOKS_ROW_P2", "MW2COOP_LOOKS_ROW_S2"};
-	static char shown[8][256];
 	seat_t last[2] = {{0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}};
 	for (;;) {
 		Sleep(40);
@@ -2030,25 +2104,7 @@ static DWORD WINAPI room_watch(LPVOID unused)
 		game_dvar_raw("sv_running", running, sizeof(running));
 		if (running[0] != '1')
 			continue;
-		seat_t seats[2] = {seat_read(0), seat_read(1)};
-		for (int n = 0; n < 2; n++) {
-			if (!seats[n].ok)
-				continue;
-			for (int row = 0; row < 4; row++) {
-				char text[256];
-				const char *wait = seats[n].state == 2 ? localize_mod_text("MW2COOP_LOOKS_WAIT") : NULL;
-				if (wait) // ready: "Ready. Waiting for your partner" in the head's row, the others empty
-					lstrcpynA(text, row ? " " : wait, sizeof(text));
-				else if (row >= 2 && !room_weapons)
-					lstrcpynA(text, " ", sizeof(text));
-				else
-					row_text(&seats[n], row, text, sizeof(text));
-				if (strcmp(text, shown[n * 4 + row])) {
-					lstrcpynA(shown[n * 4 + row], text, sizeof(shown[0]));
-					localize_set_text(rows[n * 4 + row], text);
-				}
-			}
-		}
+		seat_t seats[2] = {seat_read(0), seat_read(1)}; // (the menu itself: looks_menu.c, over each player's view)
 		if (seats[0].ok && last[0].state && !seats[0].state) // the room closed: the choice is kept for the next missions
 			choice_save(seats, !native_split_active());
 		last[0] = seats[0], last[1] = seats[1];
@@ -2165,6 +2221,7 @@ void looks_level_begin(void)
 	if (!active)
 		return;
 	view_fov_kept = view_mask_kept = 0; // (a level that ended while held: the next sets its own view)
+	view_2d(0);
 	room_unload();
 	room_stage = 0;
 	room_have[0] = 0;

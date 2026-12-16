@@ -17,7 +17,7 @@
 // 1 + its index in mw2coop_looks_w, 0 the mission's own): this script publishes where it starts, and while the room is open the DLL moves it with the
 // players' own buttons (src/looks.c, room_tick: in the game frame, from the commands the server got, set at once there so that both PCs of a network game
 // read the same in the frames after). The DLL dresses the players' own copies of their co-op models in it (mw2coop_look_b0 ...: src/transplant.c) and
-// writes the menu's rows (the strings MW2COOP_LOOKS_ROW_H1 ... as the hud elements below draw them).
+// draws each player's menu over his view (src/looks_menu.c: the script time stands while the room is open, so no hud element here could follow it).
 //
 // The mission waits for the room (owner, 2026-12-15: "in that mod the scripts do not start until the fitting room is over"): the title (maps\_introscreen
 // patch: intro_wait) starts once it has closed, and while it is open the DLL holds the level: the script time stands (no waiting thread of the level
@@ -45,7 +45,6 @@ player_models( n, models )
 	if ( !flag_exist( "mw2coop_looks_done" ) )
 		flag_init( "mw2coop_looks_done" );	// (the room is over or will not open: the mission's title waits for it)
 	PrecacheModel( "tag_origin" );	// (the anchor that holds a player in the room)
-	PrecacheShader( "black" );	// (the menu's backing)
 	if ( !isdefined( level.mw2coop_looks_weapons ) )
 	{
 		// the room's weapons: registered now, while the level starts (a weapon is given later only if it was); the list is the zones' own, so each is there.
@@ -339,7 +338,6 @@ enter( n, place )
 			poses[ pose ] Hide();
 	SetDvar( "mw2coop_looks_g" + ( n + 1 ), poses[ 0 ] GetEntityNumber() + " " + poses[ 1 ] GetEntityNumber() + " " + poses[ 2 ] GetEntityNumber() + " " + seen + " " + gun_model + " " + gun );
 	self.mw2coop_room_mannequins = poses;
-	self.mw2coop_room_hud = self menu_hud( n );
 	self.mw2coop_look_state = 1;
 	self publish( n );
 }
@@ -347,8 +345,6 @@ enter( n, place )
 // self: a player. Out of the room, back where he stood, as he was.
 leave( n )
 {
-	foreach ( h in self.mw2coop_room_hud )
-		h Destroy();
 	foreach ( m in self.mw2coop_room_mannequins )
 		m Delete();
 	SetDvar( "mw2coop_looks_g" + ( n + 1 ), "" );
@@ -697,87 +693,3 @@ triggers_on()
 	level.mw2coop_looks_triggers = undefined;
 }
 
-// self: a player. The menu at the left of his view: the title, the head's row, the body's row, the weapon rows (with weapons here), the keys.
-menu_hud( n )
-{
-	hud = [];
-	texts = [];
-	ys = [];
-	scales = [];
-	texts[ 0 ] = &"MW2COOP_LOOKS_TITLE";
-	if ( n == 0 )
-	{
-		texts[ 1 ] = &"MW2COOP_LOOKS_ROW_H1";
-		texts[ 2 ] = &"MW2COOP_LOOKS_ROW_B1";
-		texts[ 3 ] = &"MW2COOP_LOOKS_ROW_P1";
-		texts[ 4 ] = &"MW2COOP_LOOKS_ROW_S1";
-	}
-	else
-	{
-		texts[ 1 ] = &"MW2COOP_LOOKS_ROW_H2";
-		texts[ 2 ] = &"MW2COOP_LOOKS_ROW_B2";
-		texts[ 3 ] = &"MW2COOP_LOOKS_ROW_P2";
-		texts[ 4 ] = &"MW2COOP_LOOKS_ROW_S2";
-	}
-	texts[ 5 ] = &"MW2COOP_LOOKS_HINT";
-	weapons = isdefined( level.mw2coop_looks_weapons ) && level.mw2coop_looks_weapons.size > 0;
-	if ( weapons )
-	{
-		ys[ 0 ] = -104;
-		ys[ 1 ] = -62;
-		ys[ 2 ] = -32;
-		ys[ 3 ] = -2;
-		ys[ 4 ] = 28;
-		ys[ 5 ] = 70;
-	}
-	else
-	{
-		ys[ 0 ] = -78;
-		ys[ 1 ] = -36;
-		ys[ 2 ] = -4;
-		ys[ 5 ] = 40;
-	}
-	scales[ 0 ] = 2.4;
-	scales[ 1 ] = 1.9;
-	scales[ 2 ] = 1.9;
-	scales[ 3 ] = 1.9;
-	scales[ 4 ] = 1.9;
-	scales[ 5 ] = 1.5;
-	for ( i = 0; i < 6; i++ )
-	{
-		if ( !isdefined( ys[ i ] ) )
-			continue;
-		h = NewClientHudElem( self );
-		h.horzAlign = "left";
-		h.vertAlign = "middle";
-		h.alignX = "left";
-		h.alignY = "middle";
-		h.x = 34;
-		h.y = ys[ i ];
-		h.font = "default";
-		h.fontscale = scales[ i ];
-		h.alpha = 1;
-		h.sort = 1000;
-		h.hidewheninmenu = true;
-		h.hidewhendead = true;
-		h SetText( texts[ i ] );
-		hud[ i ] = h;
-	}
-	back = NewClientHudElem( self );	// a dark backing under the rows, so they read over any picture
-	back.horzAlign = "left";
-	back.vertAlign = "middle";
-	back.alignX = "left";
-	back.alignY = "middle";
-	back.x = 20;
-	back.y = -18;
-	back.sort = 999;
-	back.alpha = 0.55;
-	back.hidewheninmenu = true;
-	back.hidewhendead = true;
-	if ( weapons )
-		back SetShader( "black", 380, 210 );
-	else
-		back SetShader( "black", 380, 150 );
-	hud[ hud.size ] = back;
-	return hud;
-}

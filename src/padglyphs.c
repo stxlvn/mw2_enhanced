@@ -357,6 +357,16 @@ static unsigned binding1(intptr_t lc, const char *cmd, char *out)
 	return binding(1, lc, cmd, out);
 }
 
+int padglyphs_key(int local_client, const char *cmd, char *out, int size)
+{
+	char names[0x100];
+	memset(names, 0, sizeof(names));
+	if (!binding_original[0] || !cmd || size < 4 || !binding(0, local_client, cmd, names) || !names[0])
+		return 0;
+	lstrcpynA(out, names, size);
+	return 1;
+}
+
 // A text with its markers made pictures, into out (cap bytes). map (optional, one entry per output byte and one for the end) gives for each output byte the offset in the
 // text it came from. Returns the length, or -1 when the text did not fit.
 static int convert(const char *text, char *out, size_t cap, uint16_t *map)
