@@ -219,7 +219,7 @@ static struct {
 static int generation_now;
 
 // A player's own copy of his co-op body or head for the looks add-on (maps\_mw2coop_looks): "mw2coop_look_b0" / "_h0" / "_b1" / "_h1", the dvar of that name
-// holding the model it copies. Both players wear the same co-op models (coop_body_us_army), so each gets a copy that the fitting room dresses on its own. The
+// holding the model it copies; and of the level's first-person hands, "mw2coop_look_v0" / "_v1" (maps\_mw2coop_looks::hands_copies, the hands the loadout gave). Both players wear the same co-op models (coop_body_us_army), so each gets a copy that the fitting room dresses on its own. The
 // copy is made at the first lookup of its name in a level (the level script's PrecacheModel), in the XModel pool as the rider's (pool_entry); its "own" look is
 // always its model's as that is now (the level's transplant, Airport's crew, happens after the copy is made: look_follow).
 #define LOOK_PREFIX "mw2coop_look_"
@@ -227,14 +227,16 @@ static struct {
 	char name[24];
 	uint8_t *source, *model;
 	int worn; // wears a donor now (transplant_wear); else it follows its model
-} looks[4] = {{"mw2coop_look_b0", NULL, NULL, 0}, {"mw2coop_look_h0", NULL, NULL, 0}, {"mw2coop_look_b1", NULL, NULL, 0}, {"mw2coop_look_h1", NULL, NULL, 0}};
+} looks[] = {{"mw2coop_look_b0", NULL, NULL, 0}, {"mw2coop_look_h0", NULL, NULL, 0}, {"mw2coop_look_b1", NULL, NULL, 0}, {"mw2coop_look_h1", NULL, NULL, 0},
+	       {"mw2coop_look_v0", NULL, NULL, 0}, {"mw2coop_look_v1", NULL, NULL, 0}};
+#define LOOKS_N ((int)(sizeof(looks) / sizeof(looks[0])))
 
 static void look_follow(const uint8_t *target);
 static int worn_count;
 void transplant_new_level(void)
 {
 	worn_count = 0; // (the level's models are loaded again)
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < LOOKS_N; i++)
 		looks[i].source = looks[i].model = NULL, looks[i].worn = 0; // (the pools are filled again: made again at the next level's first lookup)
 	generation_now = (generation_now + 1) % GENERATIONS;
 	for (int i = 0; i < generations[generation_now].count; i++)
@@ -290,7 +292,7 @@ static int worn_count;
 
 static int look_index(const char *name)
 {
-	for (int i = 0; name && i < 4; i++)
+	for (int i = 0; name && i < LOOKS_N; i++)
 		if (strcmp(name, looks[i].name) == 0)
 			return i;
 	return -1;
@@ -298,7 +300,7 @@ static int look_index(const char *name)
 
 static int look_of(const uint8_t *model)
 {
-	for (int i = 0; model && i < 4; i++)
+	for (int i = 0; model && i < LOOKS_N; i++)
 		if (looks[i].model == model)
 			return i;
 	return -1;
@@ -318,10 +320,10 @@ static void look_mirror(int i)
 // from a checkpoint (src/saves.c map_cmd) is a new process whose level script ran no frame before the load, and the players' copies, loaded with the
 // checkpoint's entities, would find no model to copy: the default model. Without the add-on as well (a checkpoint made with it): the players then wear
 // their level's own models.
-static char look_source[4][64];
+static char look_source[LOOKS_N][64];
 void transplant_look_sources(const char *kept)
 {
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < LOOKS_N; i++) {
 		look_source[i][0] = 0;
 		char key[48];
 		snprintf(key, sizeof(key), "set %s \"", looks[i].name);
@@ -372,7 +374,7 @@ int transplant_look_made(const char *name)
 // the level's transplant dressed a model: the copies of it that wear nothing of their own follow
 static void look_follow(const uint8_t *target)
 {
-	for (int i = 0; i < 4; i++)
+	for (int i = 0; i < LOOKS_N; i++)
 		if (looks[i].model && looks[i].source == target && !looks[i].worn)
 			look_mirror(i);
 }

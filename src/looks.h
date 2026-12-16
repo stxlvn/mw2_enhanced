@@ -11,13 +11,15 @@ int looks_mode(void);                    // the lobby's Change of looks row (acc
 void looks_mode_set(int mode);           // (kept in mw2coop\looks\cache\mode.txt for the next games)
 
 // The fitting room's menu of a player (src/looks_menu.c draws it): what the room shows him while it is open
+#define LOOKS_MENU_ROWS 5
 typedef struct {
-	int rows;           // 2 (head, body) or 4 (and the weapons)
-	int row, state;     // the chosen row; 1 choosing, 2 ready
-	int partner;        // the other player's state: 0 none, 1 choosing, 2 ready
-	int index[4];       // each row's place in its list (0: the mission's own)
-	int count[4];       // each list's length
-	char value[4][200]; // each row's value (the game's code page)
+	int rows;                         // 2 (head, body), 3 (and the first-person hands), and two more with the weapons
+	int row, state;                   // the chosen row (of the rows shown); 1 choosing, 2 ready
+	int partner;                      // the other player's state: 0 none, 1 choosing, 2 ready
+	int kind[LOOKS_MENU_ROWS];        // what each row shown is: 0 head, 1 body, 2 hands, 3 primary weapon, 4 secondary
+	int index[LOOKS_MENU_ROWS];       // each row's place in its list (0: the mission's own)
+	int count[LOOKS_MENU_ROWS];       // each list's length
+	char value[LOOKS_MENU_ROWS][200]; // each row's value (the game's code page)
 } looks_menu_t;
 int looks_menu_get(int seat, looks_menu_t *m); // seat 0 player 1, 1 player 2; 0 when his room is not open (main thread)
 void looks_menu_draw(void);                    // native.c, after every cgame draw: the menu over this view (looks_menu.c, 64-bit)

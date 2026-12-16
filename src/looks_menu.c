@@ -1,6 +1,6 @@
 // The fitting room's menu (the looks add-on, src/looks.c), drawn by the DLL over each player's own view (owner, 2026-12-16: "Интерфейс примерочной
-// доделывай, чтобы по красоте все было"): a panel at the left of the view with the title and the player's number, a row for the head, the body and (with
-// weapons here) each weapon, the chosen row lit with its arrows, the place in the list, the partner's state, and the keys (a pad player's buttons as the
+// доделывай, чтобы по красоте все было"): a panel at the left of the view with the title and the player's number, a row for the head, the body, the
+// first-person hands (where the level has the players' copies of its hands) and (with weapons here) each weapon, the chosen row lit with its arrows, the place in the list, the partner's state, and the keys (a pad player's buttons as the
 // game's own hints show them, src/padglyphs.c). While the room is open the level is held and its script time stands, so the script's hud elements could not
 // follow the choice; this drawing is this PC's alone, no game state (lockstep-safe in a network game: each PC draws its own player's menu).
 // After every cgame draw (native.c cg_draw_hook, main thread): in the split screen once for each player's view, in a network game once for this PC's player.
@@ -245,7 +245,7 @@ static int menu_open(void)
 static struct {
 	DWORD open_at, last_at, nudge_at, ready_at;
 	float hl_y;
-	int row_was, nudge_dir, nudge_row, state_was, index_was[4];
+	int row_was, nudge_dir, nudge_row, state_was, index_was[LOOKS_MENU_ROWS];
 } st[2];
 
 #define ACC_R 1.0f // the accent: a warm amber (the game's own yellow, softer)
@@ -271,7 +271,7 @@ static void draw_menu(int seat, const looks_menu_t *m)
 	const DWORD now = GetTickCount();
 	if (!st[seat].open_at || now - st[seat].last_at > 1000) { // (a room just opened: the menu fades in, the light on its row)
 		st[seat].open_at = now, st[seat].hl_y = -1.0f, st[seat].row_was = m->row, st[seat].nudge_at = 0, st[seat].state_was = m->state, st[seat].ready_at = 0;
-		for (int r = 0; r < 4; r++)
+		for (int r = 0; r < LOOKS_MENU_ROWS; r++)
 			st[seat].index_was[r] = m->index[r];
 	}
 	const float dt = (float)(now - st[seat].last_at) / 1000.0f;
@@ -313,8 +313,8 @@ static void draw_menu(int seat, const looks_menu_t *m)
 	text(&f_bold, buf, right - width(&f_bold, buf, 14.0f * u), y0 + head_h * 0.5f + 5.0f * u, 14.0f * u, ACC_R, ACC_G, ACC_B, 1.0f);
 
 	// the rows: a label in capitals with the place in its list, the value under it; the chosen row lit, with its arrows
-	static const char *const labels[4] = {"MW2COOP_LOOKS_HEAD", "MW2COOP_LOOKS_BODY", "MW2COOP_LOOKS_PRIMARY", "MW2COOP_LOOKS_SECONDARY"};
-	static const char *const english[4] = {"Head", "Body", "Primary weapon", "Secondary weapon"};
+	static const char *const labels[5] = {"MW2COOP_LOOKS_HEAD", "MW2COOP_LOOKS_BODY", "MW2COOP_LOOKS_HANDS", "MW2COOP_LOOKS_PRIMARY", "MW2COOP_LOOKS_SECONDARY"};
+	static const char *const english[5] = {"Head", "Body", "First-person hands", "Primary weapon", "Secondary weapon"};
 	const float rows_y = y0 + head_h + pad, choosing = m->state == 1 ? 1.0f : 0.0f;
 	const float target = rows_y + m->row * row_h;
 	if (st[seat].hl_y < 0.0f)
@@ -328,7 +328,8 @@ static void draw_menu(int seat, const looks_menu_t *m)
 		const float top = rows_y + r * row_h;
 		const int on = r == m->row && choosing > 0.0f;
 		const float dim = m->state == 2 ? 0.5f : 1.0f;
-		lstrcpynA(buf, mod_text(labels[r], english[r]), sizeof(buf));
+		const int kind = m->kind[r] >= 0 && m->kind[r] < 5 ? m->kind[r] : 0;
+		lstrcpynA(buf, mod_text(labels[kind], english[kind]), sizeof(buf));
 		upper(buf);
 		if (on)
 			text(&f_bold, buf, tx, top + 21.0f * u, 13.0f * u, ACC_R, ACC_G, ACC_B, 1.0f);

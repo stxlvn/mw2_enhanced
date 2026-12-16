@@ -3,8 +3,8 @@ https://github.com/stxlvn/mw2_enhanced
 
 === По-русски ===
 
-Примерочная в начале миссии: каждый игрок выбирает голову и тело из всех персонажей игры, а в режиме
-«каждая миссия» ещё основное и второе оружие. Пока оба не нажали «Готово», миссия стоит. Работает в
+Примерочная в начале миссии: каждый игрок выбирает голову и тело из всех персонажей игры, руки от первого
+лица из снаряжения кампании, а в режиме «каждая миссия» ещё основное и второе оружие. Пока оба не нажали «Готово», миссия стоит. Работает в
 разделённом экране и в сетевой игре. Нужна 64-битная игра с модом той же версии (32-битной игре и
 iw4x-sp этот аддон не подходит).
 
@@ -20,7 +20,7 @@ mw2coop\mw2coop.log, начинающиеся с "looks:", говорят поч
 === English ===
 
 A fitting room at a mission's start: each player picks a head and a body from every character of the game,
-and with "each mission" also the primary and secondary weapons. The mission waits until both press Done. It
+first-person hands from the campaign's loadouts, and with "each mission" also the primary and secondary weapons. The mission waits until both press Done. It
 works in the split screen and in a network game. Needs the 64-bit game with the same version of the mod (the
 32-bit game and iw4x-sp cannot use this add-on).
 

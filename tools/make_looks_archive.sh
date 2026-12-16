@@ -10,15 +10,16 @@ set -e
 cd "$(dirname "$0")/.."
 VERSION=${1:?version, e.g. v1.8.0}
 CAT=content/looks/catalog.txt
-# every line: kind (head / body), the model, its zone, the English name, the Russian name (src/looks.c reads it so; tools/make_looks_catalog.py makes it)
+# every line: kind (head / body / hands), the model, its zone, the English name, the Russian name (src/looks.c reads it so; tools/make_looks_catalog.py makes it)
 python -I - "$CAT" <<'PY'
 import sys
 lines = open(sys.argv[1], 'rb').read().decode('utf-8').splitlines()
-bad = [i + 1 for i, l in enumerate(lines) if l and not l.startswith('#') and (len(l.split('\t')) != 5 or l.split('\t')[0] not in ('head', 'body'))]
+bad = [i + 1 for i, l in enumerate(lines) if l and not l.startswith('#') and (len(l.split('\t')) != 5 or l.split('\t')[0] not in ('head', 'body', 'hands'))]
 rows = [l for l in lines if l and not l.startswith('#')]
 if bad or len(rows) < 100:
     sys.exit('catalog.txt: %d lines, bad lines %s' % (len(rows), bad[:10]))
-print('catalog.txt: %d heads, %d bodies' % (sum(l.startswith('head\t') for l in rows), sum(l.startswith('body\t') for l in rows)))
+print('catalog.txt: %d heads, %d bodies, %d first-person hands' % (sum(l.startswith('head\t') for l in rows), sum(l.startswith('body\t') for l in rows),
+                                                              sum(l.startswith('hands\t') for l in rows)))
 PY
 # no local paths in what is published (the same check as tools/make_release.sh)
 if grep -a -q -i -E -e '[a-z]:[\\/]users[\\/]' -e '/home/' $CAT; then

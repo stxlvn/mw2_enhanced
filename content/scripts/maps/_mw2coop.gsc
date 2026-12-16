@@ -1109,12 +1109,19 @@ follow_first_weapon_switch()
 
 // Level loadouts (maps\_loadout) set first-person hands on level.player only. Without hands the
 // client's own player cannot draw a weapon: the engine raises "no viewmodel set" and drops the
-// co-op session. Player 2 always wears player 1's hands, also when a level changes them.
+// co-op session. Player 2 always wears player 1's hands, also when a level changes them; with the
+// looks add-on each player wears his own copy of them (maps\_mw2coop_looks::hands_for).
 sync_viewmodel()
 {
 	hands = level.player GetViewModel();
-	if ( hands != "" && level.player2 GetViewModel() != hands )
-		level.player2 SetViewModel( hands );
+	if ( hands == "" )
+		return;
+	foreach ( n, p in level.players )
+	{
+		want = maps\_mw2coop_looks::hands_for( n, hands );
+		if ( want != "" && p GetViewModel() != want )
+			p SetViewModel( want );
+	}
 }
 
 // Weapons each player's own scene takes and gives back (the Cliffhanger ice picks: the climb

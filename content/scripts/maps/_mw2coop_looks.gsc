@@ -2,9 +2,9 @@
 // co-op: each player stands before his own character, a menu at the left, and the character changes as the list moves).
 //
 // Only with the add-on (mw2coop\looks\catalog.txt): the DLL (src/looks.c) then sets
-//   mw2coop_looks_n      "<heads> <bodies>": the lengths of the two lists, each list's 0 the mission's own;
-//   mw2coop_looks_saved  "<head 1> <body 1> <head 2> <body 2>": the split screen's last choice (indexes);
-//   mw2coop_looks_net    "<head 1>_<body 1>_<head 2>_<body 2>": a network game's, the host's last one, which the client gets with the session's start
+//   mw2coop_looks_n      "<heads> <bodies> <hands>": the lengths of the lists, each list's 0 the mission's own;
+//   mw2coop_looks_saved  "<head 1> <body 1> <head 2> <body 2> <hands 1> <hands 2>": the split screen's last choice (indexes);
+//   mw2coop_looks_net    "<head 1>_<body 1>_<head 2>_<body 2>_<hands 1>_<hands 2>": a network game's, the host's last one, which the client gets with the session's start
 //                        (src/progress.c), and the room's choice at each mission after it (the same frames on both PCs give both the same).
 //   mw2coop_looks_w      "<weapon> <weapon> ...": the level's own player weapons (src/looks.c weapons_publish, before this script starts), the room's weapon
 //                        rows (owner, 2026-12-15: "the weapons", as the video's Primary Weapon / Secondary Weapon), precached here; the chosen ones are given
@@ -13,8 +13,9 @@
 //                        models, no room), "1" once a session (the room at the session's first mission; this script makes it "3" once it has been open, on
 //                        both PCs in the same frame, and the next missions keep the choice), "2" before each mission (also when empty: no lobby).
 // Without it they are empty and nothing here runs.
-// Each player's choice is in mw2coop_looks_p1 / p2, "<head> <body> <row> <state> <primary> <secondary>" (state 0 playing, 1 choosing, 2 ready; a weapon
-// 1 + its index in mw2coop_looks_w, 0 the mission's own): this script publishes where it starts, and while the room is open the DLL moves it with the
+// Each player's choice is in mw2coop_looks_p1 / p2, "<head> <body> <row> <state> <primary> <secondary> <hands>" (state 0 playing, 1 choosing, 2 ready;
+// the row 0 head, 1 body, 2 hands, 3 and 4 the weapons; a weapon 1 + its index in mw2coop_looks_w, 0 the mission's own; the first-person hands 1 + their
+// index in the catalog's hands, 0 the mission's own): this script publishes where it starts, and while the room is open the DLL moves it with the
 // players' own buttons (src/looks.c, room_tick: in the game frame, from the commands the server got, set at once there so that both PCs of a network game
 // read the same in the frames after). The DLL dresses the players' own copies of their co-op models in it (mw2coop_look_b0 ...: src/transplant.c) and
 // draws each player's menu over his view (src/looks_menu.c: the script time stands while the room is open, so no hud element here could follow it).
@@ -57,6 +58,7 @@ player_models( n, models )
 		foreach ( w in level.mw2coop_looks_weapons )
 			PrecacheItem( w );
 	}
+	SetDvar( "mw2coop_looks_hands", "0" );	// (hands_copies, later in the level's first frame)
 	body = "mw2coop_look_b" + n;
 	head = "mw2coop_look_h" + n;
 	SetDvar( body, models[ 0 ] );
@@ -65,6 +67,41 @@ player_models( n, models )
 	copies[ 0 ] = body;
 	copies[ 1 ] = head;
 	return copies;
+}
+
+// maps\_load patch, after maps\_loadout::init_loadout (the level's first frame: the precache is open): each player's own copy of the first-person hands
+// the loadout gave player 1, which the fitting room dresses (owner, 2026-12-16: "the hands seen in first person"); the DLL makes the copies at their
+// precache (src/transplant.c, the dvar of a copy's name holds the model it copies) and the room's hands row is there only with them (mw2coop_looks_hands).
+// Each player wears his own from now on (hands_for: maps\_mw2coop::sync_viewmodel, the boat's passenger).
+hands_copies()
+{
+	if ( !active() || !flag_exist( "mw2coop_looks_done" ) )
+		return;
+	hands = level.player GetViewModel();
+	if ( !isdefined( hands ) || hands == "" || IsSubStr( hands, "mw2coop_look_" ) )
+	{
+		maps\_mw2coop::state( "looks: no copies of the first-person hands: the loadout gave none" );
+		return;
+	}
+	for ( n = 0; n < 2; n++ )
+	{
+		SetDvar( "mw2coop_look_v" + n, hands );
+		PrecacheModel( "mw2coop_look_v" + n );
+	}
+	SetDvar( "mw2coop_looks_hands", "1" );
+	foreach ( n, p in level.players )
+		p SetViewModel( "mw2coop_look_v" + n );
+}
+
+// the first-person hands player n wears where the level gives the hands "hands" (a player's GetViewModel): his own copy for the hands it copies (the
+// loadout's), the level's for others (a scene's own hands); a copy given (another player's) stands for the hands it copies
+hands_for( n, hands )
+{
+	if ( IsSubStr( hands, "mw2coop_look_v" ) )
+		hands = GetDvar( hands );
+	if ( hands != "" && GetDvar( "mw2coop_looks_hands" ) == "1" && hands == GetDvar( "mw2coop_look_v" + n ) )
+		return "mw2coop_look_v" + n;
+	return hands;
 }
 
 // maps\_introscreen patch (introscreen_delay, after its two frame ends): the mission's title, and the level's intro with it, waits for the fitting room.
@@ -95,6 +132,9 @@ room()
 	level.mw2coop_looks_count = [];
 	level.mw2coop_looks_count[ 0 ] = int( counts[ 0 ] );	// heads
 	level.mw2coop_looks_count[ 1 ] = int( counts[ 1 ] );	// bodies
+	level.mw2coop_looks_count[ 2 ] = 1;	// first-person hands (the list's 0 the mission's own)
+	if ( counts.size > 2 )
+		level.mw2coop_looks_count[ 2 ] = int( counts[ 2 ] );
 	// one PC, both players: its last choice (IsSplitScreen() is true in the native split screen: src/native.c; the dvar mw2coop_native_split is not one
 	// co-op scripts may read). A network game: the host's last one, which the client got with the session's start, and the room's at each mission after
 	// (each PC's own file would part the two games)
@@ -120,6 +160,11 @@ room()
 				v = 0;
 			p.mw2coop_look[ row ] = v;
 		}
+		p.mw2coop_look_hands = 0;
+		if ( saved.size > 4 + n )
+			p.mw2coop_look_hands = int( saved[ 4 + n ] );
+		if ( p.mw2coop_look_hands < 0 || p.mw2coop_look_hands >= level.mw2coop_looks_count[ 2 ] )
+			p.mw2coop_look_hands = 0;
 		p.mw2coop_look_row = 0;
 		p.mw2coop_look_state = 0;
 		p publish( n );
@@ -212,6 +257,8 @@ open_room()
 		p enter( n, place );
 	SetDvar( "mw2coop_split_view", "1" );	// (a slam zoom level shows one picture until its intro, which comes after the room)
 	wait 0.25;	// the clients have the room's characters and its menu
+	foreach ( n, p in level.players )
+		p camera_tell( n );
 	level.mw2coop_looks_open_at = level.players[ 0 ].origin;	// (QA)
 	maps\_mw2coop::state( "looks: the fitting room opens at " + place.origin + " (" + place.why + "), " + moved + " triggers out of the way, the level held" );
 	level.mw2coop_looks_open = true;
@@ -254,7 +301,8 @@ start_wait()
 
 publish( n )
 {
-	SetDvar( "mw2coop_looks_p" + ( n + 1 ), self.mw2coop_look[ 0 ] + " " + self.mw2coop_look[ 1 ] + " " + self.mw2coop_look_row + " " + self.mw2coop_look_state );
+	SetDvar( "mw2coop_looks_p" + ( n + 1 ), self.mw2coop_look[ 0 ] + " " + self.mw2coop_look[ 1 ] + " " + self.mw2coop_look_row + " " + self.mw2coop_look_state + " 0 0 "
+		+ self.mw2coop_look_hands );
 }
 
 // self: a player. Into the room: his place in it, his character before him, held there (linked to an anchor with no room to turn: the DLL reads his
@@ -338,8 +386,24 @@ enter( n, place )
 			poses[ pose ] Hide();
 	SetDvar( "mw2coop_looks_g" + ( n + 1 ), poses[ 0 ] GetEntityNumber() + " " + poses[ 1 ] GetEntityNumber() + " " + poses[ 2 ] GetEntityNumber() + " " + seen + " " + gun_model + " " + gun );
 	self.mw2coop_room_mannequins = poses;
+	self.mw2coop_room_seen = seen;
+	// his own first-person hands, which the room's hands row shows him (a level that gave player 2 none yet: maps\_mw2coop::sync_viewmodel)
+	if ( GetDvar( "mw2coop_looks_hands" ) == "1" )
+		self SetViewModel( "mw2coop_look_v" + n );
 	self.mw2coop_look_state = 1;
 	self publish( n );
+}
+
+// self: a player in the room, his character before him. The DLL's camera (src/looks.c cam_read: the head row brings his view close to his character's
+// face) is told the anchor his view rides on, where it stands and looks, his eyes over it, and his character's eyes: "mw2coop_looks_c1" / _c2
+camera_tell( n )
+{
+	a = self.mw2coop_room_anchor;
+	m = self.mw2coop_room_mannequins[ self.mw2coop_room_seen ];
+	eyes = m GetTagOrigin( "tag_eye" );
+	eye = self GetEye();
+	SetDvar( "mw2coop_looks_c" + ( n + 1 ), a GetEntityNumber() + " " + a.origin[ 0 ] + " " + a.origin[ 1 ] + " " + a.origin[ 2 ] + " " + a.angles[ 0 ] + " " + a.angles[ 1 ] + " "
+		+ ( eye[ 2 ] - a.origin[ 2 ] ) + " " + eyes[ 0 ] + " " + eyes[ 1 ] + " " + eyes[ 2 ] );
 }
 
 // self: a player. Out of the room, back where he stood, as he was.
@@ -348,6 +412,7 @@ leave( n )
 	foreach ( m in self.mw2coop_room_mannequins )
 		m Delete();
 	SetDvar( "mw2coop_looks_g" + ( n + 1 ), "" );
+	SetDvar( "mw2coop_looks_c" + ( n + 1 ), "" );
 	self Unlink();
 	self.mw2coop_room_anchor Delete();
 	self SetOrigin( self.mw2coop_room_from );

@@ -1,4 +1,4 @@
-# The looks add-on: every head and body of the game. Made by tools/make_looks_catalog.py.
+# The looks add-on: every head, body and first-person hands of the game. Made by tools/make_looks_catalog.py.
 # kind<TAB>model<TAB>zone it is built from<TAB>English name<TAB>Russian name
 body	body_ally_arab_trn_assault_a	ending	Afghan army (training) A (1)	Афганская армия (учения) A (1)
 body	body_ally_arab_trn_smg_a	ending	Afghan army (training) A (2)	Афганская армия (учения) A (2)
@@ -311,3 +311,14 @@ head	head_work_civ_welder	cliffhanger	Workers: head (4)	Рабочие: голо
 head	head_work_civ_male_a	oilrig	Workers: head A	Рабочие: голова A
 head	head_work_civ_male_b	oilrig	Workers: head B	Рабочие: голова B
 head	head_work_civ_male_c	oilrig	Workers: head C	Рабочие: голова C
+hands	viewhands_airport	airport	Airport (undercover)	Аэропорт (под прикрытием)
+hands	viewhands_black_kit	so_showers_gulag	Black kit (Spec Ops)	Чёрная форма (спецоперации)
+hands	viewhands_udt	gulag	Navy SEALs (divers)	«Морские котики» (пловцы)
+hands	viewhands_sas_woodland	estate	SAS (woodland)	SAS (лес)
+hands	viewhands_marine_sniper	boneyard	Sniper (ghillie suit)	Снайпер (маскхалат)
+hands	viewhands_tf141	ending	Task Force 141	Отряд 141
+hands	viewhands_arctic	cliffhanger	Task Force 141 (arctic)	Отряд 141 (Арктика)
+hands	viewhands_tf141_favela	favela	Task Force 141 (favela)	Отряд 141 (фавела)
+hands	viewhands_us_army	ending	US Army Rangers	Рейнджеры армии США
+hands	viewhands_us_army_dmg	dcburning	US Army Rangers (wounded)	Рейнджеры армии США (раненый)
+hands	viewhands_usmc	favela	US Marines	Морская пехота США

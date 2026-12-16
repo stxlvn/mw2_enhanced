@@ -55,3 +55,17 @@ fontElem.foreground = true;
 fontElem.foreground = true;
 	fontElem.sort = 1.0078125;
 @@@ end
+
+5. The looks add-on: once the loadout has given player 1 his first-person hands (still the level's first
+   frame, the precache open), each player gets his own copy of them, which the fitting room dresses
+   (maps\_mw2coop_looks::hands_copies; nothing without the add-on).
+@@@ replace
+	maps\_loadout::init_loadout();
+
+	common_scripts\_destructible::init();
+@@@ with
+	maps\_loadout::init_loadout();
+	maps\_mw2coop_looks::hands_copies();
+
+	common_scripts\_destructible::init();
+@@@ end

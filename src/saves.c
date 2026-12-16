@@ -427,10 +427,10 @@ static uintptr_t (*commit_write_orig)(void *); // (32 bits: cdecl, the slot push
 // the snapshot too) and set again once G_LoadGame is done (g_load_hook). Lockstep: the same values on both PCs.
 // ui_deadquote and mw2coop_deadscreen: a failed mission's death quote and the mark that opened the dead screen (maps\_mw2coop::mission_failed, deadquote.c) go
 // back to the checkpoint's (none, or a hint the level set ahead), which closes the dead screen after "back to the last checkpoint".
-// mw2coop_look_b0 ...: the models the looks add-on's copies of the players' models copy (maps\_mw2coop_looks::player_models), which a continued session
-// needs before its load (map_cmd: transplant_look_sources), with or without the add-on now.
+// mw2coop_look_b0 ...: the models the looks add-on's copies of the players' models and first-person hands copy (maps\_mw2coop_looks::player_models,
+// hands_copies), which a continued session needs before its load (map_cmd: transplant_look_sources), with or without the add-on now.
 static const char *const kept_names[] = {"mw2coop_split_view", "mw2coop_hide_names", "mw2coop_ride", "mw2coop_fov_pilot", "ui_deadquote", "mw2coop_deadscreen",
-					  "mw2coop_look_b0", "mw2coop_look_h0", "mw2coop_look_b1", "mw2coop_look_h1"};
+					  "mw2coop_look_b0", "mw2coop_look_h0", "mw2coop_look_b1", "mw2coop_look_h1", "mw2coop_look_v0", "mw2coop_look_v1"};
 static char kept[1024]; // "set <name> \"<value>\"\n" for each, ready for the command buffer
 static void keep_dvars(void)
 {

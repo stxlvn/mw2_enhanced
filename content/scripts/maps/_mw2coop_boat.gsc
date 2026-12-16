@@ -288,7 +288,11 @@ sync_passenger_viewmodel( passenger )
 	hands = driver GetViewModel();
 	if ( hands == "" )
 		return false;
-	if ( passenger GetViewModel() != hands )
+	n = 0;	// (the looks add-on: his own copy of the driver's hands)
+	if ( passenger != level.player )
+		n = 1;
+	hands = maps\_mw2coop_looks::hands_for( n, hands );
+	if ( hands != "" && passenger GetViewModel() != hands )
 		passenger SetViewModel( hands );
 	return true;
 }

@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "game.h"
 #include "hook.h"
@@ -56,17 +57,17 @@ static int is_name(const char *s)
 	return 1;
 }
 
-// The catalog (mw2coop\looks\catalog.txt beside settings.ini, made by tools/make_looks_catalog.py): every head and body of the game, a line each: kind (head /
-// body), the model, the zone it is built from, its English and Russian names, tab-separated. Each model becomes an own zone, looks_<model>.ff in
+// The catalog (mw2coop\looks\catalog.txt beside settings.ini, made by tools/make_looks_catalog.py): every head, body and first-person hands of the game, a
+// line each: kind (head / body / hands), the model, the zone it is built from, its English and Russian names, tab-separated. Each model becomes an own zone, looks_<model>.ff in
 // mw2coop\looks\cache, the first time a level loads with the add-on (build_catalog).
 #define MAX_MODELS 512
 static struct {
 	char model[64], zone[32];
 	char en[96], ru[192]; // the names in the fitting room's menu (UTF-8)
 } catalog[MAX_MODELS];
-static int catalog_count, catalog_bodies;
-static short head_list[MAX_MODELS], body_list[MAX_MODELS]; // the fitting room's lists: catalog lines in their order (index 0 of each is the mission's own)
-static int head_count, body_count;
+static int catalog_count;
+static short head_list[MAX_MODELS], body_list[MAX_MODELS], hands_list[MAX_MODELS]; // the fitting room's lists: catalog lines in their order (index 0 of each is the mission's own)
+static int head_count, body_count, hands_count;
 
 static void read_list(void)
 {
@@ -97,7 +98,7 @@ static void read_list(void)
 			continue;
 		char *kind = strtok(line, "\t\r\n"), *model = strtok(NULL, "\t\r\n"), *zone = strtok(NULL, "\t\r\n"), *en = strtok(NULL, "\t\r\n"),
 		     *ru = strtok(NULL, "\t\r\n");
-		if (!kind || !model || !zone || (strcmp(kind, "head") && strcmp(kind, "body")) || !is_name(model) || !is_name(zone) || strlen(model) >= sizeof(catalog[0].model) ||
+		if (!kind || !model || !zone || (strcmp(kind, "head") && strcmp(kind, "body") && strcmp(kind, "hands")) || !is_name(model) || !is_name(zone) || strlen(model) >= sizeof(catalog[0].model) ||
 		    strlen(zone) >= sizeof(catalog[0].zone)) {
 			log_printf("looks: catalog.txt: a line left out (%.40s %.60s)", kind ? kind : "", model ? model : "");
 			continue;
@@ -108,13 +109,14 @@ static void read_list(void)
 		lstrcpynA(catalog[catalog_count].ru, ru ? ru : catalog[catalog_count].en, sizeof(catalog[0].ru));
 		if (kind[0] == 'b')
 			body_list[body_count++] = (short)catalog_count;
+		else if (kind[1] == 'a')
+			hands_list[hands_count++] = (short)catalog_count;
 		else
 			head_list[head_count++] = (short)catalog_count;
-		catalog_bodies += kind[0] == 'b';
 		catalog_count++;
 	}
 	fclose(f);
-	log_printf("looks: the add-on is there (mw2coop\\looks\\catalog.txt: %d bodies and %d heads)", catalog_bodies, catalog_count - catalog_bodies);
+	log_printf("looks: the add-on is there (mw2coop\\looks\\catalog.txt: %d bodies, %d heads, %d first-person hands)", body_count, head_count, hands_count);
 }
 
 #ifdef _WIN64
@@ -908,7 +910,7 @@ static void qa_verify(void)
 // a frame before what it drew goes away) all the room's zones are unloaded, and the ones asked for loaded.
 // The same thread writes the menu's rows (the strings the level script's hud elements show) and keeps the split screen's choice (cache\choice.txt).
 #define ROOM_FLAG BUILD_FLAG
-#define ROOM_PAIRS 4
+#define ROOM_PAIRS 6 // each player's head, body and first-person hands
 static char room_target[400];		    // what the players should wear (room_watch writes it, the steps read it)
 static SRWLOCK room_lock = SRWLOCK_INIT;
 static char room_want[400], room_have[400]; // (main thread)
@@ -1372,18 +1374,37 @@ static void weapons_publish(void)
 }
 
 // ---- The menu's rows and the kept choice
-// each player's seat as the level script published it: "<head> <body> <row> <state> <primary> <secondary>" (state 0 playing, 1 choosing, 2 ready; the
-// weapons are 1 + an index in mw2coop_looks_w, 0 the mission's own)
+// each player's seat as the level script published it: "<head> <body> <row> <state> <primary> <secondary> <hands>" (state 0 playing, 1 choosing, 2 ready;
+// the weapons are 1 + an index in mw2coop_looks_w, 0 the mission's own; the hands 1 + an index in the catalog's hands, 0 the mission's own)
+// The rows, in the menu's order: the head, the body, the first-person hands (owner, 2026-12-16: "the hands seen in first person"; only where the level
+// script made the players' copies of the level's hands: maps\_mw2coop_looks::hands_copies), the two weapons (only with weapons in the room).
+enum { ROW_HEAD, ROW_BODY, ROW_HANDS, ROW_PRIM, ROW_SEC, ROWS_ALL };
 typedef struct {
-	int head, body, row, state, ok, prim, sec;
+	int head, body, row, state, ok, prim, sec, hands;
 } seat_t;
+
+// the rows the room has (the same on both PCs of a network game: the catalog is part of the join check, the copies and the mode are the level script's)
+static int room_hands;
+static int rows_of(int weapons, int hands, int *rows)
+{
+	int n = 0;
+	rows[n++] = ROW_HEAD;
+	rows[n++] = ROW_BODY;
+	if (hands)
+		rows[n++] = ROW_HANDS;
+	if (weapons) {
+		rows[n++] = ROW_PRIM;
+		rows[n++] = ROW_SEC;
+	}
+	return n;
+}
 
 static seat_t seat_read(int n)
 {
 	char name[24], v[64] = "";
-	seat_t s = {0, 0, 0, 0, 0, 0, 0};
+	seat_t s = {0, 0, 0, 0, 0, 0, 0, 0};
 	snprintf(name, sizeof(name), "mw2coop_looks_p%d", n + 1);
-	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d %d %d", &s.head, &s.body, &s.row, &s.state, &s.prim, &s.sec) >= 4)
+	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %d %d %d %d %d %d", &s.head, &s.body, &s.row, &s.state, &s.prim, &s.sec, &s.hands) >= 4)
 		s.ok = 1;
 	if (s.head < 0 || s.head > head_count)
 		s.head = 0;
@@ -1393,7 +1414,17 @@ static seat_t seat_read(int n)
 		s.prim = 0;
 	if (s.sec < 0 || s.sec > room_weapons)
 		s.sec = 0;
+	if (s.hands < 0 || s.hands > hands_count)
+		s.hands = 0;
+	if (s.row < 0 || s.row >= ROWS_ALL)
+		s.row = 0;
 	return s;
+}
+
+static int hands_here(void)
+{
+	char v[8] = "";
+	return hands_count && game_dvar_raw("mw2coop_looks_hands", v, sizeof(v)) && v[0] == '1';
 }
 
 // a catalog name in the game's code page (the Russian game's fonts are Windows-1251, the others' 1252)
@@ -1406,19 +1437,19 @@ static void game_name(int line, char *out, int size)
 		lstrcpynA(out, catalog[line].model, size);
 }
 
-// a row's value ("Price (Gulag)", or the mission's own), its place in its list and the list's length. Rows 0 head, 1 body, 2 primary weapon, 3 secondary.
+// a row's value ("Price (Gulag)", or the mission's own), its place in its list and the list's length
 static void row_value(const seat_t *s, int row, int weapons, char *out, int size, int *index, int *count)
 {
-	const int idx = row == 0 ? s->head : row == 1 ? s->body : row == 2 ? s->prim : s->sec;
-	*count = row == 0 ? head_count : row == 1 ? body_count : weapons;
+	const int idx = row == ROW_HEAD ? s->head : row == ROW_BODY ? s->body : row == ROW_HANDS ? s->hands : row == ROW_PRIM ? s->prim : s->sec;
+	*count = row == ROW_HEAD ? head_count : row == ROW_BODY ? body_count : row == ROW_HANDS ? hands_count : weapons;
 	*index = idx > *count ? 0 : idx;
 	if (*index <= 0) {
 		const char *own = localize_mod_text("MW2COOP_LOOKS_OWN");
 		lstrcpynA(out, own ? own : "the mission's own", size);
-	} else if (row >= 2)
+	} else if (row >= ROW_PRIM)
 		lstrcpynA(out, weapon_shown[idx - 1], size);
 	else
-		game_name(row ? body_list[idx - 1] : head_list[idx - 1], out, size);
+		game_name(row == ROW_HEAD ? head_list[idx - 1] : row == ROW_BODY ? body_list[idx - 1] : hands_list[idx - 1], out, size);
 }
 
 // (looks_menu.c) a player's menu while his room is open: the rows as the level script and the DLL published them (mw2coop_looks_p1 / p2: set in the game
@@ -1433,20 +1464,26 @@ int looks_menu_get(int seat, looks_menu_t *m)
 	char mode[8] = "";
 	game_dvar_raw("mw2coop_looks_mode", mode, sizeof(mode));
 	const int weapons = mode[0] == '1' && !mode[1] ? 0 : weapon_count;
-	m->rows = weapons ? 4 : 2;
-	m->row = s.row >= 0 && s.row < m->rows ? s.row : 0;
+	int rows[ROWS_ALL];
+	m->rows = rows_of(weapons, hands_here(), rows);
+	m->row = 0;
 	m->state = s.state;
-	for (int r = 0; r < 4; r++) {
-		m->value[r][0] = 0, m->index[r] = m->count[r] = 0;
-		if (r < m->rows)
-			row_value(&s, r, weapons, m->value[r], sizeof(m->value[r]), &m->index[r], &m->count[r]);
+	for (int r = 0; r < LOOKS_MENU_ROWS; r++) {
+		m->value[r][0] = 0, m->index[r] = m->count[r] = 0, m->kind[r] = 0;
+		if (r < m->rows) {
+			m->kind[r] = rows[r];
+			if (rows[r] == s.row)
+				m->row = r;
+			row_value(&s, rows[r], weapons, m->value[r], sizeof(m->value[r]), &m->index[r], &m->count[r]);
+		}
 	}
 	const seat_t o = seat_read(1 - seat);
 	m->partner = o.ok && (o.state == 1 || o.state == 2) ? o.state : 0;
 	return 1;
 }
 
-// The kept choice, a line a player: "<head model or -> <body model or ->" (beside the own zones: no part of the mod's version). cache\choice.txt: the split
+// The kept choice, a line a player: "<head model or -> <body model or -> <hands model or ->" (beside the own zones: no part of the mod's version; a line
+// of two words, from before the hands, keeps the mission's own hands). The dvars: "<head 1> <body 1> <head 2> <body 2> <hands 1> <hands 2>" (indexes). cache\choice.txt: the split
 // screen's last one, for its next missions (mw2coop_looks_saved). cache\choice_net.txt: the last network game's this PC hosted (player 1 its own player,
 // player 2 the client's), which the start of its next session gives the client (mw2coop_looks_net, a session dvar of src/progress.c): the client's own
 // file would part the two games. Within a session both PCs keep the room's choice in the dvar for the next mission (the same frames give both the same).
@@ -1460,27 +1497,32 @@ static int model_index(const short *list, int count, const char *model)
 
 #define CHOICE_SPLIT "choice.txt"
 #define CHOICE_NET   "choice_net.txt"
-static void choice_dvar(const int saved[4], int net)
+#define CHOICE_N 6
+static void choice_dvar(const int saved[CHOICE_N], int net)
 {
-	char cmd[96];
+	char cmd[128];
 	if (net) // (a session dvar: one word, src/progress.c)
-		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_net \"%d_%d_%d_%d\"\n", saved[0], saved[1], saved[2], saved[3]);
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_net \"%d_%d_%d_%d_%d_%d\"\n", saved[0], saved[1], saved[2], saved[3], saved[4], saved[5]);
 	else
-		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_saved \"%d %d %d %d\"\n", saved[0], saved[1], saved[2], saved[3]);
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_saved \"%d %d %d %d %d %d\"\n", saved[0], saved[1], saved[2], saved[3], saved[4], saved[5]);
 	game_cbuf_addtext(cmd);
 }
 
-static void choice_load(int saved[4], const char *file)
+static void choice_load(int saved[CHOICE_N], const char *file)
 {
-	char path[MAX_PATH], line[200];
-	saved[0] = saved[1] = saved[2] = saved[3] = 0;
+	char path[MAX_PATH], line[260];
+	for (int i = 0; i < CHOICE_N; i++)
+		saved[i] = 0;
 	FILE *f = cache_file(path, sizeof(path), file) ? fopen(path, "r") : NULL;
 	for (int n = 0; f && n < 2 && fgets(line, sizeof(line), f); n++) {
-		char head[64] = "", body[64] = "";
-		if (sscanf(line, "%63s %63s", head, body) == 2) {
+		char head[64] = "", body[64] = "", hands[64] = "";
+		const int k = sscanf(line, "%63s %63s %63s", head, body, hands);
+		if (k >= 2) {
 			saved[n * 2] = model_index(head_list, head_count, head);
 			saved[n * 2 + 1] = model_index(body_list, body_count, body);
 		}
+		if (k == 3)
+			saved[4 + n] = model_index(hands_list, hands_count, hands);
 	}
 	if (f)
 		fclose(f);
@@ -1489,22 +1531,23 @@ static void choice_load(int saved[4], const char *file)
 // net: a network game's (the dvar on both PCs; the file only where this PC hosts)
 static void choice_save(const seat_t seats[2], int net)
 {
-	int saved[4];
+	int saved[CHOICE_N];
 	for (int n = 0; n < 2; n++) {
 		saved[n * 2] = seats[n].head;
 		saved[n * 2 + 1] = seats[n].body;
+		saved[4 + n] = seats[n].hands;
 	}
 	choice_dvar(saved, net);
 	char path[MAX_PATH];
 	FILE *f = (!net || netwatch_this_pc_hosts()) && cache_file(path, sizeof(path), net ? CHOICE_NET : CHOICE_SPLIT) ? fopen(path, "w") : NULL;
 	if (f) {
 		for (int n = 0; n < 2; n++)
-			fprintf(f, "%s %s\n", seats[n].head ? catalog[head_list[seats[n].head - 1]].model : "-",
-				seats[n].body ? catalog[body_list[seats[n].body - 1]].model : "-");
+			fprintf(f, "%s %s %s\n", seats[n].head ? catalog[head_list[seats[n].head - 1]].model : "-",
+				seats[n].body ? catalog[body_list[seats[n].body - 1]].model : "-", seats[n].hands ? catalog[hands_list[seats[n].hands - 1]].model : "-");
 		fclose(f);
 	}
-	log_printf("looks: room: the %s choice is kept for the next missions (%d %d, %d %d)%s", net ? "network game's" : "split screen's", saved[0], saved[1],
-		   saved[2], saved[3], net && !f ? " (the host keeps it for its next session)" : "");
+	log_printf("looks: room: the %s choice is kept for the next missions (%d %d %d, %d %d %d)%s", net ? "network game's" : "split screen's", saved[0], saved[1],
+		   saved[4], saved[2], saved[3], saved[5], net && !f ? " (the host keeps it for its next session)" : "");
 }
 
 
@@ -1544,9 +1587,9 @@ static int hold_ended;	      // (main thread) the hold ended, and mw2coop_looks_
 static int hold_frames;
 static unsigned hold_time, hold_end_time; // the script time as the hold began, and as it ended (QA)
 typedef struct {
-	int head, body, row, ready, prim, sec;
+	int head, body, row, ready, prim, sec, hands;
 	int fwd_was, dir_was, use_was, repeat;
-	int shown_head, shown_body, shown_row, shown_state, shown_prim, shown_sec;
+	int shown_head, shown_body, shown_row, shown_state, shown_prim, shown_sec, shown_hands;
 } chooser_t;
 static chooser_t chooser[2];
 
@@ -1677,7 +1720,7 @@ static void gun_show(int n)
 	const chooser_t *c = &chooser[n];
 	if (gun_ent[n][0] < 0 || !gun_calls_ok())
 		return;
-	const int w = c->row == 3 && c->sec ? c->sec : c->prim ? c->prim : c->sec;
+	const int w = c->row == ROW_SEC && c->sec ? c->sec : c->prim ? c->prim : c->sec;
 	const char *weapon = w > 0 && w <= room_weapons ? weapon_name[w - 1] : gun_first_weapon[n];
 	const char *want = weapon[0] ? weapon_world_model(weapon) : NULL;
 	if (!want) // (a weapon whose model is not there: the mission's gun)
@@ -1707,6 +1750,217 @@ static void gun_show(int n)
 	static const char *const poses[3] = {"a rifle's", "a pistol's", "a launcher's"};
 	log_printf("looks: room: player %d's mannequin holds %s (%s) in %s hands, %d of its %d hide tags hidden", n + 1, gun_now[n][0] ? gun_now[n] : "nothing",
 		   weapon[0] ? weapon : "no weapon", poses[pose], gun_hidden[n], gun_tags[n]);
+}
+
+// ---- The first-person hands in the room (owner, 2026-12-16: "the hands seen in first person"), and its camera
+// On the hands row the player sees the hands as he will in the mission: his weapon comes up while that row is chosen (the room's DisableWeapons flag,
+// gclient +0x2bc 0x80, off) and goes down on the other rows and once he is ready. While the room is open he cannot fire, melee, aim down the sights, throw
+// or switch weapons: the flags of AllowFire / AllowMelee (gclient +0xc bits 28 / 27, the builtins at rva 0x164200 / 0x164190), AllowAds,
+// DisableOffhandWeapons and DisableWeaponSwitch (+0x2bc 0x20 / 0x1000 / 0x800: rva 0x1629f0, 0x1619b0, 0x161a70); his flags as they were come back as
+// the room closes. Set in the game frame from the commands both PCs of a network game have: the same game state on both.
+#define GCLIENT_FLAGS 0xc
+#define GCLIENT_WEAP_FLAGS 0x2bc
+#define ROOM_FLAGS (0x10000000u | 0x08000000u)
+#define ROOM_WEAP_FLAGS (0x20u | 0x1000u | 0x800u)
+#define WEAP_DISABLED 0x80u
+static uint32_t flags_was[2], weap_flags_was[2];
+static int flags_kept[2];
+
+// the game's code where the reference build has it (else the weapon stays down on every row)
+static int flag_code_ok(void)
+{
+	static int ok = -1;
+	if (ok >= 0)
+		return ok;
+	static const struct {
+		unsigned rva;
+		uint8_t n, bytes[10];
+	} code[] = {{0x161933, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00}}, // DisableWeapons: or dword [rax+0x2bc], 0x80
+		    {0x164251, 7, {0x0f, 0xba, 0xf1, 0x1c, 0x89, 0x4a, 0x0c}},			   // AllowFire: btr ecx, 28; mov [rdx+0xc], ecx
+		    {0x1641e1, 7, {0x0f, 0xba, 0xf1, 0x1b, 0x89, 0x4a, 0x0c}},			   // AllowMelee: btr ecx, 27; mov [rdx+0xc], ecx
+		    {0x162a4e, 6, {0x8b, 0x8a, 0xbc, 0x02, 0x00, 0x00}},				   // AllowAds: mov ecx, [rdx+0x2bc] ...
+		    {0x162a58, 3, {0x83, 0xe1, 0xdf}},							   // ... and ecx, ~0x20
+		    {0x1619f3, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00}}, // DisableOffhandWeapons: or [rax+0x2bc], 0x1000
+		    {0x161ab3, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00}}}; // DisableWeaponSwitch: or [rax+0x2bc], 0x800
+	ok = 1;
+	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
+		const uint8_t *at = img() + XR(code[i].rva);
+		if (!readable(at, code[i].n) || memcmp(at, code[i].bytes, code[i].n)) {
+			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the weapon stays down on the hands row", code[i].rva);
+			ok = 0;
+		}
+	}
+	return ok;
+}
+
+static uint8_t *gclient_of(int n)
+{
+	uint8_t *cl = *(uint8_t **)(img() + RVA_GENTITIES + (size_t)n * GENTITY_SIZE + GENTITY_CLIENT);
+	return cl && readable(cl + GCLIENT_WEAP_FLAGS, 4) ? cl : NULL;
+}
+
+static void flags_room(int n, int on)
+{
+	uint8_t *cl = gclient_of(n);
+	if (!cl || !flag_code_ok())
+		return;
+	uint32_t *f = (uint32_t *)(cl + GCLIENT_FLAGS), *w = (uint32_t *)(cl + GCLIENT_WEAP_FLAGS);
+	if (on) {
+		flags_was[n] = *f, weap_flags_was[n] = *w, flags_kept[n] = 1;
+		*f |= ROOM_FLAGS;
+		*w |= ROOM_WEAP_FLAGS | WEAP_DISABLED;
+	} else if (flags_kept[n]) {
+		*f = (*f & ~ROOM_FLAGS) | (flags_was[n] & ROOM_FLAGS);
+		*w = (*w & ~(ROOM_WEAP_FLAGS | WEAP_DISABLED)) | (weap_flags_was[n] & (ROOM_WEAP_FLAGS | WEAP_DISABLED));
+		flags_kept[n] = 0;
+	}
+}
+
+static void weapon_up(int n, int up)
+{
+	uint8_t *cl = flags_kept[n] ? gclient_of(n) : NULL;
+	if (!cl)
+		return;
+	uint32_t *w = (uint32_t *)(cl + GCLIENT_WEAP_FLAGS);
+	const uint32_t want = up ? (*w & ~WEAP_DISABLED) : (*w | WEAP_DISABLED);
+	if (want != *w) {
+		*w = want;
+		log_printf("looks: room: player %d's weapon %s (the hands row %s)", n + 1, up ? "comes up" : "goes down", up ? "chosen" : "left");
+	}
+}
+
+// The weapon held in the view hides most of the hands (QA 2026-12-16: the gun's top filled the view, the hands below its edge): while this PC's player
+// (or in the split screen either player) has the hands row, the weapon is drawn with a wider field of view of its own (the mod's cg_weaponFov,
+// src/weaponfov.c: smaller) and a little higher (the game's cg_gun_z; cg_gun_x and _y: forward, sideways), so that the arms and hands show; their own
+// values back after. Drawing only, this PC's (lockstep-safe). The QA's mw2coop_looks_qa_gun "<field of view> <x> <y> <z>" tries others.
+static const char *const gun_dvars[4] = {"cg_weaponFov", "cg_gun_x", "cg_gun_y", "cg_gun_z"};
+static float gun_was[4];
+static int gun_lifted;
+static void gun_lift(int on)
+{
+	if (on == gun_lifted)
+		return;
+	gun_lifted = on;
+	float want[4] = {100.0f, 0.0f, 0.0f, 1.0f}; // (the field of view is set, the place moved by; QA 2026-12-16 on Invasion's SCAR: higher showed its stock big)
+	if (on) {
+		char v[64] = "";
+		if (game_dvar_raw("mw2coop_looks_qa_gun", v, sizeof(v)) && v[0])
+			sscanf(v, "%f %f %f %f", &want[0], &want[1], &want[2], &want[3]);
+	}
+	for (int i = 0; i < 4; i++) {
+		dvar_t *d = game_find_dvar(gun_dvars[i]);
+		if (!d || d->type != 1) { // (a float; cg_weaponFov is registered by weaponfov.c where the build has the weapon's projection)
+			if (on)
+				log_printf("looks: room: no float dvar %s: the view's weapon keeps that", gun_dvars[i]);
+			continue;
+		}
+		if (on) {
+			gun_was[i] = d->current.value;
+			d->current.value = i ? gun_was[i] + want[i] : want[i];
+		} else
+			d->current.value = gun_was[i];
+	}
+	if (on)
+		log_printf("looks: room: the view's weapon drawn with a field of view of %.0f, moved %.1f %.1f %.1f (the hands row)", want[0], want[1], want[2], want[3]);
+}
+
+// The camera (owner, 2026-12-16: "a head chosen: the focus on it, and the camera glides close to it"): while the head row is chosen each player's view
+// glides close to his character's head, a little left of it (the menu is at the left), and back on the other rows and once he is ready. His view is the
+// room's anchor (maps\_mw2coop_looks::enter links him to it with no room to turn), so the anchor moves: in the game frame, an eased step of a glide of
+// CAM_FRAMES frames, the same on both PCs of a network game; the client draws the anchor between its snapshots. The script tells where the anchor and the
+// head are (mw2coop_looks_c1 / _c2: "<anchor> <x y z of the anchor> <pitch> <yaw> <the eye over the anchor> <x y z of the head>"); the anchor's place is
+// written where the game keeps an entity's (its state's trajectory bases: the place +0x1c, the angles +0x40; the server's current origin +0xe8 and angles
+// +0xf4; QA 2026-12-16: +0x18 read 0 and the place's x and y, +0x3c 0 and the pitch), each checked against the script's first (else the camera stays).
+#define ENT_TR_ORIGIN 0x1c
+#define ENT_TR_ANGLES 0x40
+#define ENT_CUR_ORIGIN 0xe8
+#define ENT_CUR_ANGLES 0xf4
+#define CAM_FRAMES 12	   // 0.6 s
+#define CAM_DIST 36.0f	   // from the eyes (the helmet and the shoulders in a split screen's half too)
+#define CAM_SIDE 9.0f	   // the head right of the middle by this (the menu takes the left of the view)
+#define CAM_EYE_DOWN 3.0f  // the face's middle under the eyes (the script tells the eyes' place: the head's tag_eye)
+typedef struct {
+	int ent, ok;
+	float o[3], pitch, yaw, eye, head[3];
+	int step; // 0 .. CAM_FRAMES
+} cam_t;
+static cam_t cam[2];
+
+static int near3(const float *a, const float *b, float tol)
+{
+	return fabsf(a[0] - b[0]) < tol && fabsf(a[1] - b[1]) < tol && fabsf(a[2] - b[2]) < tol;
+}
+
+static int angle_near(float a, float b)
+{
+	const float d = fmodf(fabsf(a - b), 360.0f);
+	return d < 0.5f || d > 359.5f;
+}
+
+static void cam_read(int n)
+{
+	char name[24], v[200] = "";
+	cam_t *c = &cam[n];
+	memset(c, 0, sizeof(*c));
+	snprintf(name, sizeof(name), "mw2coop_looks_c%d", n + 1);
+	if (!game_dvar_raw(name, v, sizeof(v)) || sscanf(v, "%d %f %f %f %f %f %f %f %f %f", &c->ent, &c->o[0], &c->o[1], &c->o[2], &c->pitch, &c->yaw, &c->eye,
+							  &c->head[0], &c->head[1], &c->head[2]) != 10 || c->ent < 2 || c->ent >= 2048) {
+		log_printf("looks: room: player %d's camera stays (no anchor told: \"%.80s\")", n + 1, v);
+		return;
+	}
+	const uint8_t *e = img() + RVA_GENTITIES + (size_t)c->ent * GENTITY_SIZE;
+	const float *tr = (const float *)(e + ENT_TR_ORIGIN), *cur = (const float *)(e + ENT_CUR_ORIGIN), *tra = (const float *)(e + ENT_TR_ANGLES),
+		    *cura = (const float *)(e + ENT_CUR_ANGLES);
+	// (the script's numbers are printed with 6 digits or so: within a unit; the angles as the game keeps them, a turn more or less)
+	const int angles_ok = angle_near(tra[0], c->pitch) && angle_near(tra[1], c->yaw) && angle_near(cura[0], c->pitch) && angle_near(cura[1], c->yaw);
+	if (!readable(e, GENTITY_SIZE) || !near3(tr, c->o, 1.0f) || !near3(cur, c->o, 1.0f) || !angles_ok) {
+		log_printf("looks: room: player %d's camera stays: the anchor %d is not where the game keeps it (%.1f %.1f %.1f / %.1f %.1f %.1f, angles %.1f %.1f / %.1f %.1f; told %.1f %.1f %.1f, %.1f %.1f)",
+			   n + 1, c->ent, tr[0], tr[1], tr[2], cur[0], cur[1], cur[2], tra[0], tra[1], cura[0], cura[1], c->o[0], c->o[1], c->o[2], c->pitch, c->yaw);
+		return;
+	}
+	memcpy(c->o, tr, sizeof(c->o)); // (the game's own numbers: the glide's start is exactly where the anchor stands)
+	c->pitch = tra[0], c->yaw = tra[1];
+	c->ok = 1;
+	log_printf("looks: room: player %d's camera: the anchor %d at %.1f %.1f %.1f (pitch %.1f, yaw %.1f), the eye %.1f over it, the head at %.1f %.1f %.1f", n + 1, c->ent,
+		   c->o[0], c->o[1], c->o[2], c->pitch, c->yaw, c->eye, c->head[0], c->head[1], c->head[2]);
+}
+
+// the anchor where the glide has it (step 0: as the script placed it)
+static void cam_put(int n)
+{
+	const cam_t *c = &cam[n];
+	if (!c->ok)
+		return;
+	const float t = (float)c->step / CAM_FRAMES, e = t * t * (3.0f - 2.0f * t);
+	const float yaw = c->yaw * 3.14159265f / 180.0f;
+	const float fwd[2] = {cosf(yaw), sinf(yaw)}, right[2] = {sinf(yaw), -cosf(yaw)};
+	const float eye[3] = {c->head[0] - fwd[0] * CAM_DIST - right[0] * CAM_SIDE, c->head[1] - fwd[1] * CAM_DIST - right[1] * CAM_SIDE, c->head[2] - CAM_EYE_DOWN};
+	const float close[3] = {eye[0], eye[1], eye[2] - c->eye};
+	float o[3], a[3] = {c->pitch * (1.0f - e), c->yaw, 0.0f};
+	for (int i = 0; i < 3; i++)
+		o[i] = c->o[i] + (close[i] - c->o[i]) * e;
+	uint8_t *ent = img() + RVA_GENTITIES + (size_t)c->ent * GENTITY_SIZE;
+	memcpy(ent + ENT_TR_ORIGIN, o, sizeof(o));
+	memcpy(ent + ENT_CUR_ORIGIN, o, sizeof(o));
+	memcpy(ent + ENT_TR_ANGLES, a, sizeof(a));
+	memcpy(ent + ENT_CUR_ANGLES, a, sizeof(a));
+}
+
+static void cam_step(int n, int close)
+{
+	cam_t *c = &cam[n];
+	if (!c->ok)
+		return;
+	const int was = c->step;
+	if (close && c->step < CAM_FRAMES)
+		c->step++;
+	else if (!close && c->step > 0)
+		c->step--;
+	if (c->step != was) {
+		cam_put(n);
+		if (c->step == CAM_FRAMES || c->step == 0)
+			log_printf("looks: room: player %d's camera %s", n + 1, c->step ? "is at the head" : "is back");
+	}
 }
 static int choosers;
 static void (*inc_time_original)(void);
@@ -1747,12 +2001,13 @@ static void chooser_publish(int n, int state)
 {
 	chooser_t *c = &chooser[n];
 	if (c->shown_head == c->head && c->shown_body == c->body && c->shown_row == c->row && c->shown_state == state && c->shown_prim == c->prim &&
-	    c->shown_sec == c->sec)
+	    c->shown_sec == c->sec && c->shown_hands == c->hands)
 		return;
-	c->shown_head = c->head, c->shown_body = c->body, c->shown_row = c->row, c->shown_state = state, c->shown_prim = c->prim, c->shown_sec = c->sec;
+	c->shown_head = c->head, c->shown_body = c->body, c->shown_row = c->row, c->shown_state = state, c->shown_prim = c->prim, c->shown_sec = c->sec,
+	c->shown_hands = c->hands;
 	char name[24], value[64];
 	snprintf(name, sizeof(name), "mw2coop_looks_p%d", n + 1);
-	snprintf(value, sizeof(value), "%d %d %d %d %d %d", c->head, c->body, c->row, state, c->prim, c->sec);
+	snprintf(value, sizeof(value), "%d %d %d %d %d %d %d", c->head, c->body, c->row, state, c->prim, c->sec, c->hands);
 	dvar_set_now(name, value);
 }
 
@@ -1830,6 +2085,9 @@ static void hold_check(void)
 	room_weapons = mode[0] == '1' && !mode[1] ? 0 : weapon_count;
 	if (!room_weapons && weapon_count)
 		log_printf("looks: room: no weapon rows: the lobby's change of looks is once a session (each mission after has its own weapons)");
+	room_hands = hands_here();
+	if (hands_count && !room_hands)
+		log_printf("looks: room: no hands row: the level gave the players no copies of its first-person hands");
 	choosers = 0;
 	for (int n = 0; n < 2; n++) {
 		const seat_t s = seat_read(n);
@@ -1837,10 +2095,12 @@ static void hold_check(void)
 		chooser[n].shown_state = -1;
 		if (!s.ok || s.state != 1)
 			continue;
-		chooser[n].head = s.head, chooser[n].body = s.body, chooser[n].row = s.row, chooser[n].prim = s.prim, chooser[n].sec = s.sec;
+		chooser[n].head = s.head, chooser[n].body = s.body, chooser[n].row = s.row, chooser[n].prim = s.prim, chooser[n].sec = s.sec, chooser[n].hands = s.hands;
 		chooser[n].use_was = 1; // (a Use held from before the room gives nothing)
 		choosers = n + 1;
 		gun_read(n);
+		flags_room(n, 1); // (no firing and the weapon down while the room is open: the hands row raises it)
+		cam_read(n);
 	}
 	if (!choosers) {
 		log_printf("looks: room: a hold was asked for with nobody choosing: not held");
@@ -1861,10 +2121,22 @@ static void hold_check(void)
 
 static void step_choice(chooser_t *c, int d)
 {
-	const int count = (c->row == 0 ? head_count : c->row == 1 ? body_count : room_weapons) + 1;
-	int *v = c->row == 0 ? &c->head : c->row == 1 ? &c->body : c->row == 2 ? &c->prim : &c->sec;
+	const int count = (c->row == ROW_HEAD ? head_count : c->row == ROW_BODY ? body_count : c->row == ROW_HANDS ? hands_count : room_weapons) + 1;
+	int *v = c->row == ROW_HEAD ? &c->head : c->row == ROW_BODY ? &c->body : c->row == ROW_HANDS ? &c->hands : c->row == ROW_PRIM ? &c->prim : &c->sec;
 	*v = (*v + d + count) % count;
 }
+
+// the row above (v 1) or below (-1) among the room's rows
+static int next_row(int row, int v)
+{
+	int rows[ROWS_ALL], at = 0;
+	const int n = rows_of(room_weapons, room_hands, rows);
+	while (at < n && rows[at] != row)
+		at++;
+	return rows[((at < n ? at : 0) - v + n) % n];
+}
+
+#define CAM_DELAY 10 // (frames of 50 ms: as the room opens the whole character is seen first, then the camera goes to the head)
 
 // (main thread, the end of each held game frame) the players' choice from their last commands
 static void room_tick(void)
@@ -1881,10 +2153,9 @@ static void room_tick(void)
 		const int forward = (int8_t)cmd[0x1a], right = (int8_t)cmd[0x1b];
 		const int use = cl && ((*(const uint32_t *)(cl + GCLIENT_BUTTONS) | *(const uint32_t *)(cl + GCLIENT_BUTTONS_NEW)) & 0x28);
 		if (!c->ready) {
-			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the row above / below (the weapon rows only with weapons here)
-			const int rows = room_weapons ? 4 : 2;
+			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the row above / below (the hands and weapon rows only where they are)
 			if (v && v != c->fwd_was)
-				c->row = (c->row - v + rows) % rows;
+				c->row = next_row(c->row, v);
 			c->fwd_was = v;
 			const int d = right > 40 ? 1 : right < -40 ? -1 : 0; // right / left: the next or the last; held, on after 0.4 s every 0.1 s (frames of 50 ms)
 			if (!d)
@@ -1899,17 +2170,31 @@ static void room_tick(void)
 			c->dir_was = d;
 			if ((use && !c->use_was) || (strlen(qa) > (size_t)n * 2 && qa[n * 2] == '1')) {
 				c->ready = 1;
-				log_printf("looks: room: player %d is ready (head %d, body %d, weapons %d %d) after %d frames", n + 1, c->head, c->body, c->prim, c->sec, hold_frames);
+				log_printf("looks: room: player %d is ready (head %d, body %d, hands %d, weapons %d %d) after %d frames", n + 1, c->head, c->body, c->hands, c->prim,
+					   c->sec, hold_frames);
 			}
 			c->use_was = use;
 		}
 		all &= c->ready;
 		gun_show(n);
+		weapon_up(n, !c->ready && c->row == ROW_HANDS);
+		cam_step(n, !c->ready && c->row == ROW_HEAD && hold_frames > CAM_DELAY);
 		chooser_publish(n, c->ready ? 2 : 1);
 	}
-	if (all) {
+	{
+		const int split = native_split_active(), mine = netwatch_this_pc_hosts() ? 0 : 1;
+		int lift = 0;
 		for (int n = 0; n < choosers; n++)
+			lift |= (split || n == mine) && !chooser[n].ready && chooser[n].row == ROW_HANDS;
+		gun_lift(lift);
+	}
+	if (all) {
+		for (int n = 0; n < choosers; n++) {
 			chooser_publish(n, 0);
+			flags_room(n, 0);
+			cam[n].ok = 0;
+		}
+		gun_lift(0);
 		game_cbuf_addtext("set mw2coop_looks_hold 0\n");
 		hold_ended = 1;
 		InterlockedExchange(&hold_on, 0);
@@ -1980,7 +2265,36 @@ static void qa_frame(const char *name)
 static DWORD WINAPI qa_menu(LPVOID unused)
 {
 	(void)unused;
-	Sleep(1500);
+	{ // the camera's glide to the head (from CAM_DELAY frames into the room, CAM_FRAMES long) as this PC's view shows it: the cgame's view origin (rva
+	  // 0x42d310) sampled every 4 ms; smooth when it moves in every drawn frame by a little, not once a game frame by a lot (in the split screen the two
+	  // players' views take turns there: only a pair's numbers mean anything)
+		const float *view = (const float *)(img() + XR(0x42d310));
+		float last[3] = {0, 0, 0}, first[3] = {0, 0, 0}, biggest = 0.0f;
+		int changes = 0, moving_ms = 0;
+		const DWORD t0 = GetTickCount();
+		DWORD moved_at = 0, first_move = 0;
+		while (GetTickCount() - t0 < 1500) {
+			if (readable(view, 12) && (view[0] != last[0] || view[1] != last[1] || view[2] != last[2])) {
+				const DWORD now = GetTickCount();
+				if (changes) {
+					const float d = sqrtf((view[0] - last[0]) * (view[0] - last[0]) + (view[1] - last[1]) * (view[1] - last[1]) + (view[2] - last[2]) * (view[2] - last[2]));
+					if (d > biggest)
+						biggest = d;
+					if (!first_move)
+						first_move = now;
+					moved_at = now;
+				} else
+					memcpy(first, view, sizeof(first));
+				memcpy(last, view, sizeof(last));
+				changes++;
+			}
+			Sleep(4);
+		}
+		moving_ms = first_move ? (int)(moved_at - first_move) : 0;
+		const float total = sqrtf((last[0] - first[0]) * (last[0] - first[0]) + (last[1] - first[1]) * (last[1] - first[1]) + (last[2] - first[2]) * (last[2] - first[2]));
+		log_printf("qa: looksmenu: the view as the room opened: %d changes in 1500 ms, moving for %d ms, %.1f units in all, the largest step %.2f units", changes,
+			   moving_ms, total, biggest);
+	}
 	qa_frame("lm-open");
 	log_printf("qa: looksmenu: open: player 1 %d %d %d, player 2 %d %d %d (%d choosing)", chooser[0].head, chooser[0].body, chooser[0].row, chooser[1].head,
 		   chooser[1].body, chooser[1].row, choosers);
@@ -1993,28 +2307,80 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		qa_press("moveright", 150);
 	Sleep(400);
 	QA_UNTIL(chooser[0].head == head3, 3000);
-	qa_check(chooser[0].head == head3 && chooser[0].row == 0, "three steps right: head", chooser[0].head);
+	qa_check(chooser[0].head == head3 && chooser[0].row == ROW_HEAD, "three steps right: head", chooser[0].head);
+	// the camera (owner, 2026-12-16): at the head while its row is chosen, back on the body row
+	QA_UNTIL(cam[0].step == CAM_FRAMES, 3000);
+	qa_check(cam[0].ok && cam[0].step == CAM_FRAMES, "the camera is at the head on the head row: step", cam[0].step);
 	qa_frame("lm-head3");
 	qa_press("back", 150);
 	for (int i = 0; i < 5; i++)
 		qa_press("moveright", 150);
 	qa_press("moveleft", 150);
 	Sleep(400);
-	QA_UNTIL(chooser[0].row == 1 && chooser[0].body == body4, 3000);
-	qa_check(chooser[0].row == 1 && chooser[0].body == body4, "down, five right, one left: row 1, body", chooser[0].body);
+	QA_UNTIL(chooser[0].row == ROW_BODY && chooser[0].body == body4, 3000);
+	qa_check(chooser[0].row == ROW_BODY && chooser[0].body == body4, "down, five right, one left: row 1, body", chooser[0].body);
+	QA_UNTIL(cam[0].step == 0, 3000);
+	qa_check(cam[0].ok && cam[0].step == 0, "the camera is back on the body row: step", cam[0].step);
 	qa_frame("lm-body4");
 	qa_press("moveright", 2000);
 	QA_UNTIL((chooser[0].body - body4 + bodies) % bodies > 6, 3000);
 	qa_check((chooser[0].body - body4 + bodies) % bodies > 6, "a held key steps on: body", chooser[0].body);
+	if (room_hands) { // the first-person hands: down, two on; the weapon comes up and the copy wears the chosen hands
+		const int hands2 = 2 % (hands_count + 1);
+		qa_press("back", 150);
+		qa_press("moveright", 150);
+		qa_press("moveright", 150);
+		Sleep(400);
+		QA_UNTIL(chooser[0].row == ROW_HANDS && chooser[0].hands == hands2, 3000);
+		qa_check(chooser[0].row == ROW_HANDS && chooser[0].hands == hands2, "the hands row: two on: hands", chooser[0].hands);
+		const uint8_t *cl = gclient_of(0);
+		QA_UNTIL(cl && !(*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), 2000);
+		qa_check(cl && !(*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), "the weapon is up on the hands row: weapon flags",
+			 cl ? (int)*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) : -1);
+		char pair[120];
+		snprintf(pair, sizeof(pair), "mw2coop_look_v0 %s", hands2 ? catalog[hands_list[hands2 - 1]].model : "-");
+		QA_UNTIL(strstr(room_have, pair) != NULL, 8000);
+		qa_check(strstr(room_have, pair) != NULL, "player 1's hands wear the chosen ones (worn pairs)", (int)strlen(room_have));
+		Sleep(1200); // (the weapon's raise)
+		qa_frame("lm-hands");
+		const int mine = native_split_active() || netwatch_this_pc_hosts(); // (a pair's client: his own player 2 is not on the hands row)
+		qa_check(gun_lifted == mine, mine ? "the view's weapon is drawn smaller on the hands row" : "the view's weapon stays: this PC's player is not on the hands row",
+			 gun_lifted);
+		char try_v[64] = "";
+		game_dvar_raw("mw2coop_looks_qa_guns", try_v, sizeof(try_v)); // (QA: "<fov>,<x>,<y>,<z> ...": frames lm-hands-<n> with each)
+		int tries = 0;
+		for (char *ctx = NULL, *t = strtok_s(try_v, " ", &ctx); t && tries < 4; t = strtok_s(NULL, " ", &ctx), tries++) {
+			char cmd[96], name[24];
+			for (char *c = t; *c; c++)
+				if (*c == ',')
+					*c = ' ';
+			snprintf(cmd, sizeof(cmd), "set mw2coop_looks_qa_gun \"%s\"\n", t);
+			game_cbuf_addtext(cmd);
+			Sleep(250); // (set; then put back, and the next held frame lifts it by the new values)
+			gun_lift(0);
+			Sleep(300);
+			snprintf(name, sizeof(name), "lm-hands-%d", tries + 1);
+			qa_frame(name);
+		}
+	} else
+		log_printf("qa: looksmenu: no hands row here (%d hands in the catalog)", hands_count);
 	if (room_weapons >= 2) { // the weapon rows: down to the primary, two on; down to the secondary, one on
+		if (!room_hands)
+			qa_press("back", 150);
 		qa_press("back", 150);
 		qa_press("moveright", 150);
 		qa_press("moveright", 150);
 		qa_press("back", 150);
 		qa_press("moveright", 150);
 		Sleep(400);
-		QA_UNTIL(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, 3000);
-		qa_check(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, "the weapon rows: primary 2, secondary 1, row", chooser[0].row);
+		QA_UNTIL(chooser[0].row == ROW_SEC && chooser[0].prim == 2 && chooser[0].sec == 1, 3000);
+		qa_check(chooser[0].row == ROW_SEC && chooser[0].prim == 2 && chooser[0].sec == 1, "the weapon rows: primary 2, secondary 1, row", chooser[0].row);
+		{
+			const uint8_t *cl = gclient_of(0);
+			QA_UNTIL(cl && (*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), 2000);
+			qa_check(cl && (*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), "the weapon is down again off the hands row: weapon flags",
+				 cl ? (int)*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) : -1);
+		}
 		qa_frame("lm-weapons");
 		QA_UNTIL(!_stricmp(gun_weapon_now[0], weapon_name[0]), 3000);
 		qa_check(!_stricmp(gun_weapon_now[0], weapon_name[0]) && (gun_hidden[0] > 0 || !gun_tags[0]), "the mannequin holds the secondary, the parts its variant has not hidden",
@@ -2039,10 +2405,14 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		}
 		chooser[0].sec = 1;
 		QA_UNTIL(!_stricmp(gun_weapon_now[0], weapon_name[0]), 3000);
-		qa_press("forward", 150); // (up, back to the body row: the next steps' rows as before)
+		for (int i = 0; i < 4 && chooser[0].row != ROW_BODY; i++) // (up, back to the body row: the next steps' rows as before)
+			qa_press("forward", 150);
+		QA_UNTIL(chooser[0].row == ROW_BODY, 3000);
+	} else if (room_hands) {
 		qa_press("forward", 150);
-		QA_UNTIL(chooser[0].row == 1, 3000);
-	} else
+		QA_UNTIL(chooser[0].row == ROW_BODY, 3000);
+	}
+	if (room_weapons < 2)
 		log_printf("qa: looksmenu: %d weapon rows here: the weapon rows are not tried", room_weapons);
 	if (choosers > 1 && pair) { // player 2 with his own keys on his own PC: two heads on, then the body row and one body back
 		qa_press_as(2, "moveright", 150);
@@ -2051,17 +2421,26 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		qa_press_as(2, "moveleft", 150);
 		Sleep(400);
 		QA_UNTIL(chooser[1].head == head2_p2 && chooser[1].row == 1 && chooser[1].body == body_p2, 3000);
-		qa_check(chooser[1].head == head2_p2 && chooser[1].row == 1 && chooser[1].body == body_p2, "player 2's own keys: two heads on, row 1, one body back", chooser[1].body);
+		qa_check(chooser[1].head == head2_p2 && chooser[1].row == ROW_BODY && chooser[1].body == body_p2, "player 2's own keys: two heads on, row 1, one body back", chooser[1].body);
+		if (room_hands) { // his hands: down, three on
+			const int hands3 = 3 % (hands_count + 1);
+			qa_press_as(2, "back", 150);
+			for (int i = 0; i < 3; i++)
+				qa_press_as(2, "moveright", 150);
+			Sleep(400);
+			QA_UNTIL(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, 3000);
+			qa_check(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, "player 2's own keys: hands", chooser[1].hands);
+		}
 		if (room_weapons >= 3) { // and his weapon rows: down, three on (the primary)
 			qa_press_as(2, "back", 150);
 			for (int i = 0; i < 3; i++)
 				qa_press_as(2, "moveright", 150);
 			Sleep(400);
-			QA_UNTIL(chooser[1].row == 2 && chooser[1].prim == 3, 3000);
-			qa_check(chooser[1].row == 2 && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
+			QA_UNTIL(chooser[1].row == ROW_PRIM && chooser[1].prim == 3, 3000);
+			qa_check(chooser[1].row == ROW_PRIM && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
 		}
 	} else if (choosers > 1)
-		chooser[1].head = 20, chooser[1].body = 40, chooser[1].sec = room_weapons >= 3 ? 3 : 0;
+		chooser[1].head = 20, chooser[1].body = 40, chooser[1].hands = room_hands ? 3 % (hands_count + 1) : 0, chooser[1].sec = room_weapons >= 3 ? 3 : 0;
 	Sleep(1500);
 	qa_frame("lm-both");
 	if (pair)
@@ -2084,20 +2463,22 @@ static DWORD WINAPI room_watch(LPVOID unused)
 {
 	(void)unused;
 	{ // what the level script reads (maps\_mw2coop_looks: flagged for co-op scripts by control.c)
-		int saved[4];
+		int saved[CHOICE_N];
 		char cmd[64];
-		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_n \"%d %d\"\n", head_count + 1, body_count + 1);
+		snprintf(cmd, sizeof(cmd), "set mw2coop_looks_n \"%d %d %d\"\n", head_count + 1, body_count + 1, hands_count + 1);
 		game_cbuf_addtext(cmd);
 		game_cbuf_addtext("set mw2coop_looks_hold 0\nset mw2coop_looks_p1 \"\"\nset mw2coop_looks_p2 \"\"\nset mw2coop_looks_opened \"\"\n");
+		// (made now, before any level, so that both PCs of a network game flag them for the level scripts before one reads them: src/control.c)
+		game_cbuf_addtext("set mw2coop_looks_hands 0\nset mw2coop_look_v0 \"\"\nset mw2coop_look_v1 \"\"\n");
 		choice_load(saved, CHOICE_SPLIT);
 		choice_dvar(saved, 0);
-		log_printf("looks: room: %d heads and %d bodies to choose from; the split screen's last choice %d %d, %d %d", head_count, body_count, saved[0], saved[1],
-			   saved[2], saved[3]);
+		log_printf("looks: room: %d heads, %d bodies and %d hands to choose from; the split screen's last choice %d %d %d, %d %d %d", head_count, body_count,
+			   hands_count, saved[0], saved[1], saved[4], saved[2], saved[3], saved[5]);
 		choice_load(saved, CHOICE_NET); // (a client gets the host's with the session's start, after this)
 		choice_dvar(saved, 1);
-		log_printf("looks: room: the last network game this PC hosted: %d %d, %d %d", saved[0], saved[1], saved[2], saved[3]);
+		log_printf("looks: room: the last network game this PC hosted: %d %d %d, %d %d %d", saved[0], saved[1], saved[4], saved[2], saved[3], saved[5]);
 	}
-	seat_t last[2] = {{0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0}};
+	seat_t last[2] = {{0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0}};
 	for (;;) {
 		Sleep(40);
 		char running[8] = "", qa[400] = "", want[400] = "";
@@ -2120,6 +2501,9 @@ static DWORD WINAPI room_watch(LPVOID unused)
 				snprintf(target, sizeof(target), "mw2coop_look_b%d", n);
 				if (seats[n].ok && seats[n].body && transplant_look_made(target))
 					snprintf(want + strlen(want), sizeof(want) - strlen(want), "%s%s %s", want[0] ? " " : "", target, catalog[body_list[seats[n].body - 1]].model);
+				snprintf(target, sizeof(target), "mw2coop_look_v%d", n); // the first-person hands (made only where the level script asked: hands_copies)
+				if (seats[n].ok && seats[n].hands && transplant_look_made(target))
+					snprintf(want + strlen(want), sizeof(want) - strlen(want), "%s%s %s", want[0] ? " " : "", target, catalog[hands_list[seats[n].hands - 1]].model);
 			}
 		AcquireSRWLockExclusive(&room_lock);
 		const int changed = strcmp(room_target, want) != 0;
@@ -2201,17 +2585,18 @@ void looks_after_continue(void)
 	if (!active || !catalog_count)
 		return;
 	const int net = !native_split_active();
-	char v[64] = "";
-	int c[4] = {0, 0, 0, 0};
+	char v[96] = "";
+	int c[6] = {0, 0, 0, 0, 0, 0};
 	game_dvar_raw(net ? "mw2coop_looks_net" : "mw2coop_looks_saved", v, sizeof(v));
 	for (char *t = v; *t; t++)
 		if (*t == '_')
 			*t = ' ';
-	sscanf(v, "%d %d %d %d", &c[0], &c[1], &c[2], &c[3]);
-	char cmd[160];
-	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_p1 \"%d %d 0 0\"\nset mw2coop_looks_p2 \"%d %d 0 0\"\n", c[0], c[1], c[2], c[3]);
+	sscanf(v, "%d %d %d %d %d %d", &c[0], &c[1], &c[2], &c[3], &c[4], &c[5]);
+	char cmd[200];
+	snprintf(cmd, sizeof(cmd), "set mw2coop_looks_p1 \"%d %d 0 0 0 0 %d\"\nset mw2coop_looks_p2 \"%d %d 0 0 0 0 %d\"\n", c[0], c[1], c[4], c[2], c[3], c[5]);
 	game_cbuf_addtext(cmd);
-	log_printf("looks: a continued session: the players wear the %s kept choice (%d %d, %d %d)", net ? "network game's" : "split screen's", c[0], c[1], c[2], c[3]);
+	log_printf("looks: a continued session: the players wear the %s kept choice (%d %d %d, %d %d %d)", net ? "network game's" : "split screen's", c[0], c[1], c[4], c[2],
+		   c[3], c[5]);
 #endif
 }
 
@@ -2227,6 +2612,9 @@ void looks_level_begin(void)
 	room_have[0] = 0;
 	InterlockedExchange(&hold_on, 0);
 	hold_ended = 0;
+	flags_kept[0] = flags_kept[1] = 0; // (the level's players are made anew)
+	cam[0].ok = cam[1].ok = 0;
+	gun_lift(0);
 	// a level loaded anew (from the menu, the next mission): its room opens again. A restart of the level without a load (the mod's restart at the start
 	// point after a checkpoint that led to the failure again: The Enemy of My Enemy, QA 2026-12-15) keeps the dvar, and the room stays shut (the choice stays)
 	game_cbuf_addtext("set mw2coop_looks_opened \"\"\n");

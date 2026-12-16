@@ -82,6 +82,24 @@ ROLES = {  # a word of the character script name
 }
 
 
+# First-person hands (owner, 2026-12-16: "the hands seen in first person"): the view models the levels' loadouts give (maps\_loadout setViewmodel), each
+# under its own name, with the zone it is built from. Not the levels' "viewmodel_base_viewhands" (each level has its own model under that one name) nor
+# the scenes' viewhands_player_* rigs; the names with a number or _col / _nml at the end are the models' parts and textures.
+HANDS = [  # (model, zone, English, Russian)
+    ('viewhands_airport', 'airport', 'Airport (undercover)', 'Аэропорт (под прикрытием)'),
+    ('viewhands_arctic', 'cliffhanger', 'Task Force 141 (arctic)', 'Отряд 141 (Арктика)'),
+    ('viewhands_black_kit', 'so_showers_gulag', 'Black kit (Spec Ops)', 'Чёрная форма (спецоперации)'),
+    ('viewhands_marine_sniper', 'boneyard', 'Sniper (ghillie suit)', 'Снайпер (маскхалат)'),
+    ('viewhands_sas_woodland', 'estate', 'SAS (woodland)', 'SAS (лес)'),
+    ('viewhands_tf141', 'ending', 'Task Force 141', 'Отряд 141'),
+    ('viewhands_tf141_favela', 'favela', 'Task Force 141 (favela)', 'Отряд 141 (фавела)'),
+    ('viewhands_udt', 'gulag', 'Navy SEALs (divers)', '«Морские котики» (пловцы)'),
+    ('viewhands_us_army', 'ending', 'US Army Rangers', 'Рейнджеры армии США'),
+    ('viewhands_us_army_dmg', 'dcburning', 'US Army Rangers (wounded)', 'Рейнджеры армии США (раненый)'),
+    ('viewhands_usmc', 'favela', 'US Marines', 'Морская пехота США'),
+]
+
+
 def faction(char):
     for prefix, en, ru in FACTIONS:
         if char == prefix or char.startswith(prefix + '_'):
@@ -141,12 +159,15 @@ def main():
             for i, (model, zone) in enumerate(ms):
                 tail = ' (%d)' % (i + 1) if len(ms) > 1 else ''
                 lines.append('\t'.join((kind, model, zone, en + tail, ru + tail)))
+    for model, zone, en, ru in sorted(HANDS, key=lambda h: h[2].lower()):
+        lines.append('\t'.join(('hands', model, zone, en, ru)))
     with open(sys.argv[3], 'w', encoding='utf-8', newline='\n') as f:
-        f.write('# The looks add-on: every head and body of the game. Made by tools/make_looks_catalog.py.\n')
+        f.write('# The looks add-on: every head, body and first-person hands of the game. Made by tools/make_looks_catalog.py.\n')
         f.write('# kind<TAB>model<TAB>zone it is built from<TAB>English name<TAB>Russian name\n')
         f.write('\n'.join(lines) + '\n')
-    print('%d lines (%d bodies, %d heads), zones: %s' % (len(lines), sum(l.startswith('body') for l in lines), sum(l.startswith('head') for l in lines),
-          ' '.join(sorted({l.split('\t')[2] for l in lines}, key=order.index))))
+    print('%d lines (%d bodies, %d heads, %d hands), zones: %s' % (len(lines), sum(l.startswith('body') for l in lines), sum(l.startswith('head') for l in lines),
+          sum(l.startswith('hands') for l in lines),
+          ' '.join(sorted({l.split('\t')[2] for l in lines}, key=lambda z: (order.index(z) if z in order else len(order), z)))))
 
 
 main()
