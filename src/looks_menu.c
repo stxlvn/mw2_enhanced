@@ -426,16 +426,12 @@ void looks_menu_draw_view(int seat)
 	}
 	draw_menu(seat, &m);
 }
-// after a cgame draw: in the split screen player 2's menu when the draw ended in his frame (player 1's was drawn in his own, looks_menu_draw_view), in a
-// network game this PC's player's
+// after a cgame draw: in a network game this PC's player's menu (in the split screen native.c draws each player's in his own frame while his context is live,
+// looks_menu_draw_view: the keys a text names are his, a pad's buttons for a pad player)
 void looks_menu_draw(void)
 {
-	if (!looks_active())
+	if (!looks_active() || native_split_active())
 		return;
-	float ox, oy;
-	if (!native_split_active())
-		looks_menu_draw_view(netwatch_this_pc_hosts() ? 0 : 1);
-	else if (native_p2_view_offset(&ox, &oy))
-		looks_menu_draw_view(1);
+	looks_menu_draw_view(netwatch_this_pc_hosts() ? 0 : 1);
 }
 #endif

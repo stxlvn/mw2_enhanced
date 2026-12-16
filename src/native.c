@@ -4628,6 +4628,9 @@ static void cg_draw_hook_inner(unsigned local_client, int a, int b)
 			if (CFG_ONCE("flipwatch", 0))
 				flip_watch(1);
 #endif
+#ifdef _WIN64
+			looks_menu_draw_view(1); // the fitting room's menu of player 2, in his frame while his context is live (his pad's buttons in its keys: padglyphs.c)
+#endif
 			if (!CFG_ONCE("exp11same", 0))
 				ctx_swap_after_p2_draw();
 		}
