@@ -8,7 +8,7 @@
 //                        (src/progress.c), and the room's choice at each mission after it (the same frames on both PCs give both the same).
 //   mw2coop_looks_w      "<weapon> <weapon> ...": the level's own player weapons (src/looks.c weapons_publish, before this script starts), the room's weapon
 //                        rows (owner, 2026-12-15: "the weapons", as the video's Primary Weapon / Secondary Weapon), precached here; the chosen ones are given
-//                        as the room closes (weapons_give), the mission's own by default;
+//                        as the room closes (weapons_give), the mission's own by default; none in a "once a session" game (owner, 2026-12-16);
 //   mw2coop_looks_mode   the lobby's Change of looks row (src/access.c; owner, 2026-12-15), the host's, sent like friendly fire: "0" off (the mission's own
 //                        models, no room), "1" once a session (the room at the session's first mission; this script makes it "3" once it has been open, on
 //                        both PCs in the same frame, and the next missions keep the choice), "2" before each mission (also when empty: no lobby).
@@ -48,8 +48,13 @@ player_models( n, models )
 	PrecacheShader( "black" );	// (the menu's backing)
 	if ( !isdefined( level.mw2coop_looks_weapons ) )
 	{
-		// the room's weapons: registered now, while the level starts (a weapon is given later only if it was); the list is the zones' own, so each is there
-		level.mw2coop_looks_weapons = StrTok( GetDvar( "mw2coop_looks_w" ), " " );
+		// the room's weapons: registered now, while the level starts (a weapon is given later only if it was); the list is the zones' own, so each is there.
+		// None in a "once a session" game (owner, 2026-12-16): the room is only at its first mission, and each mission after has its own weapons (the DLL
+		// reads the same dvar as the room opens: src/looks.c hold_check)
+		if ( GetDvar( "mw2coop_looks_mode" ) == "1" )
+			level.mw2coop_looks_weapons = [];
+		else
+			level.mw2coop_looks_weapons = StrTok( GetDvar( "mw2coop_looks_w" ), " " );
 		foreach ( w in level.mw2coop_looks_weapons )
 			PrecacheItem( w );
 	}
@@ -281,14 +286,21 @@ enter( n, place )
 	if ( self.mw2coop_room_prone )
 		self AllowCrouch( true );
 	self PlayerLinkToDelta( self.mw2coop_room_anchor, "tag_origin", 1, 0, 0, 0, 0 );
-	m = Spawn( "script_model", place.mannequins[ n ] );
-	m.angles = ( 0, yaw + 180, 0 );
+	// his character, three times in one place: as it holds a rifle, a pistol and a launcher (owner, 2026-12-16: a pistol held as a rifle), one of them
+	// seen at a time
 	models = [];
 	models[ 0 ] = self.mw2coop_body;
 	models[ 1 ] = self.mw2coop_head;
-	m maps\_mw2coop_bodies::mannequin( models );
+	poses = [];
+	for ( pose = 0; pose < 3; pose++ )
+	{
+		poses[ pose ] = Spawn( "script_model", place.mannequins[ n ] );
+		poses[ pose ].angles = ( 0, yaw + 180, 0 );
+		poses[ pose ] maps\_mw2coop_bodies::mannequin( models, pose );
+	}
 	// his gun in its hands, as in the video: the mission's, and while the room is open the one chosen in its weapon rows (the DLL changes it in the held
-	// frames from the players' commands: "mw2coop_looks_g1" tells it the mannequin and what it holds)
+	// frames from the players' commands, shows the character whose hands fit it and hides the parts the weapon has not, as a scope it was not given:
+	// "mw2coop_looks_g1" tells it the three characters, the one seen, and the gun)
 	gun_model = "";
 	gun = self GetCurrentWeapon();
 	if ( !isdefined( gun ) || gun == "none" )
@@ -297,16 +309,27 @@ enter( n, place )
 		if ( have.size )
 			gun = have[ 0 ];
 	}
+	seen = 0;
 	if ( isdefined( gun ) && gun != "none" )
 	{
+		class = WeaponClass( gun );
+		if ( class == "pistol" )
+			seen = 1;
+		else if ( class == "rocketlauncher" )
+			seen = 2;
 		gun_model = GetWeaponModel( gun );
 		if ( isdefined( gun_model ) && gun_model != "" )
-			m Attach( gun_model, "tag_weapon_right" );
+			poses[ seen ] Attach( gun_model, "tag_weapon_right" );
 		else
 			gun_model = "";
 	}
-	SetDvar( "mw2coop_looks_g" + ( n + 1 ), m GetEntityNumber() + " " + gun_model );
-	self.mw2coop_room_mannequin = m;
+	if ( gun_model == "" )
+		gun = "";
+	for ( pose = 0; pose < 3; pose++ )
+		if ( pose != seen )
+			poses[ pose ] Hide();
+	SetDvar( "mw2coop_looks_g" + ( n + 1 ), poses[ 0 ] GetEntityNumber() + " " + poses[ 1 ] GetEntityNumber() + " " + poses[ 2 ] GetEntityNumber() + " " + seen + " " + gun_model + " " + gun );
+	self.mw2coop_room_mannequins = poses;
 	self.mw2coop_room_hud = self menu_hud( n );
 	self.mw2coop_look_state = 1;
 	self publish( n );
@@ -317,7 +340,8 @@ leave( n )
 {
 	foreach ( h in self.mw2coop_room_hud )
 		h Destroy();
-	self.mw2coop_room_mannequin Delete();
+	foreach ( m in self.mw2coop_room_mannequins )
+		m Delete();
 	SetDvar( "mw2coop_looks_g" + ( n + 1 ), "" );
 	self Unlink();
 	self.mw2coop_room_anchor Delete();

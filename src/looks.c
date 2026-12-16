@@ -1224,6 +1224,9 @@ static void room_step_f(void)
 static char weapon_name[MAX_ROOM_WEAPONS][48];
 static char weapon_shown[MAX_ROOM_WEAPONS][96]; // (the game's code page)
 static int weapon_count;
+// the open room's weapon rows: the level's weapons, or none in a "once a session" game (owner, 2026-12-16: the room is only at its first mission and the
+// missions after have their own weapons). Read from the mode as the room opens, in the game frame, as maps\_mw2coop_looks::player_models reads it
+static int room_weapons;
 
 // a dvar set now, in this game frame (the console's buffer runs at the next frame, one PC a frame later than the other in a network game), readable by
 // co-op scripts (control.c)
@@ -1354,9 +1357,9 @@ static seat_t seat_read(int n)
 		s.head = 0;
 	if (s.body < 0 || s.body > body_count)
 		s.body = 0;
-	if (s.prim < 0 || s.prim > weapon_count)
+	if (s.prim < 0 || s.prim > room_weapons)
 		s.prim = 0;
-	if (s.sec < 0 || s.sec > weapon_count)
+	if (s.sec < 0 || s.sec > room_weapons)
 		s.sec = 0;
 	return s;
 }
@@ -1377,7 +1380,7 @@ static void row_text(const seat_t *s, int row, char *out, int size)
 	static const char *const labels[4] = {"MW2COOP_LOOKS_HEAD", "MW2COOP_LOOKS_BODY", "MW2COOP_LOOKS_PRIMARY", "MW2COOP_LOOKS_SECONDARY"};
 	static const char *const english[4] = {"Head", "Body", "Primary weapon", "Secondary weapon"};
 	const int idx = row == 0 ? s->head : row == 1 ? s->body : row == 2 ? s->prim : s->sec;
-	const int count = row == 0 ? head_count : row == 1 ? body_count : weapon_count;
+	const int count = row == 0 ? head_count : row == 1 ? body_count : room_weapons;
 	const char *label = localize_mod_text(labels[row]);
 	char name[200];
 	if (idx <= 0) {
@@ -1487,7 +1490,7 @@ static void choice_save(const seat_t seats[2], int net)
 static volatile LONG hold_on; // the level is held (the main thread sets it; read by the hooks on it and by the QA thread)
 static int hold_ended;	      // (main thread) the hold ended, and mw2coop_looks_hold may still read 1 until the console has set it
 static int hold_frames;
-static unsigned hold_time;
+static unsigned hold_time, hold_end_time; // the script time as the hold began, and as it ended (QA)
 typedef struct {
 	int head, body, row, ready, prim, sec;
 	int fwd_was, dir_was, use_was, repeat;
@@ -1496,60 +1499,162 @@ typedef struct {
 static chooser_t chooser[2];
 
 // The mannequin's gun: the weapon of the row being chosen (the secondary while on its row, else the primary, else the secondary), the mission's own gun
-// with no weapon chosen. The script tells which entity is the mannequin and what it holds ("mw2coop_looks_g1": "<entity> <model>"); the hold changes the
-// gun in the game frame, from the players' commands (both PCs of a network game the same frame), with the game's own Attach and Detach.
+// with no weapon chosen. The script makes the player's character three times in one place, holding a rifle, a pistol and a launcher (one seen at a time),
+// and tells which entities they are and what the seen one holds ("mw2coop_looks_g1": "<rifle's> <pistol's> <launcher's> <seen 0-2> <model> <weapon>").
+// The hold changes the gun in the game frame, from the players' commands (both PCs of a network game the same frame), with the game's own Attach and
+// Detach; it shows the character whose hands fit the weapon's class (as the script's Hide / Show: the entity flags 0x30) and hides the parts of the
+// weapon's model its variant has not (a weapon's model carries every scope and grip it can have; its hideTags say which go: as GetWeaponHideTags and
+// HidePart do). An Attach makes the entity's model anew, which shows every part again: the parts are hidden after each.
 #define RVA_G_ENT_ATTACH XR(0x19f0c0) // int G_EntAttach(gentity *, const char *model, unsigned tag (a script string), int ignoreCollision)
 #define RVA_G_ENT_DETACH XR(0x19f290) // int G_EntDetach(gentity *, const char *model, unsigned tag)
 #define RVA_SL_FIND_STRING XR(0x21a3d0) // unsigned SL_FindLowercaseString(const char *): 0 if the string is not there
-#define WEAPONDEF_WORLD_MODELS 0x2e0   // WeaponDef: XModel *worldModel[] (GetWeaponModel, rva 0x185960)
-static int gun_ent[2] = {-1, -1};
-static char gun_first[2][64], gun_now[2][64];
+#define RVA_ENT_DOBJ XR(0x1fede0)	 // DObj *Com_GetServerDObj(gentity *): NULL with no model (HidePart, rva 0x187a20)
+#define RVA_DOBJ_MODEL_BONE XR(0x296720) // uint8_t DObjGetModelBoneIndex(DObj *, const char *model, unsigned tag): 0xff when the model has no such part
+#define RVA_DOBJ_HIDDEN_GET XR(0x2997a0) // void DObjGetHidePartBits(DObj *, uint32_t bits[6]) (DObj +0x8c, 192 parts, the highest bit the first part)
+#define RVA_DOBJ_HIDDEN_SET XR(0x296bd0) // void DObjSetHidePartBits(DObj *, const uint32_t bits[6])
+#define WEAPONDEF_WORLD_MODELS 0x2e0	 // WeaponDef: XModel *worldModel[] (GetWeaponModel, rva 0x185960)
+#define WEAPONDEF_CLASS 0x58		 // WeaponDef: weapClass (5 a pistol, 7 a launcher)
+#define WEAPON_HIDE_TAGS 0x18		 // the weapon (WeaponCompleteDef): uint16_t *hideTags, 32 script strings, 0 ends them (GetWeaponHideTags, rva 0x185a20)
+#define ENT_FLAGS 0xc			 // gentity: the flags the script's Hide sets (0x30) and Show clears (rva 0x192860, 0x192830)
+static int gun_ent[2][3] = {{-1, -1, -1}, {-1, -1, -1}};
+static int gun_pose[2];
+static char gun_first[2][64], gun_first_weapon[2][64], gun_now[2][64], gun_weapon_now[2][64];
+static int gun_tags[2], gun_hidden[2]; // (QA) the hide tags of the gun held and how many of its parts were hidden
+
+// the game's code where the reference build has it (a build whose addresses moved gives other bytes: no gun is changed there)
+static int gun_calls_ok(void)
+{
+	static int ok = -1;
+	if (ok >= 0)
+		return ok;
+	static const struct {
+		unsigned rva;
+		uint8_t n, head[5];
+	} code[] = {{0x19f0c0, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x19f290, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x21a3d0, 5, {0x40, 0x56, 0x57, 0xb8, 0x28}},
+		    {0x1fede0, 3, {0x48, 0x8d, 0x05}}, {0x296720, 5, {0x48, 0x89, 0x5c, 0x24, 0x10}}, {0x2997a0, 5, {0x0f, 0x10, 0x81, 0x8c, 0x00}},
+		    {0x296bd0, 5, {0x0f, 0x10, 0x02, 0x0f, 0x11}}};
+	ok = 1;
+	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
+		const uint8_t *at = img() + XR(code[i].rva);
+		if (!readable(at, code[i].n) || memcmp(at, code[i].head, code[i].n)) {
+			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the mannequin keeps the mission's gun", code[i].rva);
+			ok = 0;
+		}
+	}
+	return ok;
+}
+
+static const uint8_t *weapon_full(const char *weapon)
+{
+	const uint8_t *e = weapon && *weapon ? find_entry(T_WEAPON, weapon) : NULL;
+	const uint8_t *full = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	return full && readable(full, 0x20) ? full : NULL;
+}
+
+static const uint8_t *weapon_def(const char *weapon)
+{
+	const uint8_t *full = weapon_full(weapon);
+	const uint8_t *def = full ? *(const uint8_t *const *)(full + 8) : NULL;
+	return def && readable(def, WEAPONDEF_WORLD_MODELS + 8) ? def : NULL;
+}
 
 static const char *weapon_world_model(const char *weapon)
 {
-	const uint8_t *e = find_entry(T_WEAPON, weapon);
-	const uint8_t *full = e ? *(const uint8_t *const *)(e + 8) : NULL;
-	const uint8_t *def = full && readable(full, 16) ? *(const uint8_t *const *)(full + 8) : NULL;
-	const uint8_t *const *models = def && readable(def, WEAPONDEF_WORLD_MODELS + 8) ? *(const uint8_t *const *const *)(def + WEAPONDEF_WORLD_MODELS) : NULL;
+	const uint8_t *def = weapon_def(weapon);
+	const uint8_t *const *models = def ? *(const uint8_t *const *const *)(def + WEAPONDEF_WORLD_MODELS) : NULL;
 	const uint8_t *model = models && readable(models, 8) ? models[0] : NULL;
 	const char *name = model && readable(model, 8) ? *(const char *const *)model : NULL;
 	return name && readable(name, 1) && *name ? name : NULL;
 }
 
+// which of the three characters holds it: 1 a pistol, 2 a launcher, 0 the rest (as the script's WeaponClass "pistol", "rocketlauncher")
+static int weapon_pose(const char *weapon)
+{
+	const uint8_t *def = weapon_def(weapon);
+	const int cls = def ? *(const int *)(def + WEAPONDEF_CLASS) : 0;
+	return cls == 5 ? 1 : cls == 7 ? 2 : 0;
+}
+
+// the parts hidden (the weapon's hide tags it has: a tag its model has not is left)
+static int gun_hide_parts(uint8_t *ent, const char *model, const char *weapon, int *tag_count)
+{
+	const uint8_t *full = weapon_full(weapon);
+	const uint16_t *tags = full ? *(const uint16_t *const *)(full + WEAPON_HIDE_TAGS) : NULL;
+	*tag_count = 0;
+	if (!tags || !readable(tags, 64))
+		return 0;
+	uint8_t *dobj = ((uint8_t * (*)(uint8_t *))(img() + RVA_ENT_DOBJ))(ent);
+	if (!dobj)
+		return 0;
+	uint32_t bits[8] = {0};
+	((void (*)(uint8_t *, uint32_t *))(img() + RVA_DOBJ_HIDDEN_GET))(dobj, bits);
+	int hidden = 0;
+	for (int i = 0; i < 32 && tags[i]; i++) {
+		++*tag_count;
+		const unsigned bone = ((uint8_t(*)(uint8_t *, const char *, unsigned))(img() + RVA_DOBJ_MODEL_BONE))(dobj, model, tags[i]);
+		if (bone < 192)
+			bits[bone >> 5] |= 0x80000000u >> (bone & 31), hidden++;
+	}
+	if (hidden)
+		((void (*)(uint8_t *, const uint32_t *))(img() + RVA_DOBJ_HIDDEN_SET))(dobj, bits);
+	return hidden;
+}
+
 static void gun_read(int n)
 {
-	char name[24], v[96] = "";
+	char name[24], v[200] = "";
 	snprintf(name, sizeof(name), "mw2coop_looks_g%d", n + 1);
-	gun_ent[n] = -1;
-	gun_first[n][0] = gun_now[n][0] = 0;
-	int ent = -1;
-	if (game_dvar_raw(name, v, sizeof(v)) && sscanf(v, "%d %63s", &ent, gun_first[n]) >= 1 && ent > 0 && ent < 2048) {
-		gun_ent[n] = ent;
-		lstrcpynA(gun_now[n], gun_first[n], sizeof(gun_now[n]));
-	}
+	for (int p = 0; p < 3; p++)
+		gun_ent[n][p] = -1;
+	gun_pose[n] = 0;
+	gun_first[n][0] = gun_first_weapon[n][0] = gun_now[n][0] = gun_weapon_now[n][0] = 0;
+	int e[3] = {-1, -1, -1}, seen = 0;
+	if (!game_dvar_raw(name, v, sizeof(v)) || sscanf(v, "%d %d %d %d %63s %63s", &e[0], &e[1], &e[2], &seen, gun_first[n], gun_first_weapon[n]) < 4)
+		return;
+	for (int p = 0; p < 3; p++)
+		if (e[p] <= 0 || e[p] >= 2048)
+			return;
+	for (int p = 0; p < 3; p++)
+		gun_ent[n][p] = e[p];
+	gun_pose[n] = seen >= 0 && seen < 3 ? seen : 0;
+	lstrcpynA(gun_now[n], gun_first[n], sizeof(gun_now[n])); // (the script's Attach; gun_weapon_now stays empty: the first step hides its parts)
 }
 
 static void gun_show(int n)
 {
 	const chooser_t *c = &chooser[n];
-	if (gun_ent[n] < 0)
+	if (gun_ent[n][0] < 0 || !gun_calls_ok())
 		return;
 	const int w = c->row == 3 && c->sec ? c->sec : c->prim ? c->prim : c->sec;
-	const char *want = w > 0 && w <= weapon_count ? weapon_world_model(weapon_name[w - 1]) : gun_first[n];
-	if (!want)
-		want = gun_first[n];
-	if (!_stricmp(want, gun_now[n]))
+	const char *weapon = w > 0 && w <= room_weapons ? weapon_name[w - 1] : gun_first_weapon[n];
+	const char *want = weapon[0] ? weapon_world_model(weapon) : NULL;
+	if (!want) // (a weapon whose model is not there: the mission's gun)
+		weapon = gun_first_weapon[n], want = gun_first[n];
+	if (!_stricmp(weapon, gun_weapon_now[n]) && !_stricmp(want, gun_now[n]))
 		return;
+	const int pose = weapon[0] ? weapon_pose(weapon) : gun_pose[n];
 	const unsigned tag = ((unsigned (*)(const char *))(img() + RVA_SL_FIND_STRING))("tag_weapon_right");
-	uint8_t *ent = img() + RVA_GENTITIES + (size_t)gun_ent[n] * GENTITY_SIZE;
 	if (!tag)
 		return;
+	uint8_t *was = img() + RVA_GENTITIES + (size_t)gun_ent[n][gun_pose[n]] * GENTITY_SIZE;
+	uint8_t *ent = img() + RVA_GENTITIES + (size_t)gun_ent[n][pose] * GENTITY_SIZE;
 	if (gun_now[n][0])
-		((int (*)(uint8_t *, const char *, unsigned))(img() + RVA_G_ENT_DETACH))(ent, gun_now[n], tag);
+		((int (*)(uint8_t *, const char *, unsigned))(img() + RVA_G_ENT_DETACH))(was, gun_now[n], tag);
 	gun_now[n][0] = 0;
-	if (*want && ((int (*)(uint8_t *, const char *, unsigned, int))(img() + RVA_G_ENT_ATTACH))(ent, want, tag, 0))
+	if (pose != gun_pose[n]) {
+		*(uint32_t *)(was + ENT_FLAGS) |= 0x30;
+		*(uint32_t *)(ent + ENT_FLAGS) &= ~0x30u;
+		gun_pose[n] = pose;
+	}
+	gun_tags[n] = gun_hidden[n] = 0;
+	if (*want && ((int (*)(uint8_t *, const char *, unsigned, int))(img() + RVA_G_ENT_ATTACH))(ent, want, tag, 0)) {
 		lstrcpynA(gun_now[n], want, sizeof(gun_now[n]));
-	log_printf("looks: room: player %d's mannequin holds %s", n + 1, gun_now[n][0] ? gun_now[n] : "nothing");
+		gun_hidden[n] = gun_hide_parts(ent, want, weapon, &gun_tags[n]);
+	}
+	lstrcpynA(gun_weapon_now[n], weapon, sizeof(gun_weapon_now[n]));
+	static const char *const poses[3] = {"a rifle's", "a pistol's", "a launcher's"};
+	log_printf("looks: room: player %d's mannequin holds %s (%s) in %s hands, %d of its %d hide tags hidden", n + 1, gun_now[n][0] ? gun_now[n] : "nothing",
+		   weapon[0] ? weapon : "no weapon", poses[pose], gun_hidden[n], gun_tags[n]);
 }
 static int choosers;
 static void (*inc_time_original)(void);
@@ -1643,6 +1748,11 @@ static void hold_check(void)
 	}
 	if (hold_ended)
 		return;
+	char mode[8] = "";
+	game_dvar_raw("mw2coop_looks_mode", mode, sizeof(mode));
+	room_weapons = mode[0] == '1' && !mode[1] ? 0 : weapon_count;
+	if (!room_weapons && weapon_count)
+		log_printf("looks: room: no weapon rows: the lobby's change of looks is once a session (each mission after has its own weapons)");
 	choosers = 0;
 	for (int n = 0; n < 2; n++) {
 		const seat_t s = seat_read(n);
@@ -1662,7 +1772,7 @@ static void hold_check(void)
 		return;
 	}
 	game_cbuf_addtext("set mw2coop_looks_qa_ready \"\"\n");
-	hold_time = script_time();
+	hold_time = hold_end_time = script_time();
 	hold_frames = 0;
 	InterlockedExchange(&hold_on, 1);
 	view_plain(1);
@@ -1674,7 +1784,7 @@ static void hold_check(void)
 
 static void step_choice(chooser_t *c, int d)
 {
-	const int count = (c->row == 0 ? head_count : c->row == 1 ? body_count : weapon_count) + 1;
+	const int count = (c->row == 0 ? head_count : c->row == 1 ? body_count : room_weapons) + 1;
 	int *v = c->row == 0 ? &c->head : c->row == 1 ? &c->body : c->row == 2 ? &c->prim : &c->sec;
 	*v = (*v + d + count) % count;
 }
@@ -1695,7 +1805,7 @@ static void room_tick(void)
 		const int use = cl && ((*(const uint32_t *)(cl + GCLIENT_BUTTONS) | *(const uint32_t *)(cl + GCLIENT_BUTTONS_NEW)) & 0x28);
 		if (!c->ready) {
 			const int v = forward > 40 ? 1 : forward < -40 ? -1 : 0; // forward / back: the row above / below (the weapon rows only with weapons here)
-			const int rows = weapon_count ? 4 : 2;
+			const int rows = room_weapons ? 4 : 2;
 			if (v && v != c->fwd_was)
 				c->row = (c->row - v + rows) % rows;
 			c->fwd_was = v;
@@ -1727,7 +1837,8 @@ static void room_tick(void)
 		hold_ended = 1;
 		InterlockedExchange(&hold_on, 0);
 		view_plain(0);
-		log_printf("looks: room: all ready: the level goes on after %d held frames (script time %u, held at %u)", hold_frames, script_time(), hold_time);
+		hold_end_time = script_time();
+		log_printf("looks: room: all ready: the level goes on after %d held frames (script time %u, held at %u)", hold_frames, hold_end_time, hold_time);
 	}
 }
 
@@ -1798,24 +1909,27 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		   chooser[1].body, chooser[1].row, choosers);
 	const int pair = !native_split_active();
 	log_printf("qa: looksmenu: %s", pair ? "a network pair: each PC presses its own player's keys" : "the split screen");
+	// the steps from where the room opened: the choice kept from a mission before (the split screen's, or the network game's at a mission after the first)
+	const int heads = head_count + 1, bodies = body_count + 1, h0 = chooser[0].head, b0 = chooser[0].body, h1 = chooser[1].head, b1 = chooser[1].body;
+	const int head3 = (h0 + 3) % heads, body4 = (b0 + 4) % bodies, head2_p2 = (h1 + 2) % heads, body_p2 = (b1 + bodies - 1) % bodies;
 	for (int i = 0; i < 3; i++)
 		qa_press("moveright", 150);
 	Sleep(400);
-	QA_UNTIL(chooser[0].head == 3, 3000);
-	qa_check(chooser[0].head == 3 && chooser[0].row == 0, "three steps right: head", chooser[0].head);
+	QA_UNTIL(chooser[0].head == head3, 3000);
+	qa_check(chooser[0].head == head3 && chooser[0].row == 0, "three steps right: head", chooser[0].head);
 	qa_frame("lm-head3");
 	qa_press("back", 150);
 	for (int i = 0; i < 5; i++)
 		qa_press("moveright", 150);
 	qa_press("moveleft", 150);
 	Sleep(400);
-	QA_UNTIL(chooser[0].row == 1 && chooser[0].body == 4, 3000);
-	qa_check(chooser[0].row == 1 && chooser[0].body == 4, "down, five right, one left: row 1, body", chooser[0].body);
+	QA_UNTIL(chooser[0].row == 1 && chooser[0].body == body4, 3000);
+	qa_check(chooser[0].row == 1 && chooser[0].body == body4, "down, five right, one left: row 1, body", chooser[0].body);
 	qa_frame("lm-body4");
 	qa_press("moveright", 2000);
-	QA_UNTIL(chooser[0].body > 10, 3000);
-	qa_check(chooser[0].body > 10, "a held key steps on: body", chooser[0].body);
-	if (weapon_count >= 2) { // the weapon rows: down to the primary, two on; down to the secondary, one on
+	QA_UNTIL((chooser[0].body - body4 + bodies) % bodies > 6, 3000);
+	qa_check((chooser[0].body - body4 + bodies) % bodies > 6, "a held key steps on: body", chooser[0].body);
+	if (room_weapons >= 2) { // the weapon rows: down to the primary, two on; down to the secondary, one on
 		qa_press("back", 150);
 		qa_press("moveright", 150);
 		qa_press("moveright", 150);
@@ -1825,20 +1939,43 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		QA_UNTIL(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, 3000);
 		qa_check(chooser[0].row == 3 && chooser[0].prim == 2 && chooser[0].sec == 1, "the weapon rows: primary 2, secondary 1, row", chooser[0].row);
 		qa_frame("lm-weapons");
+		QA_UNTIL(!_stricmp(gun_weapon_now[0], weapon_name[0]), 3000);
+		qa_check(!_stricmp(gun_weapon_now[0], weapon_name[0]) && (gun_hidden[0] > 0 || !gun_tags[0]), "the mannequin holds the secondary, the parts its variant has not hidden",
+			 gun_hidden[0]);
+		// the hands (owner, 2026-12-16: a pistol held as a rifle): a pistol in the pistol's character's, a launcher in the launcher's; the secondary's choice
+		// set here, then back to the first
+		for (int pose = 1; pose <= 2; pose++) {
+			int pick = 0;
+			for (int i = 0; i < room_weapons && !pick; i++)
+				if (weapon_pose(weapon_name[i]) == pose)
+					pick = i + 1;
+			if (!pick) {
+				log_printf("qa: looksmenu: no %s in the weapon rows here", pose == 1 ? "pistol" : "launcher");
+				continue;
+			}
+			chooser[0].sec = pick;
+			QA_UNTIL(gun_pose[0] == pose && !_stricmp(gun_weapon_now[0], weapon_name[pick - 1]), 3000);
+			qa_check(gun_pose[0] == pose && !_stricmp(gun_weapon_now[0], weapon_name[pick - 1]),
+				 pose == 1 ? "a pistol in the hands of the pistol's character: pose" : "a launcher in the hands of the launcher's character: pose", gun_pose[0]);
+			Sleep(500);
+			qa_frame(pose == 1 ? "lm-pistol" : "lm-launcher");
+		}
+		chooser[0].sec = 1;
+		QA_UNTIL(!_stricmp(gun_weapon_now[0], weapon_name[0]), 3000);
 		qa_press("forward", 150); // (up, back to the body row: the next steps' rows as before)
 		qa_press("forward", 150);
 		QA_UNTIL(chooser[0].row == 1, 3000);
 	} else
-		log_printf("qa: looksmenu: %d weapons here: the weapon rows are not tried", weapon_count);
+		log_printf("qa: looksmenu: %d weapon rows here: the weapon rows are not tried", room_weapons);
 	if (choosers > 1 && pair) { // player 2 with his own keys on his own PC: two heads on, then the body row and one body back
 		qa_press_as(2, "moveright", 150);
 		qa_press_as(2, "moveright", 150);
 		qa_press_as(2, "back", 150);
 		qa_press_as(2, "moveleft", 150);
 		Sleep(400);
-		QA_UNTIL(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, 3000);
-		qa_check(chooser[1].head == 2 && chooser[1].row == 1 && chooser[1].body == body_count, "player 2's own keys: head 2, row 1, the last body", chooser[1].body);
-		if (weapon_count >= 3) { // and his weapon rows: down, three on (the primary)
+		QA_UNTIL(chooser[1].head == head2_p2 && chooser[1].row == 1 && chooser[1].body == body_p2, 3000);
+		qa_check(chooser[1].head == head2_p2 && chooser[1].row == 1 && chooser[1].body == body_p2, "player 2's own keys: two heads on, row 1, one body back", chooser[1].body);
+		if (room_weapons >= 3) { // and his weapon rows: down, three on (the primary)
 			qa_press_as(2, "back", 150);
 			for (int i = 0; i < 3; i++)
 				qa_press_as(2, "moveright", 150);
@@ -1847,7 +1984,7 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			qa_check(chooser[1].row == 2 && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
 		}
 	} else if (choosers > 1)
-		chooser[1].head = 20, chooser[1].body = 40, chooser[1].sec = weapon_count >= 3 ? 3 : 0;
+		chooser[1].head = 20, chooser[1].body = 40, chooser[1].sec = room_weapons >= 3 ? 3 : 0;
 	Sleep(1500);
 	qa_frame("lm-both");
 	if (pair)
@@ -1857,7 +1994,8 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 	Sleep(800);
 	QA_UNTIL(choosers < 2 || chooser[1].ready, 3000);
 	qa_frame("lm-p2ready");
-	qa_check(hold_on && script_time() == hold_time, "the script time stood while the room was open: held frames", hold_frames);
+	// (as the hold ended, when it has: in a pair the partner's Use may end it before this PC's check, QA 2026-12-16)
+	qa_check((hold_on ? script_time() : hold_end_time) == hold_time, "the script time stood while the room was open: held frames", hold_frames);
 	qa_press("activate", 150);
 	for (int i = 0; i < 50 && hold_on; i++)
 		Sleep(100);
@@ -1901,7 +2039,7 @@ static DWORD WINAPI room_watch(LPVOID unused)
 				const char *wait = seats[n].state == 2 ? localize_mod_text("MW2COOP_LOOKS_WAIT") : NULL;
 				if (wait) // ready: "Ready. Waiting for your partner" in the head's row, the others empty
 					lstrcpynA(text, row ? " " : wait, sizeof(text));
-				else if (row >= 2 && !weapon_count)
+				else if (row >= 2 && !room_weapons)
 					lstrcpynA(text, " ", sizeof(text));
 				else
 					row_text(&seats[n], row, text, sizeof(text));

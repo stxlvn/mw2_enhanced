@@ -156,7 +156,9 @@ rm -f $A/mw2coop/mw2coop.log $B/mw2coop/mw2coop.log
 		now=$(date +%s); [ -n "$WD_DEBUG" ] && echo "$(date +%T) wd a=$(( now - $(stat -c %Y "$A/mw2coop/mw2coop.log" 2>/dev/null || echo 0) )) b=$(( now - $(stat -c %Y "$B/mw2coop/mw2coop.log" 2>/dev/null || echo 0) ))" >> /tmp/wd.txt
 		la=$(stat -c %Y "$A/mw2coop/mw2coop.log" 2>/dev/null || echo 0)
 		lb=$(stat -c %Y "$B/mw2coop/mw2coop.log" 2>/dev/null || echo 0)
-		if [ "$hang_told" != 1 ] && [ "$la" -gt 0 ] && [ "$lb" -gt 0 ] && [ $((now - la)) -gt 25 ] && [ $((now - lb)) -gt 25 ]; then
+		# (not once the scenario is done on both: the copies are idle then, and closed by run_test.ps1)
+		if [ "$hang_told" != 1 ] && [ "$la" -gt 0 ] && [ "$lb" -gt 0 ] && [ $((now - la)) -gt 25 ] && [ $((now - lb)) -gt 25 ] &&
+			! { grep -aqE "qa: [0-9]+: ([a-z0-9_]+: )?done" "$A/mw2coop/mw2coop.log" && grep -aqE "qa: [0-9]+: ([a-z0-9_]+: )?done" "$B/mw2coop/mw2coop.log"; }; then
 			rm -f "$A/mw2coop/stacks.txt" "$B/mw2coop/stacks.txt"
 			: > "$A/mw2coop/dumpstacks"; : > "$B/mw2coop/dumpstacks"
 			sleep 6
