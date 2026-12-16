@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The character looks add-on, a separate archive that each nightly carries** (owner, 2026-12-14: a head, a body and the weapons from every character of the game, "as a separate add-on like DLSS"; 2026-12-16: "add the new add-on's build to the actions"). `mw2coop-looks-<version>.zip` holds `mw2coop\looks\catalog.txt` (every head and body of the game, 140 and 171, with English and Russian names), `INSTALL-LOOKS.txt` and `LICENSE.txt`; the add-on's code is in the mod's `winmm.dll` and does nothing without it. With it a fitting room opens at a mission's start: each player picks a head and a body, and with "each mission" also the primary and secondary weapons, in a menu with his own keys or his pad's buttons; the mission waits until both are ready. The host's lobby row "Change of looks" sets off, once a session or each mission (no room on S.S.D.D.). The 64-bit game only; in a network game both PCs need the add-on, and the join check says which one lacks it. Built by `tools/make_looks_archive.sh`, in the nightly and in each pull request's build.
+
 ## v1.7.7 (2026-12-14)
 
 The release notes: the changes since v1.7.6.
