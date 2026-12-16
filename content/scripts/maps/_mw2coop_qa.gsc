@@ -10601,7 +10601,8 @@ lookshop()
 	}
 	if ( phase.size == 2 && phase[ 0 ] == "trainer" )	// the mission after Trainer: its room (at the start, or later for a linked start)
 	{
-		SetDvar( "mw2coop_qa_phase", "done" );
+		// (the phase stays until the end: a mission failed before the room (Team Player: the bridge layer lost while the test's players stand) restarts
+		// the level, and this runs again there)
 		for ( t = 0; t < 30 && !( flag_exist( "mw2coop_looks_done" ) && flag( "mw2coop_looks_done" ) ) && !isdefined( level.mw2coop_looks_open_at ); t += 0.25 )
 			wait 0.25;
 		wait 1;
@@ -10613,7 +10614,13 @@ lookshop()
 			when = ", later: a linked start";
 		check( room && ( mode == phase[ 1 ] || ( phase[ 1 ] == "1" && mode == "3" ) ), "lookshop: " + level.script + ": the room is at the mission after Trainer (mode "
 			+ mode + ", Trainer's " + phase[ 1 ] + when + ")" );
+		// and it closes (a room left for later: at the level's first checkpoint, up to 4 minutes); once a session: its room has been
+		for ( t = 0; t < 240 && room && !isdefined( level.mw2coop_looks_closed ); t += 0.25 )
+			wait 0.25;
+		mode = GetDvar( "mw2coop_looks_mode" );
+		check( isdefined( level.mw2coop_looks_closed ) && ( phase[ 1 ] != "1" || mode == "3" ), "lookshop: " + level.script + ": the room opened and closed (mode now " + mode + ")" );
 		qa_shot( "lookshop-next" );
+		SetDvar( "mw2coop_qa_phase", "done" );
 		report( "lookshop: done" );
 		return;
 	}
@@ -10626,7 +10633,7 @@ lookshop()
 	if ( !isdefined( level.mw2coop_looks_closed ) && level.script == "trainer" )	// (owner, 2026-12-16: no room on Trainer)
 	{
 		mode = GetDvar( "mw2coop_looks_mode" );
-		check( isdefined( level.mw2coop_looks_why ) && mode != "3", "lookshop: trainer: no room here, the once a session room kept for the next mission (mode " + mode + ")" );
+		check( isdefined( level.mw2coop_looks_why ) && mode != "3", "lookshop: trainer: no room here, the mode kept for the next mission (mode " + mode + ")" );
 		SetDvar( "mw2coop_qa_phase", "trainer_" + mode );
 		report( "lookshop: trainer: the mission is completed in 3 s" );
 		wait 3;
