@@ -718,6 +718,45 @@ static void answer_windows(void)
 	PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE);
 }
 
+// The entries a source zone's load adds, and their in-use marks. Some of a source zone's assets are marked in use while it is loaded (models, their surfaces,
+// materials, shaders and images: 33 to 1,416 a zone; the entry's byte +0x11, set by the database's lookups). Its unload (DB_UnloadXZone with createDefault,
+// KisakCOD db_registry.cpp) leaves each such entry a copy of the default under its own name, and the free pass after it (DB_FreeUnusedResources) keeps an
+// entry in use and the script string of its name: about 4,300 entries and 4,700 strings after the whole build, until the next level clears the marks
+// (Com_Restart: DB_ReleaseXAssets). Wolverines! (invasion) loads its scripts right after the build and needs nearly the whole script string table: a fresh
+// install's first level there ran out of it, "exceeded maximum number of script strings", both games of a network pair down (the release check of 1.8.0,
+// 2026-12-18). The build runs while the level is held, before its scripts: nothing of the level holds an entry that came after the source zone's load,
+// so before the unload those entries lose their marks, and the free pass takes them with their names (after the build 6,816 strings, 6,929 before it). An entry: {type, header +8, zone index +0x10, in use +0x11, the next in its bucket +0x12}, 24 bytes.
+static uint8_t entries_before[65536 / 8];
+static void mark_entries(void)
+{
+	uint8_t *base = entry_pool();
+	memset(entries_before, 0, sizeof(entries_before));
+	for (int bucket = 0; bucket < 37000; bucket++) {
+		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
+		for (int k = 0; idx && k < 65536; k++) {
+			entries_before[idx >> 3] |= (uint8_t)(1 << (idx & 7));
+			idx = *(uint16_t *)(base + (size_t)idx * 24 + 0x12);
+		}
+	}
+}
+static int release_new_entries(void)
+{
+	uint8_t *base = entry_pool();
+	int n = 0;
+	for (int bucket = 0; bucket < 37000; bucket++) {
+		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
+		for (int k = 0; idx && k < 65536; k++) {
+			uint8_t *e = base + (size_t)idx * 24;
+			if (!(entries_before[idx >> 3] & (1 << (idx & 7))) && e[0x11]) {
+				e[0x11] = 0;
+				n++;
+			}
+			idx = *(uint16_t *)(e + 0x12);
+		}
+	}
+	return n;
+}
+
 // The models of one source zone that are not done yet, written from it (it is loaded: the level itself, or loaded here with BUILD_FLAG and unloaded after).
 static void build_from(const char *zone, int here, int *ok, int *bad)
 {
@@ -737,6 +776,7 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 			return;
 		}
 		wait_for_zones();
+		mark_entries();
 		looks_zone_capture_reset();
 		looks_zone_capture(1);
 		lstrcpynA(build_zone, zone, sizeof(build_zone));
@@ -763,15 +803,17 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 		answer_windows();
 	}
 	const DWORD t2 = GetTickCount();
+	int released = 0;
 	if (!here) {
+		released = release_new_entries();
 		XZoneInfo_looks unload = {NULL, 0, BUILD_FLAG};
 		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
 		build_zone[0] = 0;
 	}
 	*ok += k;
 	*bad += n - k;
-	log_printf("looks: %s: %d of %d models built (%s %lu ms, written in %lu ms, unloaded in %lu ms)", zone, k, n, here ? "the level itself," : "loaded in",
-		   (unsigned long)(t1 - t0), (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2));
+	log_printf("looks: %s: %d of %d models built (%s %lu ms, written in %lu ms, unloaded in %lu ms, %d of its entries let go)", zone, k, n,
+		   here ? "the level itself," : "loaded in", (unsigned long)(t1 - t0), (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2), released);
 }
 
 // The own zones of models the catalog no longer has (a model taken out of it, as the far crowds' low-poly characters on 2026-12-15) are deleted.
@@ -802,6 +844,18 @@ static void drop_old_zones(void)
 		log_printf("looks: %d own zones of models the catalog no longer has: deleted", dropped);
 }
 
+// The script string table's use, for the log: SL_GetStringOfSize (rva 0x21af60) keeps a hash table at rva 0x1568280, 65536 entries {status_next, prev},
+// a used one with a status bit of 0x30000.
+#define RVA_SL_HASH XR(0x1568280)
+static int strings_used(void)
+{
+	const uint32_t *t = (const uint32_t *)(img() + RVA_SL_HASH);
+	int used = 0;
+	for (int h = 1; h < 65536; h++)
+		used += (t[h * 2] & 0x30000) != 0;
+	return used;
+}
+
 static void build_catalog(const char *map)
 {
 	if (!catalog_count)
@@ -815,6 +869,7 @@ static void build_catalog(const char *map)
 		return;
 	log_printf("looks: building the own zones of %d of the catalog's %d models (once)", missing, catalog_count);
 	wait_for_zones(); // the level's own zones first (a source zone that is the level itself is built from them)
+	const int strings_before = strings_used();
 	const DWORD t0 = GetTickCount();
 	int ok = 0, bad = 0;
 	for (int pass = 0; pass < 2; pass++) // the level's own zone first: its images were kept while it loaded (looks_level_begin)
@@ -829,8 +884,8 @@ static void build_catalog(const char *map)
 	index_write();
 	MEMORYSTATUSEX ms = {sizeof(ms), 0, 0, 0, 0, 0, 0, 0, 0};
 	GlobalMemoryStatusEx(&ms);
-	log_printf("looks: own zones built: %d, not built: %d, in %lu ms; asset table %d free, free RAM %llu MB", ok, bad, (unsigned long)(GetTickCount() - t0), free_entries(),
-		   (unsigned long long)(ms.ullAvailPhys >> 20));
+	log_printf("looks: own zones built: %d, not built: %d, in %lu ms; asset table %d free, script strings %d used (%d before the build), free RAM %llu MB", ok, bad,
+		   (unsigned long)(GetTickCount() - t0), free_entries(), strings_used(), strings_before, (unsigned long long)(ms.ullAvailPhys >> 20));
 }
 
 // DB_LoadXAssets takes at most 8 zones a call: its queue (rva 0xb69450, 0x44 bytes a zone) ends where the table of each type's after-registration function
@@ -1110,7 +1165,7 @@ static void room_step_f(void)
 			for (int i = 0; i < h; i++)
 				transplant_undo(target[i]);
 			room_have[0] = 0;
-			log_printf("looks: room: %d own zones in, %d more asked for: the room starts over", room_zones, k);
+			log_printf("looks: room: %d own zones in, %d more asked for: the room starts over (script strings %d used)", room_zones, k, strings_used());
 			room_stage = 1;
 			room_next(2);
 			return;
@@ -2402,12 +2457,13 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			   moving_ms, total, biggest);
 	}
 	qa_frame("lm-open");
-	log_printf("qa: looksmenu: open: player 1 %d %d %d, player 2 %d %d %d (%d choosing)", chooser[0].head, chooser[0].body, chooser[0].row, chooser[1].head,
-		   chooser[1].body, chooser[1].row, choosers);
+	log_printf("qa: looksmenu: open: player 1 %d %d %d (hands %d), player 2 %d %d %d (hands %d) (%d choosing)", chooser[0].head, chooser[0].body, chooser[0].row,
+		   chooser[0].hands, chooser[1].head, chooser[1].body, chooser[1].row, chooser[1].hands, choosers);
 	const int pair = !native_split_active();
 	log_printf("qa: looksmenu: %s", pair ? "a network pair: each PC presses its own player's keys" : "the split screen");
 	// the steps from where the room opened: the choice kept from a mission before (the split screen's, or the network game's at a mission after the first)
 	const int heads = head_count + 1, bodies = body_count + 1, h0 = chooser[0].head, b0 = chooser[0].body, h1 = chooser[1].head, b1 = chooser[1].body;
+	const int v0 = chooser[0].hands, v1 = chooser[1].hands; // (the hands kept as well: steps from them)
 	const int head3 = (h0 + 3) % heads, body4 = (b0 + 4) % bodies, head2_p2 = (h1 + 2) % heads, body_p2 = (b1 + bodies - 1) % bodies;
 	for (int i = 0; i < 3; i++)
 		qa_press("moveright", 150);
@@ -2432,7 +2488,7 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 	QA_UNTIL((chooser[0].body - body4 + bodies) % bodies > 6, 3000);
 	qa_check((chooser[0].body - body4 + bodies) % bodies > 6, "a held key steps on: body", chooser[0].body);
 	if (room_hands) { // the first-person hands: down, two on; the weapon comes up and the copy wears the chosen hands
-		const int hands2 = 2 % (hands_count + 1);
+		const int hands2 = (v0 + 2) % (hands_count + 1);
 		qa_press("back", 150);
 		qa_press("moveright", 150);
 		qa_press("moveright", 150);
@@ -2526,21 +2582,26 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 	if (room_weapons < 2)
 		log_printf("qa: looksmenu: %d weapon rows here: the weapon rows are not tried", room_weapons);
 	if (choosers > 1 && pair) { // player 2 with his own keys on his own PC: two heads on, then the body row and one body back
+		// (on the host his steps come from the partner's PC, a few frames at once at times: a step may pass between two of its looks. The values stay
+		// as his row moves on, so there the step's values on a row further on, or ready, are that step seen late: QA 2026-12-18, the host's checks 17
+		// and 18 failed in one run of four while the client's passed and both PCs ended with the same choice)
+		const int p2_partner = netwatch_this_pc_hosts(); // (player 2 is the partner's)
+#define P2_AT(r) (chooser[1].row == (r) || (p2_partner && (chooser[1].row > (r) || chooser[1].ready)))
 		qa_press_as(2, "moveright", 150);
 		qa_press_as(2, "moveright", 150);
 		qa_press_as(2, "back", 150);
 		qa_press_as(2, "moveleft", 150);
 		Sleep(400);
-		QA_UNTIL(chooser[1].head == head2_p2 && chooser[1].row == 1 && chooser[1].body == body_p2, 3000);
-		qa_check(chooser[1].head == head2_p2 && chooser[1].row == ROW_BODY && chooser[1].body == body_p2, "player 2's own keys: two heads on, row 1, one body back", chooser[1].body);
+		QA_UNTIL(chooser[1].head == head2_p2 && P2_AT(ROW_BODY) && chooser[1].body == body_p2, 6000);
+		qa_check(chooser[1].head == head2_p2 && P2_AT(ROW_BODY) && chooser[1].body == body_p2, "player 2's own keys: two heads on, row 1, one body back", chooser[1].body);
 		if (room_hands) { // his hands: down, three on
-			const int hands3 = 3 % (hands_count + 1);
+			const int hands3 = (v1 + 3) % (hands_count + 1);
 			qa_press_as(2, "back", 150);
 			for (int i = 0; i < 3; i++)
 				qa_press_as(2, "moveright", 150);
 			Sleep(400);
-			QA_UNTIL(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, 3000);
-			qa_check(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, "player 2's own keys: hands", chooser[1].hands);
+			QA_UNTIL(P2_AT(ROW_HANDS) && chooser[1].hands == hands3, 6000);
+			qa_check(P2_AT(ROW_HANDS) && chooser[1].hands == hands3, "player 2's own keys: hands", chooser[1].hands);
 			const int own = !netwatch_this_pc_hosts(); // (the client's view is his own player 2's: local client 0; the host's player 1 is off the hands row now)
 			QA_UNTIL(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0, 3000);
 			qa_check(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0,
@@ -2556,9 +2617,10 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			for (int i = 0; i < 3; i++)
 				qa_press_as(2, "moveright", 150);
 			Sleep(400);
-			QA_UNTIL(chooser[1].row == ROW_PRIM && chooser[1].prim == 3, 3000);
-			qa_check(chooser[1].row == ROW_PRIM && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
+			QA_UNTIL(P2_AT(ROW_PRIM) && chooser[1].prim == 3, 6000);
+			qa_check(P2_AT(ROW_PRIM) && chooser[1].prim == 3, "player 2's own keys: primary weapon", chooser[1].prim);
 		}
+#undef P2_AT
 	} else if (choosers > 1)
 		chooser[1].head = 20, chooser[1].body = 40, chooser[1].hands = room_hands ? 3 % (hands_count + 1) : 0, chooser[1].sec = room_weapons >= 3 ? 3 : 0;
 	Sleep(1500);
