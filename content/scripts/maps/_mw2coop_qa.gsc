@@ -632,6 +632,9 @@ main()
 		case "knife2":
 			knife();
 			break;
+		case "pricecam":	// start point gloat: the knife fight from Shepherd's monologue, Price's eyes only
+			knife_price( level.player, level.player2 );
+			break;
 		case "knifepose":
 			knifepose();
 			break;
@@ -6686,10 +6689,50 @@ knife()
 	check( level.mw2coop_lead == striker, "the striker plays the scene" );
 	wait 2.5;
 	check( icon_hidden( striker ) && icon_hidden( other ) && GetDvar( "mw2coop_hide_names" ) == "1", "no partner icon or name on either screen" );
-	check( isdefined( other.laststand ) && other.laststand && isdefined( other.mw2coop_awake ) && !other.mw2coop_awake, "the other player is down and out" );
-	d = Distance( other.origin, level.shepherd.origin );
-	check( d < 400, "and lies near the fight (" + int( d ) + " units from Shepherd)" );
+	check( isdefined( other.mw2coop_awake ) && !other.mw2coop_awake && isdefined( other.mw2coop_blackout ) && !other IsLinked(), "the other player is out until Price comes" );
+	knife_price( striker, other );
+}
+
+// The knife fight from the monologue: Price's eyes (maps\_mw2coop_knife::price_eyes_think), the striker's crawl, the knife and the throw, Price's wake-up and the walk.
+knife_price( striker, other )
+{
+	foreach ( player in level.players )
+	{
+		if ( !isdefined( player.mw2coop_qa_hold ) )
+			player.mw2coop_qa_hold = [];
+		player.mw2coop_qa_hold[ "use" ] = false;
+	}
+	for ( t = 0; t < 90 && !isdefined( level.mw2coop_price_eyes_on ); t += 0.25 )
+		wait 0.25;
+	check( isdefined( level.mw2coop_price_eyes_on ), "Price stands at the start of his tackle (" + t + " s after the strike)" );
+	wait 2;
+	check( other.mw2coop_awake && other IsLinked(), "the other player sees through Price's eyes" );
+	check( price_eye_gap( other ) < 8, "his eye at Price's (" + price_eyes_text( other ) + ")" );
+	check( isdefined( level.mw2coop_soap_body ), "Soap's stand-in is there for him" );
+	soap_gap = -1;
+	under = -1;
+	if ( isdefined( level.mw2coop_soap_body ) && isdefined( level.knife ) )
+	{
+		soap_gap = int( Distance2D( level.mw2coop_soap_body GetTagOrigin( "j_spineupper" ), level.knife.origin ) );
+		under = int( level.knife.origin[ 2 ] - level.mw2coop_soap_body GetTagOrigin( "j_spineupper" )[ 2 ] );
+	}
+	check( soap_gap >= 0 && soap_gap < 12, "the stand-in's chest over Shepherd's knife (" + soap_gap + " units off, the knife " + under + " over the chest bone)" );
+	if ( isdefined( level.mw2coop_soap_body ) )
+	{
+		hips = level.mw2coop_soap_body GetTagOrigin( "j_mainroot" );
+		report( "the stand-in's hips " + int( hips[ 2 ] - PhysicsTrace( hips + ( 0, 0, 48 ), hips - ( 0, 0, 200 ) )[ 2 ] ) + " units over the ground" );
+		head = level.mw2coop_soap_body GetTagOrigin( "tag_eye" );
+		to_feet = VectorToAngles( hips - head )[ 1 ];
+		to_shepherd = VectorToAngles( level.shepherd.origin - head )[ 1 ];
+		check( abs( AngleClamp180( to_feet - to_shepherd ) ) < 30, "the stand-in lies with his feet to Shepherd (" + int( AngleClamp180( to_feet - to_shepherd ) ) + " degrees off)" );
+	}
+	qa_shot( "pe-gloat" );
 	level thread knife_watch_report( other );
+	for ( t = 0; t < 30 && !flag( "af_chase_final_fight" ); t += 0.25 )
+		wait 0.25;
+	wait 1.5;
+	report( "tackle: " + price_eyes_text( other ) );
+	qa_shot( "pe-tackle" );
 
 	// crawl to the revolver: alternate the two crawl buttons
 	report( "crawl" );
@@ -6703,10 +6746,17 @@ knife()
 		else
 			side = "left";
 		wait 0.15;
+		if ( t > 4 && t < 4.2 )
+		{
+			report( "crawl: " + price_eyes_text( other ) );
+			qa_shot( "pe-crawl" );
+		}
 	}
 	striker.mw2coop_qa_hold[ "left" ] = false;
 	striker.mw2coop_qa_hold[ "right" ] = false;
 	report( "knife: tap Use (" + t + " s)" );
+	check( isdefined( level.mw2coop_soap_pose ) && level.mw2coop_soap_pose == "crawl", "Soap crawls for Price's eyes" );
+	qa_shot( "pe-knife" );
 	level.mw2coop_qa_knife_out = false;
 	level thread knife_out_watch();
 	// pull the knife: many quick Use presses
@@ -6718,11 +6768,8 @@ knife()
 	striker.mw2coop_qa_hold[ "use" ] = false;
 	report( "throw (" + t + " s)" );
 	// aim at Shepherd and throw
-	other.mw2coop_saw_kill = false;
 	for ( t = 0; t < 60 && !flag( "shepherd_killed" ); t += 0.1 )
 	{
-		if ( other.mw2coop_awake )
-			other.mw2coop_saw_kill = true;
 		if ( isdefined( level.shepherd ) )
 			striker SetPlayerAngles( VectorToAngles( level.shepherd GetTagOrigin( "tag_eye" ) - striker GetEye() ) );
 		if ( flag( "player_aims_knife_at_shepherd" ) )
@@ -6730,16 +6777,58 @@ knife()
 		wait 0.1;
 	}
 	check( flag( "shepherd_killed" ), "Shepherd killed by the striker's knife (" + t + " s)" );
-	check( other.mw2coop_awake, "the other player is awake as Shepherd dies" );
-	wait 3;
-	check( other.mw2coop_awake, "and still awake 3 s later" );
-	// issue 20 ("the second player cannot move after the crash"): a real forward press on the other player's own machine, how far does he go? By the owner's design (witness_think,
-	// _mw2coop_knife.gsc: SetMoveSpeedScale 0, "he cannot move but can look around ... stays down until the end") he does not move: measured 0 units on 2026-11-11, so it is only reported
+	check( other IsLinked() && price_eye_gap( other ) < 8, "the other player sees it through Price's eyes (" + price_eyes_text( other ) + ")" );
+	qa_shot( "pe-kill" );
+	// issue 20 ("the second player cannot move after the crash"): a real forward press on the other player's own machine; in Price's eyes he does not move
 	fw = crashwalk_step( other, "forward" );
-	report( player_name( other ) + " pressed forward after the kill and moved " + fw + " units (by design the witness stays down until the end)" );
-	wait 27;	// Price wakes up: the witness stays awake
-	check( other.laststand && IsAlive( other ), "the other player watched the whole fight, down" );
+	report( player_name( other ) + " pressed forward after the kill and moved " + fw + " units (by design he rides Price's eyes to the end)" );
+	for ( t = 0; t < 40 && !( isdefined( level.player_body ) && isdefined( level.mw2coop_soap_body ) ); t += 0.25 )
+		wait 0.25;
+	check( isdefined( level.player_body ), "the scene's body of Soap for Price's wake-up (" + t + " s)" );
+	wait 6;
+	gap = -1;
+	if ( isdefined( level.player_body ) && isdefined( level.mw2coop_soap_body ) )
+		gap = int( Distance( level.mw2coop_soap_body GetTagOrigin( "j_mainroot" ), level.player_body GetTagOrigin( "j_mainroot" ) ) );
+	check( gap >= 0 && gap < 2, "the stand-in lies as the scene's body (" + gap + " units)" );
+	report( "wake-up: " + price_eyes_text( other ) );
+	qa_shot( "pe-wakeup" );
+	for ( t = 0; t < 60 && !isdefined( level.mw2coop_soap_walkoff ); t += 0.25 )
+		wait 0.25;
+	check( isdefined( level.mw2coop_soap_walkoff ), "the walk to the helicopter (" + t + " s)" );
+	wait 4;
+	check( other IsLinked() && price_eye_gap( other ) < 8 && IsAlive( other ), "the other player still in Price's eyes (" + price_eyes_text( other ) + ")" );
+	qa_shot( "pe-walkoff" );
 	report( "done" );
+}
+
+// How far the other player's eye is from Price's eye point (maps\_mw2coop_knife::price_eyes_put: 3 units ahead of his tag_eye): the least of
+// five frames (the point follows Price a frame behind, a few units when he runs).
+price_eye_gap( other )
+{
+	best = 9999;
+	for ( i = 0; i < 5; i++ )
+	{
+		best = min( best, price_eye_gap_now( other ) );
+		wait 0.05;
+	}
+	return best;
+}
+
+price_eye_gap_now( other )
+{
+	if ( !isdefined( level.price ) )
+		return 9999;
+	angles = level.price GetTagAngles( "tag_eye" );
+	return Distance( other GetEye(), level.price GetTagOrigin( "tag_eye" ) + AnglesToForward( angles ) * 3 );
+}
+
+price_eyes_text( other )
+{
+	if ( !isdefined( level.price ) )
+		return "no Price";
+	angles = level.price GetTagAngles( "tag_eye" );
+	dot = VectorDot( AnglesToForward( other GetPlayerAngles() ), AnglesToForward( angles ) );
+	return "eye " + int( price_eye_gap( other ) ) + " units from Price's, looks " + int( dot * 100 ) + "% his way, linked " + other IsLinked();
 }
 
 // shep_trace_passed()'s four traces from a player to the stumbler: fraction and surface.
@@ -6896,20 +6985,14 @@ knife_out_watch()
 	level.mw2coop_qa_knife_out = true;
 }
 
-// Every 10 s: how far the other player's view is from the action and whether he sees it.
+// Every 10 s: how close the other player's view is to Price's eyes.
 knife_watch_report( other )
 {
 	level endon( "mw2coop_knife_witness_up" );
 	for ( ;; )
 	{
 		wait 10;
-		if ( !isdefined( level.shepherd ) )
-			continue;
-		eye = other GetEye();
-		focus = level.shepherd GetTagOrigin( "tag_eye" );
-		sees = BulletTracePassed( eye, focus, false, undefined );
-		dot = VectorDot( AnglesToForward( other GetPlayerAngles() ), VectorNormalize( focus - eye ) );
-		report( "witness: awake " + other.mw2coop_awake + ", " + int( Distance( eye, focus ) ) + " units from Shepherd, line " + sees + ", facing " + int( dot * 100 ) + "%" );
+		report( "price eyes: " + price_eyes_text( other ) );
 	}
 }
 

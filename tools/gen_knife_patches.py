@@ -73,13 +73,17 @@ k = Patch(gsc_root, 'ending/maps/af_chase_knife_fight.gsc', out_dir)
 k.note('''1. Wake-up: player 2 wakes up beside player 1 with his own rig.''')
 k.subst('wakeup_after_crash', 'level.player PlayerLinkToDelta( player_rig, "tag_player", 1, 0, 0, 0, 0, true );',
         'level.player PlayerLinkToDelta( player_rig, "tag_player", 1, 0, 0, 0, 0, true );\n\t' + M + 'partner_wakeup( anim_node, scene );')
-k.note('''2. The player who strikes Shepherd plays the scene; the other goes down and watches, and gets
-   up when Nikolai's helicopter comes.''')
+k.note('''2. The player who strikes Shepherd plays the scene (Soap); the other is Price (owner, 2026-12-17): out
+   from the strike (lead_decided), he sees through Price's eyes from the monologue, once Price stands at
+   the start of his tackle, to the credits (price_eyes_start).''')
 k.subst('fight_turnbuckle', 'wait_for_player_to_melee_shepherd();', 'wait_for_player_to_melee_shepherd();\n\t' + M + 'lead_decided();')
-k.subst('walkoff', 'spawn_nikolai();', 'spawn_nikolai();\n\t' + M + 'witness_gets_up();')
-k.note('''3. The other player passes out when the lead strikes (lead_decided), comes to for the knife in
-   Shepherd's eye and passes out again before the end.''')
-k.subst('knife_kill', 'level notify ( "knife_pulled_out" );', 'level notify ( "knife_pulled_out" );\n\t' + M + 'witness_wakes();')
+k.subst('shepherd_gloats', 'anim_node anim_first_frame_solo( level.price, "gun_drop" );',
+        'anim_node anim_first_frame_solo( level.price, "gun_drop" );\n\t' + M + 'price_eyes_start();')
+k.note('''3. How Price sees Soap (maps\\_mw2coop_knife::soap_stand_in): crawling from the crawl to the revolver
+   (soap_pose), not at all in the walk to the helicopter (walkoff_begins).''')
+k.subst('gun_crawl', 'SaveGame( "crawl", &"AUTOSAVE_LEVELSTART", "shot", true );',
+        'SaveGame( "crawl", &"AUTOSAVE_LEVELSTART", "shot", true );\n\t' + M + 'soap_pose( "crawl" );')
+k.subst('walkoff', 'spawn_nikolai();', 'spawn_nikolai();\n\t' + M + 'walkoff_begins();')
 k.note('''4. Everything else of the scene plays on the lead.''')
 lead_everywhere(k)
 k.write('af_chase_knife_fight.gsc.patch', '''

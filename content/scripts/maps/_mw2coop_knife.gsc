@@ -6,9 +6,9 @@
 //
 // Owner's design (2026-10-20): both players are wounded. Both wake up after the crash, side by
 // side. The scene's player (level.mw2coop_lead, every level.player of the scene) is whoever
-// strikes Shepherd first: he is stabbed, hears the monologue, crawls to the revolver, pulls the
-// knife out of his chest and throws it. The other player is down too: he crawls on his own and
-// sees the fight; he gets up when Nikolai's helicopter comes.
+// strikes Shepherd first: he is Soap, stabbed, hears the monologue, crawls to the revolver, pulls
+// the knife out of his chest and throws it. The other player is Price (owner, 2026-12-17): out
+// until Price comes, then he sees the fight through Price's eyes to the credits (price_eyes_think).
 #include common_scripts\utility;
 #include maps\_utility;
 #include maps\_anim;
@@ -145,7 +145,7 @@ wounded_walk()
 }
 
 // The wake-up's shell shock as the level gives the lead (shellshock_very_long(): 31720 s, from the fall off the waterfall until
-// shepherd_gloats() stops it; the witness gets his own in witness_think()). Player 2 had it for 8 s after his wake-up only, so his
+// shepherd_gloats() stops it; the other player gets his own in price_eyes_think()). Player 2 had it for 8 s after his wake-up only, so his
 // half cleared while player 1's stayed dazed for the whole walk (owner, 2026-11-18: "look at the top camera, there it lasts longer").
 wakeup_shock()
 {
@@ -225,7 +225,7 @@ any_meleeing()
 	return false;
 }
 
-// fight_turnbuckle(), right after the strike: the other player goes down and watches.
+// fight_turnbuckle(), right after the strike: the other player is Price for the rest of the scene.
 lead_decided()
 {
 	if ( !coop() )
@@ -239,25 +239,30 @@ lead_decided()
 	// nor the partner's name over his head (the DLL hides it, src/control.c; the next level
 	// load shows it again, maps\_mw2coop::main())
 	SetDvar( "mw2coop_hide_names", "1" );
-	witness = maps\_mw2coop::other_player( lead );
-	if ( isdefined( witness ) && IsAlive( witness ) )
-		witness thread witness_think();
+	other = maps\_mw2coop::other_player( lead );
+	if ( isdefined( other ) && IsAlive( other ) )
+		other thread price_eyes_think();
 }
 
-// self: the other player (owner's decisions 2026-10-20/21: he drifts in and out of
-// consciousness, and lies as a downed player of the revive system does). He goes down and is
-// laid at a spot beside the fight under his black screen (the downed pose of maps\_coop:
-// laststand); he cannot move but can look around. He passes out (his own black screen with
-// "You are stunned...", breathing and heartbeat), comes to for the knife in Shepherd's eye and
-// stays down until the end. No weapons, no damage.
-witness_think()
+// --------------------------------------------------------------------------------------------
+// The other player is Price (owner, 2026-12-17: "the second player is Price": while Price fights Shepherd the other player sees the fight
+// through Price's eyes; the lead stays Soap). Until then (2026-10-20 .. 12-16) he lay beside the fight as a stunned witness, under a black
+// screen most of the time, and saw the lead as the level shows the player to nobody: his first-person rig, a pair of arms with the knife in
+// the sand, and the scene's headless body (a video of the mod, owner: "this does not fit in any frame").
+//
+// From the strike he is out (Price has not come yet: his black screen with the "stunned" text and the breathing). When the scene puts Price
+// at the start of his tackle (shepherd_gloats(): the monologue fades in) his view goes into Price's eyes and stays there through the tackle,
+// the fight, the knife in Shepherd's eye, Price's wake-up and the walk to Nikolai's helicopter, to the credits. Neither player's own body is
+// seen from then on: he rides Price's head, and the lead is shown to him as Soap (soap_stand_in()). No weapons, no damage.
+
+// self: the other player.
+price_eyes_think()
 {
 	level.mw2coop_knife_witness = self;
 	self EnableInvulnerability();
 	self DisableWeapons();
 	self DisableWeaponSwitch();
 	self DisableOffhandWeapons();
-	self.laststand = true;
 	self SetMoveSpeedScale( 0 );
 	self AllowJump( false );
 	self AllowSprint( false );
@@ -273,25 +278,220 @@ witness_think()
 	self stunned_texts_create();
 	self stunned_texts_fade( 1, 1.5 );
 	self.mw2coop_awake = false;
-	wait 1.5;
-	// owner (2026-10-20): he must see the scene from a place next to it, never from wherever he
-	// happened to be; under the black screen he is laid down there
-	placed = self place_near_fight();
-	maps\_mw2coop::state( "knife fight: " + player_name( self ) + " is down and passes out" + ter( placed, " near the fight", "" ) );
 	self thread witness_breathing();
-	self thread witness_follow();
 	self thread witness_up_at_credits();
+	wait 1.5;
+	// under his black screen: his own body would ride Price's head, the lead's lies in the sand as his co-op body (soap_stand_in() shows him)
+	level.mw2coop_bodies_hidden = true;	// (maps\_mw2coop::partner_overlap leaves them alone)
+	self Hide();
+	level.mw2coop_lead Hide();
+	maps\_mw2coop::state( "knife fight: " + player_name( self ) + " is out until Price comes" );
+	if ( !isdefined( level.mw2coop_price_eyes_on ) )
+		level waittill( "mw2coop_price_eyes" );
+	level thread soap_stand_in( level.mw2coop_lead, self );
+	self price_eyes();
+}
+
+// shepherd_gloats(), once Price stands at the start of his tackle (the monologue is fading in). A start point after the strike (gloat and later, a
+// developer's) had no strike: the player who is not the lead is Price from here.
+price_eyes_start()
+{
+	if ( !coop() )
+		return;
+	level.mw2coop_price_eyes_on = true;
+	level notify( "mw2coop_price_eyes" );
+	if ( isdefined( level.mw2coop_knife_witness ) )
+		return;
+	SetDvar( "mw2coop_hide_names", "1" );
+	other = maps\_mw2coop::other_player( level.mw2coop_lead );
+	if ( isdefined( other ) && IsAlive( other ) )
+		other thread price_eyes_think();
+}
+
+// self: the other player. His view in Price's head: a point at Price's eyes (his head's tag_eye, a little ahead of it, so the inside of the
+// head is not seen) turned as his eyes are, without their roll (the head rolls a lot as he fights and walks: the picture would sway); he rides
+// it with no room to look (PlayerLinkToDelta with no arcs takes the point's angles). Each frame, both PCs.
+price_eyes()
+{
+	level endon( "mw2coop_knife_witness_up" );
+	if ( !isdefined( level.price ) )
+		return;
+	cam = Spawn( "script_model", level.price GetTagOrigin( "tag_eye" ) );
+	cam SetModel( "tag_origin" );
+	cam Hide();
+	self.mw2coop_price_cam = cam;
+	self price_eyes_put( cam );
+	self PlayerLinkToDelta( cam, "tag_origin", 1, 0, 0, 0, 0, true );
+	self StopShellShock();
+	self.mw2coop_awake = true;
+	self.mw2coop_blackout FadeOverTime( 1.5 );
+	self.mw2coop_blackout.alpha = 0;
+	self stunned_texts_fade( 0, 1 );
+	eye_yaw = level.price GetTagAngles( "tag_eye" )[ 1 ];
+	maps\_mw2coop::state( "knife fight: " + player_name( self ) + " sees through Price's eyes (they look at yaw " + int( eye_yaw ) + ", Price faces " + int( level.price.angles[ 1 ] ) + ")" );
+	qa = GetDvar( "mw2coop_qa" ) != "";
+	for ( n = 1; ; n++ )
+	{
+		wait 0.05;
+		if ( !isdefined( level.price ) )
+			return;
+		self price_eyes_put( cam );
+		if ( qa && n % 40 == 0 )
+		{
+			eye = level.price GetTagOrigin( "tag_eye" );
+			maps\_mw2coop::state( "knife fight: Price's eyes: player at the point + " + ( self.origin - cam.origin ) + ", eye at Price's tag_eye + " + ( self GetEye() - eye ) + ", view " + self GetPlayerAngles() + " point " + cam.angles + " tag " + level.price GetTagAngles( "tag_eye" ) );
+		}
+	}
+}
+
+// A linked player's eye is his view height over the point he rides (60 standing) along the point's own up, as a seat in a rolling boat: the
+// game puts his origin under the eye (GetEye() - origin stays (0, 0, 60)), at the point + up * 60 - (0, 0, 60). Measured 2026-12-17 (QA
+// pricecam): with the point at Price's eyes less 60 straight down, his eye was 20 to 66 units off whenever Price looked up or down.
+price_eyes_put( cam )
+{
+	angles = level.price GetTagAngles( "tag_eye" );
+	angles = ( angles[ 0 ], angles[ 1 ], 0 );
+	at = level.price GetTagOrigin( "tag_eye" ) + AnglesToForward( angles ) * price_eye_ahead();
+	cam.origin = at - AnglesToUp( angles ) * ( self GetEye()[ 2 ] - self.origin[ 2 ] );
+	cam.angles = angles;
+}
+
+// how far ahead of Price's eye point the view is (his face is behind the near plane)
+price_eye_ahead()
+{
+	return 3;
+}
+
+// --------------------------------------------------------------------------------------------
+// Soap as Price sees him. The level never shows the player from outside: he is a first-person rig (viewhands_player_tf141: arms at his
+// camera) with the knife, and from the wounded show on also the scene's body for his own view (player_body, body_desert_tf141_assault_a,
+// headless, lying in the pose Price wakes him from). The other player is shown neither: he sees a stand-in, the same body with the lead's
+// head, hidden from the lead (whose camera is in its head) and shadowless:
+//   - on his back (the first frame of the scene's body animation, Soap lying where Price wakes him) from the monologue, and crawling on his
+//     belly (the level's dying crawl) from the crawl to the revolver (soap_pose( "crawl" )); its eyes at the lead's camera, its length along
+//     where he looks (on his back his feet ahead of him, crawling behind him);
+//   - the scene's own body, its place and its animation's time, once the level has it (the wounded show to Price's wake-up);
+//   - nothing in the walk to the helicopter (walkoff_begins(): the level deletes its body; Soap hangs on Price there, mostly out of his view).
+// The rigs are hidden from him again each frame (the level's Show clears the per-player marks; the wounded show makes a new rig).
+#using_animtree( "generic_human" );
+
+soap_stand_in( lead, other )
+{
+	level endon( "mw2coop_knife_witness_up" );
+	body = Spawn( "script_model", lead.origin );
+	body SetModel( level.scr_model[ "player_body" ] );	// (body_desert_tf141_assault_a)
+	if ( isdefined( lead.mw2coop_head ) )
+		body Attach( lead.mw2coop_head, "", true );
+	body hideOnClient( lead );
+	body DontCastShadows();
+	body UseAnimTree( #animtree );
+	level.mw2coop_soap_body = body;	// (QA knife)
+	phase = "";
+	back_yaw = 0;
+	for ( ;; )
+	{
+		if ( isdefined( level.player_rig ) )
+			level.player_rig hideOnClient( other );
+		if ( isdefined( level.player_body ) )
+			level.player_body hideOnClient( other );
+		want = soap_phase( phase );
+		if ( want != phase )
+		{
+			body ClearAnim( %root, 0 );
+			if ( want == "crawl" )
+				body SetAnim( %dying_crawl, 1, 0, 1 );
+			else if ( want != "gone" )
+				body SetAnim( %afchase_ending_player_body, 1, 0, 0 );
+			if ( want == "gone" )
+				body Hide();
+			else
+				body Show();
+			body hideOnClient( lead );
+			maps\_mw2coop::state( "knife fight: Soap as " + player_name( other ) + " sees him: " + want );
+			phase = want;
+			// on his back he lies with his feet to Shepherd, whom he looks up at over them (the rig's own turn put him across, QA knife
+			// 2026-12-17); once, for the whole time on his back: he does not turn as the fight moves
+			back_yaw = lead GetPlayerAngles()[ 1 ];
+			if ( isdefined( level.shepherd ) )
+				back_yaw = VectorToAngles( level.shepherd.origin - lead GetEye() )[ 1 ];
+		}
+		if ( phase == "scene" )
+		{
+			body.origin = level.player_body.origin;
+			body.angles = level.player_body.angles;
+			body SetAnimTime( %afchase_ending_player_body, level.player_body GetAnimTime( %afchase_ending_player_body ) );
+		}
+		else if ( phase == "back" || phase == "crawl" )
+		{
+			yaw = lead GetPlayerAngles()[ 1 ];
+			if ( isdefined( level.player_rig ) )
+				yaw = level.player_rig GetTagAngles( "tag_player" )[ 1 ];
+			if ( phase == "crawl" )
+				soap_lie( body, "tag_eye", lead GetEye(), yaw + 180 );
+			else if ( isdefined( level.knife ) )	// on his back: his chest over Shepherd's knife (it moves with the striker's camera)
+				soap_lie( body, "j_spineupper", level.knife.origin, back_yaw );
+			else
+				soap_lie( body, "tag_eye", lead GetEye(), back_yaw );
+		}
+		wait 0.05;
+	}
+}
+
+// was: the phase so far
+soap_phase( was )
+{
+	if ( isdefined( level.mw2coop_soap_walkoff ) || was == "gone" )
+		return "gone";
+	if ( isdefined( level.player_body ) )
+		return "scene";
+	if ( was == "scene" )	// (the level deleted its body for the walk to the helicopter)
+		return "gone";
+	if ( isdefined( level.mw2coop_soap_pose ) )
+		return level.mw2coop_soap_pose;
+	return "back";
+}
+
+// The stand-in turned so the line from its eyes to its hips runs along yaw, its tag over at and its hips on the ground. Neither the striker's
+// camera nor the knife is a place for the tag itself: the camera rides higher than a lying man's eyes (he looks up at Shepherd, his head
+// raised), the knife lower than his chest, and the body hung from either lay half in the sand (QA pricecam and knife, 2026-12-17).
+soap_lie( body, tag, at, yaw )
+{
+	head = body GetTagOrigin( "tag_eye" );
+	hips = body GetTagOrigin( "j_mainroot" );
+	if ( !isdefined( head ) || !isdefined( hips ) )
+		return;
+	along = VectorToAngles( hips - head )[ 1 ];
+	body.angles = ( 0, body.angles[ 1 ] + AngleClamp180( yaw - along ), 0 );
+	from = body GetTagOrigin( tag );
+	hips = body GetTagOrigin( "j_mainroot" );
+	move = ( at[ 0 ] - from[ 0 ], at[ 1 ] - from[ 1 ], 0 );
+	hips = hips + move;
+	ground = PhysicsTrace( ( hips[ 0 ], hips[ 1 ], at[ 2 ] + 32 ), ( hips[ 0 ], hips[ 1 ], at[ 2 ] - 200 ) );
+	body.origin = body.origin + move + ( 0, 0, ground[ 2 ] + 7 - hips[ 2 ] );
+}
+
+// gun_crawl(): Soap rolls over and crawls to the revolver.
+soap_pose( pose )
+{
+	if ( coop() )
+		level.mw2coop_soap_pose = pose;
+}
+
+// walkoff(): Soap hangs on Price to the helicopter.
+walkoff_begins()
+{
+	if ( coop() )
+		level.mw2coop_soap_walkoff = true;
 }
 
 // The museum credits that follow the walk to the helicopter in the same level (credits_1 mode: af_chase_knife_fight.gsc end_credits() sets
-// "do_museum_credits" under both players' black screen): the witness is up for them. His own black screen, the "stunned" text, the heartbeat and
-// the downed pose were never ended (nothing sent "mw2coop_knife_witness_up") and ran through the credits (night audit 2026-11-17, GSC-2).
+// "do_museum_credits" under both players' black screen): he is himself again. His black screen and the "stunned" text are gone, and the
+// credits' camera takes him from Price's eyes (maps\_mw2coop_ending::museum_link, both players); the point he rode goes once it has.
 witness_up_at_credits()
 {
 	level waittill( "do_museum_credits" );
 	level notify( "mw2coop_knife_witness_up" );
 	self.mw2coop_awake = true;
-	self.mw2coop_want_awake = true;
 	if ( isdefined( self.mw2coop_blackout ) )
 		self.mw2coop_blackout Destroy();
 	if ( isdefined( self.mw2coop_stunned_texts ) )
@@ -300,11 +500,17 @@ witness_up_at_credits()
 			elem Destroy();
 	}
 	self.mw2coop_stunned_texts = [];
-	self.laststand = undefined;
 	self SetMoveSpeedScale( 1 );
 	self AllowJump( true );
 	self AllowSprint( true );
+	if ( isdefined( level.mw2coop_soap_body ) )
+		level.mw2coop_soap_body Delete();
 	maps\_mw2coop::state( "knife fight: " + player_name( self ) + " is up for the credits" );
+	for ( t = 0; t < 10 && !isdefined( level.camera ); t += 0.5 )
+		wait 0.5;
+	wait 0.5;
+	if ( isdefined( self.mw2coop_price_cam ) )
+		self.mw2coop_price_cam Delete();
 }
 
 // The other player is the lead's partner; whoever is not the lead.
@@ -315,184 +521,15 @@ witness()
 	return level.mw2coop_knife_witness;
 }
 
-// knife_kill(): the knife is out of the lead's chest; the other player comes to and sees the
-// throw and Shepherd's death.
-witness_wakes()
-{
-	w = witness();
-	if ( !isdefined( w ) )
-		return;
-	w.mw2coop_want_awake = true;
-	maps\_mw2coop::state( "knife fight: " + player_name( w ) + " comes to" );
-}
-
-// Passes out again (not used at the moment: he stays awake to the end and passes out at the walk
-// to the helicopter, witness_gets_up()).
-witness_passes_out()
-{
-	w = witness();
-	if ( !isdefined( w ) )
-		return;
-	w.mw2coop_want_awake = false;
-	maps\_mw2coop::state( "knife fight: " + player_name( w ) + " passes out" );
-}
-
-// self: witness. Hurt breathing and heartbeat while he is out.
+// self: the other player. Hurt breathing and heartbeat while he is out.
 witness_breathing()
 {
 	level endon( "mw2coop_knife_witness_up" );
-	for ( ;; )
+	while ( !self.mw2coop_awake )
 	{
-		if ( !self.mw2coop_awake )
-			self PlayLocalSound( "breathing_heartbeat" );
+		self PlayLocalSound( "breathing_heartbeat" );
 		wait RandomFloatRange( 1.4, 2.2 );
 	}
-}
-
-// Where the fight happens: between Shepherd and Price when they are there, else the lead.
-scene_focus()
-{
-	pts = [];
-	if ( isdefined( level.shepherd ) )
-		pts[ pts.size ] = level.shepherd GetTagOrigin( "tag_eye" );
-	// Price only when he is in the fight with Shepherd (else he lies somewhere off)
-	if ( isdefined( level.price ) && IsAlive( level.price ) && ( !pts.size || Distance( level.price.origin, pts[ 0 ] ) < 300 ) )
-		pts[ pts.size ] = level.price GetTagOrigin( "tag_eye" );
-	if ( !pts.size )
-		return level.mw2coop_lead GetEye();
-	sum = ( 0, 0, 0 );
-	foreach ( pt in pts )
-		sum += pt;
-	return sum * ( 1.0 / pts.size );
-}
-
-// A spot on the ground 120-240 units from the focus, floor near the focus' height, a clear line
-// to it, preferring spots where the lead (his scene rig) is not in front of the witness.
-watch_spot( focus )
-{
-	foreach ( max_dot in strtok( "0.15 0.5 1.1", " " ) )
-	{
-		spot = watch_spot_within( focus, float_of( max_dot ) );
-		if ( isdefined( spot ) )
-			return spot;
-	}
-	return undefined;
-}
-
-float_of( text )
-{
-	if ( text == "0.15" )
-		return 0.15;
-	if ( text == "0.5" )
-		return 0.5;
-	return 1.1;
-}
-
-lead_out_of_view( eye, focus, max_dot )
-{
-	lead = level.mw2coop_lead GetEye();
-	to_focus = VectorNormalize( ( focus[ 0 ] - eye[ 0 ], focus[ 1 ] - eye[ 1 ], 0 ) );
-	to_lead = VectorNormalize( ( lead[ 0 ] - eye[ 0 ], lead[ 1 ] - eye[ 1 ], 0 ) );
-	return VectorDot( to_focus, to_lead ) < max_dot;
-}
-
-// returns the floor point (where the downed player lies)
-watch_spot_within( focus, max_dot )
-{
-	lead = level.mw2coop_lead;
-	to_lead = VectorToAngles( ( lead.origin[ 0 ], lead.origin[ 1 ], focus[ 2 ] ) - focus );
-	ground = PlayerPhysicsTrace( focus, focus - ( 0, 0, 200 ) );
-	foreach ( yaw in strtok( "90 -90 70 -70 110 -110 130 -130 50 -50", " " ) )
-	{
-		foreach ( dist in strtok( "160 120 200 240", " " ) )
-		{
-			dir = AnglesToForward( ( 0, to_lead[ 1 ] + int( yaw ), 0 ) );
-			at = focus + dir * int( dist );
-			floor = PlayerPhysicsTrace( ( at[ 0 ], at[ 1 ], ground[ 2 ] + 60 ), ( at[ 0 ], at[ 1 ], ground[ 2 ] - 80 ) );
-			if ( abs( floor[ 2 ] - ground[ 2 ] ) > 48 )
-				continue;
-			if ( !BulletTracePassed( floor + ( 0, 0, 22 ), focus, false, undefined ) )
-				continue;
-			if ( !lead_out_of_view( floor + ( 0, 0, 22 ), focus, max_dot ) )
-				continue;
-			return floor;
-		}
-	}
-	return undefined;
-}
-
-// self: the witness, under his black screen: lie at a watch spot near the fight, facing it.
-place_near_fight()
-{
-	focus = scene_focus();
-	spot = watch_spot( focus );
-	if ( !isdefined( spot ) )
-		return false;
-	self SetOrigin( spot );
-	self SetPlayerAngles( VectorToAngles( focus - ( spot + ( 0, 0, 22 ) ) ) );
-	return true;
-}
-
-// self: the witness. His screen follows mw2coop_want_awake; when the scene moves Shepherd and
-// Price between its parts (under the lead's fades) he is out at once, so the jump never shows.
-witness_follow()
-{
-	level endon( "mw2coop_knife_witness_up" );
-	self.mw2coop_want_awake = false;
-	last_focus = scene_focus();
-	for ( ;; )
-	{
-		wait 0.05;
-		focus = scene_focus();
-		jumped = Distance( focus, last_focus ) > 80;
-		last_focus = focus;
-		if ( self.mw2coop_awake && jumped )
-		{
-			self.mw2coop_blackout.alpha = 1;
-			self stunned_texts_fade( 1, 0 );
-			self.mw2coop_awake = false;
-			wait 0.5;	// the moved actors settle before he comes to again
-			continue;
-		}
-		if ( self.mw2coop_awake && !self.mw2coop_want_awake )
-			self witness_black( true );
-		if ( !self.mw2coop_awake && self.mw2coop_want_awake )
-		{
-			// the fight moved (Shepherd, Price) while he was out: lie near it again first
-			eye = self GetEye();
-			if ( Distance2D( eye, focus ) > 320 || !BulletTracePassed( eye, focus, false, undefined ) )
-				self place_near_fight();
-			self witness_black( false );
-		}
-	}
-}
-
-witness_black( on )
-{
-	if ( on )
-	{
-		self.mw2coop_blackout FadeOverTime( 0.6 );
-		self.mw2coop_blackout.alpha = 1;
-		self stunned_texts_fade( 1, 0.6 );
-		self.mw2coop_awake = false;
-		wait 0.6;
-	}
-	else
-	{
-		self.mw2coop_blackout FadeOverTime( 1.2 );
-		self.mw2coop_blackout.alpha = 0;
-		self stunned_texts_fade( 0, 0.6 );
-		self.mw2coop_awake = true;
-	}
-}
-
-// walkoff(): the end; he stays out (his screen black) and the credits roll for both.
-witness_gets_up()
-{
-	w = witness();
-	if ( !isdefined( w ) )
-		return;
-	w.mw2coop_want_awake = false;
 }
 
 ter( cond, a, b )
