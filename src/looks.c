@@ -1831,8 +1831,8 @@ static void weapon_up(int n, int up)
 
 // The weapon held in the view hides most of the hands (QA 2026-12-16: the gun's top filled the view, the hands below its edge): while this PC's player
 // (or in the split screen either player) has the hands row, the weapon is drawn with a wider field of view of its own (the mod's cg_weaponFov,
-// src/weaponfov.c: smaller) and a little higher (the game's cg_gun_z; cg_gun_x and _y: forward, sideways), so that the arms and hands show; their own
-// values back after. Drawing only, this PC's (lockstep-safe). The QA's mw2coop_looks_qa_gun "<field of view> <x> <y> <z>" tries others.
+// src/weaponfov.c: smaller) and a little higher (the game's cg_gun_z; cg_gun_x and _y: forward, sideways), so that the arms and hands show (the gun
+// itself is hidden there, view_gun_hide: QA 2026-12-17, both forearms whole in a split screen's half); their own values back after. Drawing only, this PC's (lockstep-safe). The QA's mw2coop_looks_qa_gun "<field of view> <x> <y> <z>" tries others.
 static const char *const gun_dvars[4] = {"cg_weaponFov", "cg_gun_x", "cg_gun_y", "cg_gun_z"};
 static float gun_was[4];
 static int gun_lifted;
@@ -1863,6 +1863,98 @@ static void gun_lift(int on)
 	if (on)
 		log_printf("looks: room: the view's weapon drawn with a field of view of %.0f, moved %.1f %.1f %.1f (the hands row)", want[0], want[1], want[2], want[3]);
 }
+
+// The hands row shows the hands with no weapon in them (owner, 2026-12-17: "remove the weapon from the hands"). The weapon in the view is one DObj: the
+// player's hands (its first model), the gun bolted to their tag_weapon and what else the weapon bolts on (the view model's setup, rva 0xc6480; its DObj
+// under the handle 0x800 + 2 x local client + hand: a split screen's player 2 has 0x802 / 0x803, native.c viewmodel_setup_hook). While the hands row is
+// chosen, every part of the models after the hands is hidden as HidePart hides one (the DObj's hidden parts; the game sets them only when it makes the view
+// model, rva 0xc5970, for the weapon's hide tags), checked each frame (a view model made anew is hidden again), and the parts this hid are shown again
+// after. Drawing only, this PC's view (lockstep-safe). The parts of a DObj go model after model: the models after the first take the last parts (as
+// DObjGetModelBoneIndex counts them, rva 0x296720).
+#define RVA_CLIENT_DOBJ XR(0x1fece0) // DObj *(int handle): the client's DObjs (the view models' from 0x800)
+#define DOBJ_NUM_MODELS 0xd
+#define DOBJ_NUM_PARTS 0xe
+#define DOBJ_MODELS 0xa8	   // XModel **
+#define XMODEL_NUM_PARTS 8	   // XModel: numBones
+#define VIEW_HANDLE 0x800
+static uint8_t *view_dobj[4];	   // per handle 0x800 + n: the DObj whose parts this hid
+static uint32_t view_hid[4][6];	   // the parts this hid in it
+static int view_parts_hidden[4];   // (QA) how many
+static int view_hands_parts[4];	   // (QA) the hands' parts left shown
+
+static int view_code_ok(void)
+{
+	static int ok = -1;
+	static const uint8_t head[6] = {0x48, 0x63, 0xc1, 0x48, 0x8d, 0x0d}; // movsxd rax, ecx; lea rcx, [the handles' table]
+	if (ok < 0) {
+		const uint8_t *at = img() + RVA_CLIENT_DOBJ;
+		ok = readable(at, sizeof(head)) && !memcmp(at, head, sizeof(head)) && gun_calls_ok();
+		if (!ok)
+			log_printf("looks: room: the game's code at rva 0x1fece0 is not the expected: the view keeps the weapon on the hands row");
+	}
+	return ok;
+}
+
+static void view_gun_hide(int h, int on)
+{
+	uint8_t *d = view_code_ok() ? ((uint8_t * (*)(int))(img() + RVA_CLIENT_DOBJ))(VIEW_HANDLE + h) : NULL;
+	uint32_t bits[8] = {0};
+	if (!on || !d || d != view_dobj[h]) { // (shown again: only in the DObj it hid them in; a view model made anew has the game's own)
+		int any = 0;
+		for (int i = 0; i < 6; i++)
+			any |= view_hid[h][i] != 0;
+		if (any && d && d == view_dobj[h]) {
+			((void (*)(uint8_t *, uint32_t *))(img() + RVA_DOBJ_HIDDEN_GET))(d, bits);
+			for (int i = 0; i < 6; i++)
+				bits[i] &= ~view_hid[h][i];
+			((void (*)(uint8_t *, const uint32_t *))(img() + RVA_DOBJ_HIDDEN_SET))(d, bits);
+			log_printf("looks: room: the view's weapon shown again (%d parts)", view_parts_hidden[h]);
+		}
+		memset(view_hid[h], 0, sizeof(view_hid[h]));
+		view_dobj[h] = NULL;
+		view_parts_hidden[h] = view_hands_parts[h] = 0;
+		if (!on || !d)
+			return;
+	}
+	const int models = d[DOBJ_NUM_MODELS], parts = d[DOBJ_NUM_PARTS];
+	uint8_t *const *list = *(uint8_t *const *const *)(d + DOBJ_MODELS);
+	if (models < 2 || !list || !readable(list, (size_t)models * 8))
+		return;
+	int first = parts; // the first part of the models after the hands
+	for (int m = models - 1; m >= 1; m--) {
+		if (!list[m] || !readable(list[m], XMODEL_NUM_PARTS + 1))
+			return;
+		first -= list[m][XMODEL_NUM_PARTS];
+	}
+	if (first <= 0 || !list[0] || !readable(list[0], XMODEL_NUM_PARTS + 1) || first != list[0][XMODEL_NUM_PARTS])
+		return; // (not the view model's make-up: the hands' parts first)
+	((void (*)(uint8_t *, uint32_t *))(img() + RVA_DOBJ_HIDDEN_GET))(d, bits);
+	uint32_t add[6] = {0};
+	int added = 0;
+	for (int p = first; p < parts && p < 192; p++) {
+		const uint32_t bit = 0x80000000u >> (p & 31);
+		if (!(bits[p >> 5] & bit))
+			add[p >> 5] |= bit, added++;
+	}
+	if (!added)
+		return;
+	int now = 0;
+	for (int i = 0; i < 6; i++) {
+		bits[i] |= add[i], view_hid[h][i] |= add[i];
+		for (uint32_t v = view_hid[h][i]; v; v &= v - 1)
+			now++;
+	}
+	((void (*)(uint8_t *, const uint32_t *))(img() + RVA_DOBJ_HIDDEN_SET))(d, bits);
+	if (!view_dobj[h]) {
+		const char *hands = *(const char *const *)list[0], *gun = *(const char *const *)list[1];
+		log_printf("looks: room: the view's weapon hidden on the hands row: %d parts of %d models after the hands (%s, the gun %s)", added, models - 1,
+			   hands && readable(hands, 1) ? hands : "?", gun && readable(gun, 1) ? gun : "?");
+	}
+	view_dobj[h] = d;
+	view_parts_hidden[h] = now;
+	view_hands_parts[h] = first;
+}
+
 
 // The camera (owner, 2026-12-16: "a head chosen: the focus on it, and the camera glides close to it"): while the head row is chosen each player's view
 // glides close to his character's head, a little left of it (the menu is at the left), and back on the other rows and once he is ready. His view is the
@@ -1963,6 +2055,19 @@ static void cam_step(int n, int close)
 	}
 }
 static int choosers;
+
+// each local client's view model (both hands: an akimbo weapon has two) of the player who has it: a split screen's player n is local client n, a network
+// game's this PC's player local client 0 (the other player's view is not drawn here)
+static void view_guns(int split, int mine, int off)
+{
+	for (int lc = 0; lc < 2; lc++) {
+		const int n = split ? lc : lc ? -1 : mine;
+		const int on = !off && n >= 0 && n < choosers && !chooser[n].ready && chooser[n].row == ROW_HANDS;
+		view_gun_hide(lc * 2, on);
+		view_gun_hide(lc * 2 + 1, on);
+	}
+}
+
 static void (*inc_time_original)(void);
 static void (*run_entity_original)(uint8_t *);
 static int (*anim_time_original_a)(uint8_t *, int);
@@ -2187,6 +2292,7 @@ static void room_tick(void)
 		for (int n = 0; n < choosers; n++)
 			lift |= (split || n == mine) && !chooser[n].ready && chooser[n].row == ROW_HANDS;
 		gun_lift(lift);
+		view_guns(split, mine, all);
 	}
 	if (all) {
 		for (int n = 0; n < choosers; n++) {
@@ -2342,8 +2448,12 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		QA_UNTIL(strstr(room_have, pair) != NULL, 8000);
 		qa_check(strstr(room_have, pair) != NULL, "player 1's hands wear the chosen ones (worn pairs)", (int)strlen(room_have));
 		Sleep(1200); // (the weapon's raise)
-		qa_frame("lm-hands");
 		const int mine = native_split_active() || netwatch_this_pc_hosts(); // (a pair's client: his own player 2 is not on the hands row)
+		QA_UNTIL(mine ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0, 2000);
+		qa_frame("lm-hands");
+		qa_check(mine ? view_parts_hidden[0] > 0 && view_hands_parts[0] > 0 : view_parts_hidden[0] == 0,
+			 mine ? "the hands hold no weapon on the hands row: the view's gun parts hidden" : "the view keeps its weapon: this PC's player is not on the hands row: parts hidden",
+			 view_parts_hidden[0]);
 		qa_check(gun_lifted == mine, mine ? "the view's weapon is drawn smaller on the hands row" : "the view's weapon stays: this PC's player is not on the hands row",
 			 gun_lifted);
 		char try_v[64] = "";
@@ -2380,6 +2490,7 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			QA_UNTIL(cl && (*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), 2000);
 			qa_check(cl && (*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) & WEAP_DISABLED), "the weapon is down again off the hands row: weapon flags",
 				 cl ? (int)*(const uint32_t *)(cl + GCLIENT_WEAP_FLAGS) : -1);
+			qa_check(!view_parts_hidden[0] && !view_dobj[0], "the view's weapon is whole again off the hands row: parts still hidden", view_parts_hidden[0]);
 		}
 		qa_frame("lm-weapons");
 		QA_UNTIL(!_stricmp(gun_weapon_now[0], weapon_name[0]), 3000);
@@ -2430,6 +2541,15 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			Sleep(400);
 			QA_UNTIL(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, 3000);
 			qa_check(chooser[1].row == ROW_HANDS && chooser[1].hands == hands3, "player 2's own keys: hands", chooser[1].hands);
+			const int own = !netwatch_this_pc_hosts(); // (the client's view is his own player 2's: local client 0; the host's player 1 is off the hands row now)
+			QA_UNTIL(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0, 3000);
+			qa_check(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0,
+				 own ? "player 2's hands hold no weapon on his hands row: parts hidden" : "player 1's view keeps its weapon while player 2 has the hands row: parts hidden",
+				 view_parts_hidden[0]);
+			if (own) {
+				Sleep(800);
+				qa_frame("lm-hands-p2");
+			}
 		}
 		if (room_weapons >= 3) { // and his weapon rows: down, three on (the primary)
 			qa_press_as(2, "back", 150);
@@ -2615,6 +2735,9 @@ void looks_level_begin(void)
 	flags_kept[0] = flags_kept[1] = 0; // (the level's players are made anew)
 	cam[0].ok = cam[1].ok = 0;
 	gun_lift(0);
+	memset(view_dobj, 0, sizeof(view_dobj)); // (the level's view models are gone)
+	memset(view_hid, 0, sizeof(view_hid));
+	memset(view_parts_hidden, 0, sizeof(view_parts_hidden));
 	// a level loaded anew (from the menu, the next mission): its room opens again. A restart of the level without a load (the mod's restart at the start
 	// point after a checkpoint that led to the failure again: The Enemy of My Enemy, QA 2026-12-15) keeps the dvar, and the room stays shut (the choice stays)
 	game_cbuf_addtext("set mw2coop_looks_opened \"\"\n");
