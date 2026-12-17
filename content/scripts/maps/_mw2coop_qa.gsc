@@ -635,6 +635,9 @@ main()
 		case "pricecam":	// start point gloat: the knife fight from Shepherd's monologue, Price's eyes only
 			knife_price( level.player, level.player2 );
 			break;
+		case "pricepose":	// start point gloat: the lying Soap's poses in turn, as Price sees them in the monologue
+			knife_price_poses();
+			break;
 		case "knifepose":
 			knifepose();
 			break;
@@ -6798,6 +6801,26 @@ knife_price( striker, other )
 	wait 4;
 	check( other IsLinked() && price_eye_gap( other ) < 8 && IsAlive( other ), "the other player still in Price's eyes (" + price_eyes_text( other ) + ")" );
 	qa_shot( "pe-walkoff" );
+	report( "done" );
+}
+
+knife_price_poses()
+{
+	for ( t = 0; t < 30 && !isdefined( level.mw2coop_price_eyes_on ); t += 0.25 )
+		wait 0.25;
+	check( isdefined( level.mw2coop_price_eyes_on ), "Price's eyes on" );
+	wait 2;
+	for ( n = 0; n <= 6; n++ )
+	{
+		level.mw2coop_qa_soap_back = n;
+		wait 2.5;
+		body = level.mw2coop_soap_body;
+		hips = body GetTagOrigin( "j_mainroot" );
+		head = body GetTagOrigin( "tag_eye" );
+		ground = PhysicsTrace( hips + ( 0, 0, 48 ), hips - ( 0, 0, 200 ) )[ 2 ];
+		report( "pose " + n + ": hips " + int( hips[ 2 ] - ground ) + ", eyes " + int( head[ 2 ] - ground ) + ", chest " + int( body GetTagOrigin( "j_spineupper" )[ 2 ] - ground ) + " over the ground" );
+		qa_shot( "pose-" + n );
+	}
 	report( "done" );
 }
 

@@ -388,6 +388,7 @@ soap_stand_in( lead, other )
 	level.mw2coop_soap_body = body;	// (QA knife)
 	phase = "";
 	back_yaw = 0;
+	back_pose = -1;
 	for ( ;; )
 	{
 		if ( isdefined( level.player_rig ) )
@@ -395,11 +396,18 @@ soap_stand_in( lead, other )
 		if ( isdefined( level.player_body ) )
 			level.player_body hideOnClient( other );
 		want = soap_phase( phase );
+		if ( want == "back" && phase == "back" && isdefined( level.mw2coop_qa_soap_back ) && level.mw2coop_qa_soap_back != back_pose )
+			phase = "";	// (QA pricepose: the next pose to try)
 		if ( want != phase )
 		{
 			body ClearAnim( %root, 0 );
 			if ( want == "crawl" )
 				body SetAnim( %dying_crawl, 1, 0, 1 );
+			else if ( want == "back" )
+			{
+				back_pose = soap_back_pose();
+				soap_back_anim( body, back_pose );
+			}
 			else if ( want != "gone" )
 				body SetAnim( %afchase_ending_player_body, 1, 0, 0 );
 			if ( want == "gone" )
@@ -434,6 +442,49 @@ soap_stand_in( lead, other )
 				soap_lie( body, "tag_eye", lead GetEye(), back_yaw );
 		}
 		wait 0.05;
+	}
+}
+
+// Soap on his back (owner, 2026-12-17: "try another pose": the first frame of the scene's body animation read hunched from Price's height,
+// his head out of sight). The AI's wounded on his back (1) won among the seven QA pricepose framed in the monologue: propped on an elbow,
+// his head up to Shepherd, his feet at Shepherd's, a hand reaching up to him, breathing. QA pricepose tries them in turn
+// (level.mw2coop_qa_soap_back).
+soap_back_pose()
+{
+	if ( isdefined( level.mw2coop_qa_soap_back ) )
+		return level.mw2coop_qa_soap_back;
+	return 1;
+}
+
+soap_back_anim( body, n )
+{
+	switch ( n )
+	{
+		case 1:	// the AI's wounded on his back, propped up (animscripts\pain.gsc back_idle), breathing
+			body SetAnim( %dying_back_idle, 1, 0, 1 );
+			break;
+		case 2:
+			body SetAnim( %dying_back_twitch_A, 1, 0, 1 );
+			break;
+		case 3:	// pushing himself back on his back, held at a frame
+			body SetAnim( %dying_crawl_back, 1, 0, 0 );
+			body SetAnimTime( %dying_crawl_back, 0.3 );
+			break;
+		case 4:	// the dying on his back's death, its start: still propped up
+			body SetAnim( %dying_back_death_v1, 1, 0, 0 );
+			body SetAnimTime( %dying_back_death_v1, 0.05 );
+			break;
+		case 5:	// fallen on his back, flat
+			body SetAnim( %run_death_fallonback, 1, 0, 0 );
+			body SetAnimTime( %run_death_fallonback, 0.99 );
+			break;
+		case 6:
+			body SetAnim( %dying_back_death_v2, 1, 0, 0 );
+			body SetAnimTime( %dying_back_death_v2, 0.99 );
+			break;
+		default:	// the first frame of the scene's body (Price wakes him from it)
+			body SetAnim( %afchase_ending_player_body, 1, 0, 0 );
+			break;
 	}
 }
 
