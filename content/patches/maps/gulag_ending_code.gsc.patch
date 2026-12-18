@@ -125,3 +125,11 @@ level.player PlayerLinkToBlend( player_rig, "tag_player", time, time * 0.4, time
 level.player PlayerLinkToBlend( player_rig, "tag_player", time, time * 0.4, time * 0.4 );
 	level thread maps\_mw2coop_gulag::knocked_down_view( player_rig );
 @@@ end
+
+The sound's fade (stumble_trigger_think) is both players' (maps\_mw2coop::sound_eq_lerp; the filter and the blend after it are both players' through
+maps\_ambient, _ambient.gsc.patch). Before, player 2 heard none of it.
+@@@ subst stumble_trigger_think
+level.player SetEqLerp( 1, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );
+@@@ end

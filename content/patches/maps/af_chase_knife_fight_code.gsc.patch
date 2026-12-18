@@ -80,6 +80,13 @@ create_client_overlay( "black", 0, level.player )
 maps\_mw2coop_knife::black_overlay()
 @@@ end
 
+3b. The sound: the credits' fade to the music alone (eq_blender) is both players' (maps\_mw2coop::sound_eq_lerp).
+@@@ subst eq_blender
+level.player SetEqLerp( pos, level.eq_mix_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( pos, level.eq_mix_track );
+@@@ end
+
 4. Everything else of the scene plays on the lead.
 @@@ subst ending_common_speed
 level.player
@@ -367,11 +374,6 @@ level.player
 level.mw2coop_lead
 @@@ end
 @@@ subst kill_all_the_ai_and_fx_from_boatride
-level.player
-@@@ to
-level.mw2coop_lead
-@@@ end
-@@@ subst eq_blender
 level.player
 @@@ to
 level.mw2coop_lead

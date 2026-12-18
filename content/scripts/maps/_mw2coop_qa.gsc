@@ -531,6 +531,12 @@ main()
 		case "deadquote":
 			deadquote();
 			break;
+		case "flareswap":
+			flareswap();
+			break;
+		case "musicpair":
+			musicpair();
+			break;
 		case "downboth":
 			downboth();
 			break;
@@ -3276,6 +3282,96 @@ gulag_rappelview()
 	wait 13;
 	level notify( "qa_shots_stop" );
 	level.player notify( "qa_look_stop" );
+	report( "done" );
+}
+
+// musicpair (a level with music from its start, network pair): the game's own save 40 s after the intro, 12 s more, then the mission fails and both PCs load
+// it (src/saves.c). On the 64-bit game src/sndpos.c logs on each PC where the music was saved and where it goes on (it used to start again from its beginning);
+// each PC's sound sends (src/sndfx.c: the level's room and filters now reach player 2 too, patches/maps/_ambient.gsc.patch) are in its own log.
+musicpair()
+{
+	wait_intro();
+	wait 40;
+	saveId = SaveGameNoCommit( "qasave", maps\_autosave::getDescription() );
+	wait 0.05;
+	if ( GetDvar( "mw2coop_qa_phase" ) == "loading" ) // (the loaded save's script VM goes on from here; dvars are not in a save)
+	{
+		SetDvar( "mw2coop_qa_phase", "" );
+		report( "musicpair: the save is loaded, time " + GetTime() );
+		wait 25;	// (the run's commands report the sound 16 s after the load: mw2coop_sndfx)
+		common_checks();
+		report( "done" );
+		return;
+	}
+	CommitSave( saveId );
+	report( "musicpair: saved (" + saveId + "), time " + GetTime() );
+	wait 12;
+	SetDvar( "mw2coop_qa_phase", "loading" );
+	report( "musicpair: failing the mission" );
+	level thread maps\_mw2coop::mission_failed();
+	wait 30;
+	report( "musicpair: no load 30 s after the mission failed" );
+}
+
+// flareswap (dc_whitehouse, start point "flare", network pair): a game bug from a video review (2026-12-18): with the flare in his hands the player swaps it
+// for a weapon lying on the floor, and the game drops to the main menu. Once both hold their flares a weapon neither has is put at player 1's feet and his
+// own PC holds Use (press()); his weapons are reported every second, and a drop error is in the log (src/crash.c: "engine error").
+flareswap()
+{
+	level.mw2coop_no_follow = true;
+	foreach ( name in strtok( "whitehouse_flare_breach whitehouse_flare_run whitehouse_path_roof", " " ) )
+	{
+		trigger = getEntWithFlag( name );
+		if ( !isdefined( trigger ) || flag( name ) )
+			continue;
+		level.player SetOrigin( trigger.origin );
+		level.player2 SetOrigin( trigger.origin + ( 40, 0, 0 ) );
+		report( "flareswap: both moved to the trigger of " + name );
+		for ( t = 0; !flag( name ) && t < 6; t += 0.5 )
+			wait 0.5;
+	}
+	report( "flareswap: p1 " + level.player.origin + ", p2 " + level.player2.origin );
+	qa_shot( "moved" );	// (where the test put them: each PC's own view)
+	for ( t = 0; !flag( "player_flare" ) && t < 40; t += 0.5 )
+		wait 0.5;
+	if ( !flag( "player_flare" ) )
+	{
+		report( "flareswap: test shortcut: the jets flag set by the test" );
+		flag_set( "whitehouse_flare_run" );
+		flag_set( "whitehouse_hammerdown_jets_fly" );
+		for ( t = 0; !flag( "player_flare" ) && t < 10; t += 0.5 )
+			wait 0.5;
+	}
+	wait 1.5;
+	report( "flareswap: player_flare " + flag( "player_flare" ) + ", player 1 holds " + level.player GetCurrentWeapon() );
+	other = undefined;
+	foreach ( guy in GetAIArray() )
+		if ( isdefined( guy.weapon ) && guy.weapon != "none" && guy.weapon != "" && !level.player HasWeapon( guy.weapon ) )
+		{
+			other = guy.weapon;
+			break;
+		}
+	if ( !isdefined( other ) )
+	{
+		report( "flareswap: no other weapon in the level" );
+		report( "done" );
+		return;
+	}
+	yaw = level.player GetPlayerAngles()[ 1 ];
+	forward = AnglesToForward( ( 0, yaw, 0 ) );
+	item = Spawn( "weapon_" + other, level.player.origin + forward * 32 + ( 0, 0, 2 ) );
+	level.player SetPlayerAngles( ( 55, yaw, 0 ) );	// (looking at it: the swap's hint shows for what the player looks at)
+	report( "flareswap: " + other + " on the floor (" + isdefined( item ) + "), player 1 looks at it and holds Use" );
+	wait 0.5;
+	press( level.player, "activate", 2500 );
+	for ( n = 0; n < 10; n++ )
+	{
+		wait 1;
+		text = "";
+		foreach ( w in level.player GetWeaponsListPrimaries() )
+			text += w + " ";
+		report( "flareswap t" + n + ": player 1 holds " + level.player GetCurrentWeapon() + ", has " + text );
+	}
 	report( "done" );
 }
 

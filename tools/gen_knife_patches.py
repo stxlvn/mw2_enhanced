@@ -58,6 +58,8 @@ c.subst('wait_for_player_to_melee_shepherd', 'if ( player_melees_shepherd( dist_
         'if ( ' + M + 'shepherd_ready() && player_melees_shepherd( dist_to_shepherd ) )')
 c.note('''3. The scene's fades on both screens in co-op.''')
 c.subst('get_black_overlay', 'create_client_overlay( "black", 0, level.player )', M + 'black_overlay()')
+c.note('''3b. The sound: the credits' fade to the music alone (eq_blender) is both players' (maps\\_mw2coop::sound_eq_lerp).''')
+c.subst('eq_blender', 'level.player SetEqLerp( pos, level.eq_mix_track );', 'maps\\_mw2coop::sound_eq_lerp( pos, level.eq_mix_track );')
 c.note('''4. Everything else of the scene plays on the lead.''')
 lead_everywhere(c)
 c.write('af_chase_knife_fight_code.gsc.patch', '''
@@ -84,6 +86,9 @@ k.note('''3. How Price sees Soap (maps\\_mw2coop_knife::soap_stand_in): crawling
 k.subst('gun_crawl', 'SaveGame( "crawl", &"AUTOSAVE_LEVELSTART", "shot", true );',
         'SaveGame( "crawl", &"AUTOSAVE_LEVELSTART", "shot", true );\n\t' + M + 'soap_pose( "crawl" );')
 k.subst('walkoff', 'spawn_nikolai();', 'spawn_nikolai();\n\t' + M + 'walkoff_begins();')
+k.note('''3b. The sound filters of the scene (the sandstorm's fade at its start, back after the crash) are both players' (maps\\_mw2coop::sound_eq_lerp).''')
+k.subst('Ending_common', 'level.player SetEqLerp( 1, level.eq_main_track );', 'maps\\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );')
+k.subst('wakeup_after_crash', 'level.player SetEqLerp( 0, level.eq_main_track );', 'maps\\_mw2coop::sound_eq_lerp( 0, level.eq_main_track );')
 k.note('''4. Everything else of the scene plays on the lead.''')
 lead_everywhere(k)
 k.write('af_chase_knife_fight.gsc.patch', '''

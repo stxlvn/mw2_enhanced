@@ -6,14 +6,23 @@ ON THE HURT PLAYER, and player_recovers_from_red_flashing() puts the level's own
 functions below however hard-code level.player (the host): when player 2 was hurt or downed, the
 HOST's sound got the filter (QA downaudio, builtin trace: seteqbands/setreverb on entity 0 from
 player 2's playerhealthregen), the "red flashing" guard looked at the host's flag only, and player 2
-himself heard nothing of it. The filter goes to the player the caller is (self), the level's own
-ambience (called with self = the level) still goes to level.player.
+himself heard nothing of it. The filter goes to the player the caller is (self); the level's own
+ambience (called with self = the level, or another entity) goes to every player (2026-12-18: before
+that it went to level.player only, and player 2 never heard the level's room echo or its scenes'
+filters, the Endgame credits' fade included). maps\_mw2coop::sound_fanout says when the function
+calls itself on each player instead; each player's own red flashing guard then holds for him.
 @@@ replace
 deactivate_reverb()
 {
 @@@ with
 deactivate_reverb()
 {
+	if ( maps\_mw2coop::sound_fanout( self ) )
+	{
+		foreach ( mw2coop_p in level.players )
+			mw2coop_p deactivate_reverb();
+		return;
+	}
 	snd_player = maps\_mw2coop::sound_player( self );
 @@@ end
 @@@ replace
@@ -22,6 +31,12 @@ use_reverb_settings( track )
 @@@ with
 use_reverb_settings( track )
 {
+	if ( maps\_mw2coop::sound_fanout( self ) )
+	{
+		foreach ( mw2coop_p in level.players )
+			mw2coop_p use_reverb_settings( track );
+		return;
+	}
 	snd_player = maps\_mw2coop::sound_player( self );
 @@@ end
 @@@ replace
@@ -30,6 +45,12 @@ use_eq_settings( track, eqIndex )
 @@@ with
 use_eq_settings( track, eqIndex )
 {
+	if ( maps\_mw2coop::sound_fanout( self ) )
+	{
+		foreach ( mw2coop_p in level.players )
+			mw2coop_p use_eq_settings( track, eqIndex );
+		return;
+	}
 	snd_player = maps\_mw2coop::sound_player( self );
 @@@ end
 @@@ replace
@@ -38,6 +59,12 @@ deactivate_index( eqIndex )
 @@@ with
 deactivate_index( eqIndex )
 {
+	if ( maps\_mw2coop::sound_fanout( self ) )
+	{
+		foreach ( mw2coop_p in level.players )
+			mw2coop_p deactivate_index( eqIndex );
+		return;
+	}
 	snd_player = maps\_mw2coop::sound_player( self );
 @@@ end
 @@@ subst deactivate_reverb
@@ -91,4 +118,24 @@ if ( progress > cap )
 if ( !isdefined( progress ) )
 			continue;
 		if ( progress > cap )
+@@@ end
+@@@ subst blend_to_eq_track
+level.player SetEqLerp( i, eqIndex );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( i, eqIndex );
+@@@ end
+@@@ subst blend_to_eq_track
+level.player SetEqLerp( 1, eqIndex );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, eqIndex );
+@@@ end
+@@@ subst set_ambience_blend
+level.player seteqlerp( progress, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( progress, level.eq_main_track );
+@@@ end
+@@@ subst set_ambience_single
+level.player seteqlerp( 1, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );
 @@@ end

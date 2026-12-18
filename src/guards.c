@@ -17,6 +17,13 @@
 // contexts run as local client 0 and share the DObj table, so when both contexts remove the same entity the second finds no DObj, and the flag write faulted at 0x299ee0
 // (read of 0xf; Vlad, Cliffhanger, the moment the ice axes are handed out, GSC thread _gameskill::playerhealthregen). The fetch's result is tested: without a DObj the entity is
 // skipped (the first context already did the work).
+//
+// A weapon swapped for one on the floor (rva 0x16fa70, the item pickup called from 0x170094): with both weapon slots full the weapon in the player's hands is dropped
+// (0x16f010) and the one on the floor taken. The drop raises a fatal error when the dropped weapon has no world model ("No world model loaded for entity %i with item
+// index %i, weap index %i, model %i (%s)", 0x16f26b), and the 64-bit game's flare has none: Whiskey Hotel, with the flare in his hands the player swapped it for a rifle on
+// the floor and the game dropped to the main menu (a video review of the 64-bit game, 2026-12-18; reproduced, QA flareswap). The 32-bit game keeps the flare in his hands
+// (the same test, no swap). The pickup is wrapped: when the weapon the swap would drop has no world model, nothing is picked up, as in the 32-bit game. Each PC's game
+// runs the same check on the same state, so a network game stays in step; it is a fix of the game, not of the co-op, and is on in every session.
 #include <windows.h>
 #include <stdint.h>
 #include <string.h>
@@ -398,6 +405,37 @@ static void dobj_flag_guarded(void *dobj, int on)
 }
 #endif
 
+#ifdef _WIN64
+typedef int (*pickup_t)(uint8_t *item, uint8_t *ent, int weapon, uint8_t flag, void **dropped);
+static pickup_t pickup_original;
+static void *(*pickup_wdef)(uint64_t);			// 0x85850: the weapon definition of an index
+static uint8_t (*pickup_full)(const uint8_t *ps);	// 0x86990: the player's weapon slots are full (the pickup is a swap)
+static int (*pickup_has)(const uint8_t *ps, int weapon); // 0x74230
+static uint8_t (*pickup_model)(const uint8_t *ps, int weapon); // 0x86620: the model index the player's weapon is drawn with
+static volatile LONG pickup_refused;
+
+static int pickup_hook(uint8_t *item, uint8_t *ent, int weapon, uint8_t flag, void **dropped)
+{
+	// The checks of 0x16fa70 that lead to the drop of the weapon in the player's hands (0x16fad2..0x16fb9d), then the drop's own model test (0x16f22c)
+	const uint8_t *ps = *(uint8_t *const *)(ent + 0x108);
+	if (ps && *(const int *)((const uint8_t *)pickup_wdef((uint64_t)weapon) + 0x60) == 0 && pickup_full(ps)) {
+		int held = *(const int *)(ps + 0x2b4);
+		if (held && *(const int *)((const uint8_t *)pickup_wdef((uint64_t)held) + 0x60) == 3) // (an alternate mode: the weapon it belongs to)
+			held = *(const int *)(ps + 0x2b8);
+		const uint8_t *def = held ? (const uint8_t *)pickup_wdef((uint64_t)held) : NULL;
+		if (def && *(const int *)(def + 0x60) == 0 && pickup_has(ps, held)) {
+			void *const *models = *(void *const *const *)(def + 0x2e0);
+			if (!models || !models[pickup_model(ps, held)]) {
+				if (InterlockedIncrement(&pickup_refused) <= 5)
+					log_printf("guards: weapon %d in the hands has no world model: not swapped for weapon %d on the floor (the game would drop to the menu)", held, weapon);
+				return 0;
+			}
+		}
+	}
+	return pickup_original(item, ent, weapon, flag, dropped);
+}
+#endif
+
 void guards_install(void)
 {
 	CreateThread(NULL, 0, hud_text_thread, NULL, 0, NULL);
@@ -416,6 +454,18 @@ void guards_install(void)
 	if (settings_unlinkguard()) {
 		static const uint8_t unlink_bytes[15] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x74, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20}; // mov [rsp+8], rbx; mov [rsp+0x10], rsi; push rdi; sub rsp, 0x20
 		log_printf("guards: the list unlink at rva 0x1cb9f0 %s", hook_function(base + XR(0x1cb9f0), unlink_bytes, sizeof(unlink_bytes), (void *)unlink64_guarded, (void **)&unlink64_original) ? "is guarded" : "is not as expected, not guarded");
+	}
+	{
+		uint8_t *site = base + XR(0x170094); // call 0x14016fa70 (the item pickup)
+		if (site[0] != 0xe8 || site + 5 + *(int32_t *)(site + 1) != base + XR(0x16fa70)) {
+			log_printf("guards: the weapon swap at 0x170094 is not as expected, not guarded");
+		} else {
+			pickup_wdef = (void *(*)(uint64_t))(base + XR(0x85850));
+			pickup_full = (uint8_t (*)(const uint8_t *))(base + XR(0x86990));
+			pickup_has = (int (*)(const uint8_t *, int))(base + XR(0x74230));
+			pickup_model = (uint8_t (*)(const uint8_t *, int))(base + XR(0x86620));
+			log_printf("guards: the weapon swap at 0x170094 %s", hook_call(site, (void *)pickup_hook, (void **)&pickup_original) ? "keeps a weapon without a world model in the hands" : "is NOT guarded (no hook page)");
+		}
 	}
 	if (!settings_hotguards())
 		return;

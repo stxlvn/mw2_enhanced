@@ -2734,6 +2734,21 @@ sound_player( caller )
 	return level.player;
 }
 
+// The level's own sound filter (caller: not a player) goes to every player: true when there is more than one and the caller should call itself on each.
+// (Before 2026-12-18 it went to the host only: player 2 heard no room echo and none of the scenes' filters, the Endgame credits' fade included. The 64-bit
+// build had none of it for anyone until src/sndfx.c.) Each PC plays its own player's sound, so in a network game each hears what his player gets.
+sound_fanout( caller )
+{
+	return !( isdefined( caller ) && isplayer( caller ) ) && isdefined( level.players ) && level.players.size > 1;
+}
+
+// SetEqLerp for every player (the scenes' own calls on level.player: patches of the levels that fade the sound, maps\_ambient's blends)
+sound_eq_lerp( lerp, eqIndex )
+{
+	foreach ( player in level.players )
+		player SetEqLerp( lerp, eqIndex );
+}
+
 // maps\_slowmo_breach patch: right after a breach lets the players go (door: the breach's door post, room: the centre of the breached room's volume). Each player is
 // watched for 15 s or until he has walked away from where he was let go; one who is stuck is moved into the room. Stuck: he cannot take a step from where he stands
 // (spot_stuck: the world's geometry), or, near the door, he pushes his stick or keys for half a second of game time (about two seconds in the breach's slow motion)

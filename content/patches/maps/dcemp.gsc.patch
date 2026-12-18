@@ -162,3 +162,10 @@ if ( isdefined( level.team[ "marine3" ].magic_bullet_shield ) )
 		level.team[ "marine3" ] stop_magic_bullet_shield();
 	level.team[ "marine3" ] kill();
 @@@ end
+
+The sound's fade at the EMP (iss_main) is both players' (maps\_mw2coop::sound_eq_lerp).
+@@@ subst iss_main
+level.player SetEqLerp( 1, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );
+@@@ end

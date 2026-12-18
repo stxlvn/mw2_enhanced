@@ -52,6 +52,8 @@
 #include "looks.h"
 #include "scripts.h"
 #include "ping.h"
+#include "sndfx.h"
+#include "sndpos.h"
 
 int proxy_init(void);
 int proxy_host_is_game(void);
@@ -137,6 +139,8 @@ static DWORD WINAPI watcher(LPVOID unused)
 		addr_scratch_check("after shot_install");
 		fov_install();
 	cinema_install(); // (the cinematic look: the hook on the game's film constants, src/cinema.c)
+		sndfx_install(); // (the reverb and the equalizer the 64-bit build lost: src/sndfx.c)
+		sndpos_install(); // (the music goes on from a saved game's position: src/sndpos.c)
 		addr_scratch_check("after fov_install");
 		devices_install();
 		addr_scratch_check("after devices_install");

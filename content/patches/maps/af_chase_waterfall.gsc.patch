@@ -23,6 +23,13 @@ create_client_overlay( "black", 0, level.player )
 create_client_overlay( "black", 0 )
 @@@ end
 
+1b. The sound's fade over the edge is both players' (maps\_mw2coop::sound_eq_lerp).
+@@@ subst water_fall_edge
+level.player SetEqLerp( 1, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );
+@@@ end
+
 2. Everything else of the chase plays on the driver.
 @@@ subst rumbly_rocks_bumps
 level.player

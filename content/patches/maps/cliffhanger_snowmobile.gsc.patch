@@ -40,3 +40,11 @@ level.player.attackeraccuracy = 0;
 @@@ to
 maps\_mw2coop::players_attackeraccuracy( 0 );
 @@@ end
+
+The sound's fade (snowmobile_main) is both players' (maps\_mw2coop::sound_eq_lerp; the filter and the blend after it are both players' through
+maps\_ambient, _ambient.gsc.patch). Before, player 2 heard none of it.
+@@@ subst snowmobile_main
+level.player SetEqLerp( 1, level.eq_main_track );
+@@@ to
+maps\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );
+@@@ end

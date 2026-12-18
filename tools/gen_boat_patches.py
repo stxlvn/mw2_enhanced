@@ -73,6 +73,8 @@ w.subst('water_fall_edge', 'level.player DisableWeapons();', 'level.player Disab
 w.subst('water_fall_edge', 'level.player PlayerLinkTodelta( level.player_linkent, "tag_player", 1,0,0,0,0 );',
         'level.player PlayerLinkTodelta( level.player_linkent, "tag_player", 1,0,0,0,0 );\n\t' + M + 'passenger_underwater( level.player_linkent );')
 w.subst('water_fall_edge', 'create_client_overlay( "black", 0, level.player )', 'create_client_overlay( "black", 0 )')
+w.note('''1b. The sound's fade over the edge is both players' (maps\\_mw2coop::sound_eq_lerp).''')
+w.subst('water_fall_edge', 'level.player SetEqLerp( 1, level.eq_main_track );', 'maps\\_mw2coop::sound_eq_lerp( 1, level.eq_main_track );')
 w.note('''2. Everything else of the chase plays on the driver.''')
 lead_everywhere(w)
 w.write('af_chase_waterfall.gsc.patch', HEADER.format('af_chase_waterfall.gsc'))
