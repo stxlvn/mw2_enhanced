@@ -1,0 +1,13 @@
+mw2coop fix for maps/gulag.gsc (The Gulag, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_gulag.gsc).
+
+1. The cell block before the rappel: a player who drops below the floor the story is on (a gap on the catwalk, or a jump from the
+   armory floor down the cell block instead of the rappel) is put back where he last stood on it, and Soap, knocked off the catwalk,
+   is put back once no player looks (maps\_mw2fix_gulag::cellblock_fall_guard). Neither drop has a way back up, and the rest of the
+   level waits for flags set only up there or by the rappel itself (gulag_rappel: flag_wait "cellblock_player_starts_rappel").
+@@@ subst main
+	thread pa_system();
+@@@ to
+	thread pa_system();
+	thread maps\_mw2fix_gulag::cellblock_fall_guard();
+@@@ end

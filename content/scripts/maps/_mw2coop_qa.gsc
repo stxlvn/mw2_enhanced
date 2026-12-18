@@ -33,6 +33,21 @@
 //   empinput - (dcemp, default start, pair) no input from the crash site to the street: origin, link and the movement input of both players every second
 //   crashwalk - (dcemp, default start, pair) real Forward/Back presses at the crash site once the scene lets the players move: can each player go back
 //   oilrigambush - (oilrig, start "heli", pair) hostages alive and the ambush flags every 2 s for 90 s
+//   gulagfall - (gulag, start "control_room", pair) the cell block's fall guard (fix of the game's own bug): each player and Soap, put under the catwalk, are back up on it
+//   gulagcavein - (gulag, start "run", pair) both players hold the riot shield at the cafeteria cave-in: both must lie prone, shield put away (fix)
+//   oilrigc4 - (oilrig, start "deck1", pair) the upper room's breach, both players keep the hostages in view, the C4 on the bodies goes off: no "you killed a hostage" (fix)
+//   contuav - (contingency, start "ridge", pair) the "second UAV" radio line plays only after the first UAV was lost (maps\_mw2fix_contingency::second_uav_line, fix)
+//   afcaveshands - (af_caves, start "road", pair) the arms of a dog's attack are the Task Force's (fix)
+//   dcempberetta - (dcemp, start "street", pair) the street's Beretta goes only into a free slot (maps\_mw2fix_dcemp::give_beretta, fix)
+//   favelam4 - (favela_escape, start "solorun", pair) the leftover M4 at the wake-up spot is gone, Use there picks nothing up (fix)
+//   exoduszpu - (arcadia, start "golf", pair) an AA gunner shot on his gun dies; a gunner drawn off his gun is no longer ignored by the Rangers (fixes)
+//   exodusrpg - (arcadia, start "checkpoint", pair) the evac helicopter's scripted RPG still hits, its attractor goes, a player's rocket past the wreck is not pulled in (fix)
+//   rkdunnq - (roadkill, start "convoy", pair) Dunn put in the convoy queue at the riverbank stairs gets no convoy seat (fix: two vehicle loads, the turret, a crash)
+//   rkschool - (roadkill, start "dismount", pair) all of the school's soldiers sent to one Humvee: every one is aboard when the convoy leaves, Shepherd too (fix)
+//   favrunner - (favela, start "chase", pair) player 2 shoots the runner in the leg: he goes down (co-op fix: only player 1's hits counted)
+//   invboard - (invasion, start "convoy", pair) the level waits for the players at the convoy Humvee, and ends once player 1 sits in it (fix)
+//   pitacc - (trainer, start "pit", pair) the Pit's accuracy counts the ammo of every player's primaries (fix)
+//   trainergate - (trainer, start "end", pair) player 1 leaves the Pit's yard while player 2 is inside: the main gate shuts only once both are through (co-op fix)
 //   framesevery - (any level and start) a frame of both players (a composed one in split screen) every second for 40 s: mw2coop\shots\fe-<n>.bmp, with both players' positions in the report
 //   deadquote - (any level, split screen or pair) 12 s in the mission is failed (maps\_mw2coop::mission_failed): the death quote and the dead screen's mark
 //   downboth - (any level, split screen or pair; MW2COOP_PRE "set mw2coop_god 0;set mw2coop_qa downboth") both players take a lethal hit in one frame: the game downs one, spares the other for its buffer time; a second hit downs him too and the mission fails for both
@@ -536,6 +551,51 @@ main()
 			break;
 		case "musicpair":
 			musicpair();
+			break;
+		case "gulagfall":
+			gulagfall();
+			break;
+		case "gulagcavein":
+			gulagcavein();
+			break;
+		case "oilrigc4":
+			oilrigc4();
+			break;
+		case "contuav":
+			contuav();
+			break;
+		case "afcaveshands":
+			afcaveshands();
+			break;
+		case "dcempberetta":
+			dcempberetta();
+			break;
+		case "favelam4":
+			favelam4();
+			break;
+		case "exoduszpu":
+			exoduszpu();
+			break;
+		case "exodusrpg":
+			exodusrpg();
+			break;
+		case "rkdunnq":
+			rkdunnq();
+			break;
+		case "rkschool":
+			rkschool();
+			break;
+		case "favrunner":
+			favrunner();
+			break;
+		case "invboard":
+			invboard();
+			break;
+		case "pitacc":
+			pitacc();
+			break;
+		case "trainergate":
+			trainergate();
 			break;
 		case "downboth":
 			downboth();
@@ -3371,6 +3431,44 @@ flareswap()
 		foreach ( w in level.player GetWeaponsListPrimaries() )
 			text += w + " ";
 		report( "flareswap t" + n + ": player 1 holds " + level.player GetCurrentWeapon() + ", has " + text );
+	}
+	// the same with one primary weapon left (the flare's inventory type decides whether the pickup is a swap)
+	report( "flareswap: flare is " + WeaponInventoryType( "flare" ) + ", class " + WeaponClass( "flare" ) + "; " + other + " is " + WeaponInventoryType( other ) );
+	foreach ( w in level.player GetWeaponsListPrimaries() )
+		if ( w != "flare" && w != level.player GetCurrentWeapon() && isdefined( w ) )
+		{
+			level.player TakeWeapon( w );
+			report( "flareswap: " + w + " taken away" );
+			break;
+		}
+	if ( level.player GetCurrentWeapon() == "flare" )
+	{
+		item = Spawn( "weapon_" + other, level.player.origin + forward * 32 + ( 0, 0, 2 ) );
+		level.player SetPlayerAngles( ( 55, yaw, 0 ) );
+		wait 0.5;
+		press( level.player, "activate", 2500 );
+		for ( n = 0; n < 4; n++ )
+		{
+			wait 1;
+			text = "";
+			foreach ( w in level.player GetWeaponsListPrimaries() )
+				text += w + " ";
+			report( "flareswap one primary t" + n + ": player 1 holds " + level.player GetCurrentWeapon() + ", has " + text );
+		}
+		// and with weapon switching allowed again (the level's flare_weapon() disables it): is that what keeps the pickup away?
+		level.player EnableWeaponSwitch();
+		report( "flareswap: weapon switching allowed by the test" );
+		level.player SetPlayerAngles( ( 55, yaw, 0 ) );
+		wait 0.5;
+		press( level.player, "activate", 2500 );
+		for ( n = 0; n < 4; n++ )
+		{
+			wait 1;
+			text = "";
+			foreach ( w in level.player GetWeaponsListPrimaries() )
+				text += w + " ";
+			report( "flareswap switch allowed t" + n + ": player 1 holds " + level.player GetCurrentWeapon() + ", has " + text );
+		}
 	}
 	report( "done" );
 }
@@ -10947,4 +11045,670 @@ looks_walk( p1 )
 	report( "looksmenu: walk: " + int( Distance2D( from, p1.origin ) ) + " units, fastest " + int( step * 20 ) + " units a second (game time), turned " + int( AngleClamp180( pick - yaw ) ) );
 	// (not frozen or held by the room: Cliffhanger's start is a slow walk in the storm, 47-49 units a second with and without the add-on, QA 2026-12-15)
 	check( step * 20 > 30, "looksmenu: player 1 walks once the title is over (fastest " + int( step * 20 ) + " units a second)" );
+}
+
+// --------------------------------------------------------------------------------------------
+// The fixes of the game's own bugs (maps\_mw2fix_*, *.fix.patch: loaded in single player too), from VANDELEY's bug playlist.
+
+// the other player of a pair
+qa_other( p )
+{
+	if ( p == level.player2 )
+		return level.player;
+	return level.player2;
+}
+
+qa_primaries( p )
+{
+	text = "";
+	foreach ( w in p GetWeaponsListPrimaries() )
+		text += w + " ";
+	return text;
+}
+
+gulagfall()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	report( "gulagfall: start p1 " + vec_int( level.player.origin ) + ", p2 " + vec_int( level.player2.origin ) );
+	start1 = level.player.origin;
+	wait 2;
+	check( Distance( level.player.origin, start1 ) < 64, "gulagfall: the guard leaves a player at the start alone (" + vec_int( level.player.origin ) + ")" );
+	catwalk = ( -2508, -1279, 1460 );
+	under = ( -2692, -1308, 1340 );
+	foreach ( p in level.players )
+	{
+		p EnableInvulnerability();
+		qa_other( p ) SetOrigin( catwalk + ( 0, 0, 4 ) );
+		p SetOrigin( catwalk );
+		wait 2.6;	// (a spot counts once he stood there a second or two)
+		report( "gulagfall: " + player_name( p ) + " on the catwalk at " + vec_int( p.origin ) );
+		p SetOrigin( under );
+		wait 0.5;
+		check( p.origin[ 2 ] >= 1420, "gulagfall: " + player_name( p ) + " put under the catwalk is back up on it (" + vec_int( p.origin ) + ")" );
+	}
+	soap = level.soap;
+	if ( isdefined( soap ) && IsAlive( soap ) )
+	{
+		goal = "none";
+		if ( isdefined( soap.goalpos ) )
+			goal = vec_int( soap.goalpos );
+		report( "gulagfall: Soap at " + vec_int( soap.origin ) + ", goal " + goal );
+		for ( t = 0; t < 20 && soap.origin[ 2 ] < 1420; t++ )
+			wait 0.5;	// (he leaves the control room for the catwalk)
+		if ( soap.origin[ 2 ] >= 1420 )
+		{
+			wait 1;
+			foreach ( p in level.players )
+				p SetPlayerAngles( ( 0, 270, 0 ) );	// (Soap goes back only while no player sees him or the spot he goes to: his goal lies at +y, he falls at -x)
+			soap ForceTeleport( under, soap.angles );
+			wait 1.5;
+			check( soap.origin[ 2 ] >= 1380, "gulagfall: Soap put under the catwalk is back up (" + vec_int( soap.origin ) + ")" );
+		}
+		else
+			report( "gulagfall: Soap never came up to the catwalk (" + vec_int( soap.origin ) + "): his check skipped" );
+	}
+	// once the story is on the armory floor (door 4 / the armory open), standing there is no fall
+	flag_set( "pre_armory_open" );
+	level.player SetOrigin( ( -2642, -440, 1265 ) );
+	wait 2;
+	check( level.player.origin[ 2 ] > 1200 && level.player.origin[ 2 ] < 1400, "gulagfall: player 1 on the armory floor after the armory opened is left there (" + vec_int( level.player.origin ) + ")" );
+	report( "done" );
+}
+
+gulagcavein()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	wait 4;	// (stumble_trigger_think waits 3 s for the start points)
+	foreach ( p in level.players )
+	{
+		p EnableInvulnerability();
+		p GiveWeapon( "riotshield" );
+		p SwitchToWeaponImmediate( "riotshield" );
+	}
+	wait 1.5;
+	report( "gulagcavein: p1 holds " + level.player GetCurrentWeapon() + ", p2 holds " + level.player2 GetCurrentWeapon() );
+	// stumble_trigger_think (one thread per stumble trigger, started with the start point): its trigger, two tilts (2 s), then
+	// flag_wait "exit_collapses", "big_earthquake_hits" and "player_falls_down" (the cafeteria ending's cave-in). A brush trigger's
+	// origin is the map's origin, so the trigger is fired by its notify, not by standing at its origin (the first run of this test).
+	triggers = GetEntArray( "stumble_trigger", "targetname" );
+	report( "gulagcavein: " + triggers.size + " stumble triggers" );
+	if ( !triggers.size )
+	{
+		report( "FAIL gulagcavein: no stumble trigger" );
+		report( "done" );
+		return;
+	}
+	flag_set( "exit_collapses" );
+	flag_set( "big_earthquake_hits" );
+	triggers[ 0 ] notify( "trigger", level.player );
+	wait 2.5;
+	flag_set( "player_falls_down" );
+	for ( t = 0; t < 10; t++ )
+	{
+		wait 0.5;
+		report( "gulagcavein t" + t + ": p1 " + level.player GetStance() + " " + level.player GetCurrentWeapon() + ", p2 " + level.player2 GetStance() + " " + level.player2 GetCurrentWeapon() );
+	}
+	qa_shot( "cavein" );
+	foreach ( p in level.players )
+	{
+		check( p GetStance() == "prone", "gulagcavein: " + player_name( p ) + " lies prone after the cave-in (" + p GetStance() + ")" );
+		check( p GetCurrentWeapon() != "riotshield", "gulagcavein: " + player_name( p ) + " has no riot shield in hand (" + p GetCurrentWeapon() + ")" );
+	}
+	report( "done" );
+}
+
+oilrigc4()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	p1 = level.player;
+	p2 = level.player2;
+	p1.ignoreme = true;
+	p2.ignoreme = true;
+	p1 EnableInvulnerability();
+	p2 EnableInvulnerability();
+	level notify( "oilrig_stealth_monitor_off" );
+	level.oilrigStealth = false;
+	wait 4;
+	upper = undefined;
+	foreach ( i, b in level.breach_groups )
+	{
+		group = "none";
+		if ( isdefined( b.door_volume ) && isdefined( b.door_volume.script_breachgroup ) )
+			group = b.door_volume.script_breachgroup;
+		report( "oilrigc4: breach " + i + " group " + group + " trigger " + vec_int( b.trigger.origin ) );
+		if ( "" + group == "200" && !isdefined( upper ) )
+			upper = b;
+	}
+	if ( !isdefined( upper ) )
+	{
+		report( "FAIL oilrigc4: no breach of group 200 (the upper room)" );
+		report( "done" );
+		return;
+	}
+	door = upper.trigger.origin;	// (the breach deletes its trigger)
+	thread qa_breach_watch();
+	thread qa_oilrig_no_patrol_heli();
+	flag_set( "player_ignoring_heli_flyby" );
+	qa_stand_at_door( p1, upper );
+	p2 SetOrigin( p1.origin + ( 0, 0, 4 ) );
+	wait 2;
+	for ( n = 0; n < 20 && level.mw2coop_qa_breaching == 0; n++ )
+	{
+		press( p1, "activate", 600 );
+		wait 1;
+	}
+	check( level.mw2coop_qa_breaching > 0, "oilrigc4: the upper room's breach started" );
+	// a player's hit before the door blows is the level's "enemies alerted, hostages killed" (premature_kill_missionfail): the room's
+	// enemies die only after the blast, at once (the bots do not shoot, and the enemies execute the hostages seconds later)
+	level waittill_notify_or_timeout( "breach_explosion", 15 );
+	wait 0.3;
+	foreach ( ai in GetAIArray( "axis" ) )
+		if ( IsAlive( ai ) && ai IsTouching( upper.room_volume ) )
+			ai DoDamage( ai.health + 500, p1.origin, p1 );
+	for ( t = 0; t < 60 && !flag( "obj_c4_ambush_plant_given" ); t += 0.5 )
+	{
+		wait 0.5;
+		if ( t == 20 )
+			foreach ( ai in GetAIArray( "axis" ) )
+				if ( IsAlive( ai ) && ai IsTouching( upper.room_volume ) )
+					ai DoDamage( ai.health + 500, p1.origin, p1 );
+	}
+	report( "oilrigc4: after " + t + " s:" + oilrigambush_flags() + ", hostages " + GetAIArray( "neutral" ).size );
+	if ( !flag( "obj_c4_ambush_plant_given" ) )
+	{
+		report( "FAIL oilrigc4: the C4 objective never came (the breach did not get through)" );
+		report( "done" );
+		return;
+	}
+	wait 2;
+	room = GetEnt( "volume_ambush_room", "script_noteworthy" );
+	hostages = room get_ai_touching_volume( "neutral" );
+	report( "oilrigc4: hostages in the room " + hostages.size );
+	// both players keep the first hostage in view, as the player in the video did: the level never walks them out
+	if ( hostages.size > 0 )
+		foreach ( p in level.players )
+			p SetPlayerAngles( VectorToAngles( hostages[ 0 ].origin + ( 0, 0, 20 ) - p GetEye() ) );
+	flag_set( "player_has_started_planting_c4" );
+	wait 3;
+	// out of the room (ambush_c4_triggered kills a player in it: an invulnerable one cannot die, a script error: the run of 00:09),
+	// still looking at the first hostage (the walk-off checks the view cone only, through walls)
+	spot = undefined;
+	for ( a = 0; a < 360 && !isdefined( spot ); a += 45 )
+		for ( r = 160; r <= 480 && !isdefined( spot ); r += 160 )
+		{
+			p1 SetOrigin( qa_floor( door + AnglesToForward( ( 0, a, 0 ) ) * r ) );
+			wait 0.05;
+			if ( !p1 IsTouching( room ) )
+				spot = p1.origin;
+		}
+	if ( !isdefined( spot ) )
+		spot = door;
+	p1 SetOrigin( spot );
+	p2 SetOrigin( qa_floor( spot + ( 40, 0, 0 ) ) );
+	wait 0.05;
+	if ( p2 IsTouching( room ) )
+		p2 SetOrigin( qa_floor( spot - ( 40, 0, 0 ) ) );
+	foreach ( p in level.players )
+		if ( hostages.size > 0 && isdefined( hostages[ 0 ] ) )
+			p SetPlayerAngles( VectorToAngles( hostages[ 0 ].origin + ( 0, 0, 20 ) - p GetEye() ) );
+	flag_set( "obj_c4_ambush_plant_complete" );
+	// the SEALs leave the room before the blast in the game (it fails the mission for one inside it): they are waited for
+	for ( t = 0; t < 30; t += 0.5 )
+	{
+		inside = 0;
+		foreach ( guy in level.squad )
+			if ( IsAlive( guy ) && guy IsTouching( room ) )
+				inside++;
+		if ( !inside )
+			break;
+		wait 0.5;
+	}
+	hostages = room get_ai_touching_volume( "neutral" );
+	report( "oilrigc4: players at " + vec_int( spot ) + " (both outside the room " + ( !p1 IsTouching( room ) && !p2 IsTouching( room ) ) + "), SEALs out after " + t + " s, hostages still in the room before the blast " + hostages.size );
+	flag_set( "ambush_c4_triggered" );
+	wait 6;
+	left = room get_ai_touching_volume( "neutral" );
+	check( !level.MissionFailed, "oilrigc4: the C4 on the bodies does not fail the mission (deadquote " + GetDvar( "ui_deadquote" ) + ")" );
+	check( left.size == 0, "oilrigc4: no hostage left in the room (" + left.size + ")" );
+	check( hostages.size == 0 || isdefined( level.mw2fix_oilrig_walk_ended ), "oilrigc4: the hostages left in the room were taken out by the fix" );
+	report( "done" );
+}
+
+// rkschool: the soldiers who board the school's Humvees (roadkill ambush_ally_spawner)
+qa_rkschool_tag()
+{
+	self.mw2coop_qa_school = true;
+}
+
+// oilrigc4: the patrol helicopter of deck 1 (heli_patrol_02) waits by the deck until a player walks to the door it flies off from;
+// the test skips that walk, and the upper door's charge hit the waiting helicopter: heli_patrol_think() fails the mission 2 s after any
+// damage to it ("hostages executed", both runs of 2026-12-18). The test takes it away.
+qa_oilrig_no_patrol_heli()
+{
+	spawner = GetEnt( "heli_patrol_02", "targetname" );
+	if ( !isdefined( spawner ) )
+		return;
+	for ( t = 0; t < 60; t++ )
+	{
+		if ( isdefined( spawner.last_spawned_vehicle ) )
+		{
+			report( "oilrigc4: the waiting patrol helicopter taken away" );
+			spawner.last_spawned_vehicle Delete();
+			return;
+		}
+		wait 0.5;
+	}
+}
+
+contuav()
+{
+	wait_intro();
+	wait 2;
+	check( !flag( "first_uav_destroyed" ), "contuav: the first UAV was not shot down (start " + level.start_point + ")" );
+	check( !maps\_mw2fix_contingency::second_uav_line(), "contuav: no 'second UAV' radio line while the first one flies" );
+	flag_set( "first_uav_destroyed" );
+	check( maps\_mw2fix_contingency::second_uav_line(), "contuav: the line plays once the first UAV was lost" );
+	report( "done" );
+}
+
+afcaveshands()
+{
+	wait_intro();
+	model = "undefined";
+	if ( isdefined( level.player_viewhand_model ) )
+		model = level.player_viewhand_model;
+	check( model == "viewhands_player_tf141", "afcaveshands: the arms of a dog's attack are the Task Force's (" + model + ")" );
+	report( "done" );
+}
+
+dcempberetta()
+{
+	wait_intro();
+	wait 2;
+	foreach ( p in level.players )
+	{
+		name = player_name( p );
+		report( "dcempberetta: " + name + " primaries " + qa_primaries( p ) );
+		p TakeWeapon( "Beretta" );	// (the start point "street" hands it out already: back to the M4 alone, as after the crash)
+		p GiveWeapon( "m4_grenadier" );	// (a weapon picked up from the dead Rangers: both slots taken)
+		wait 0.3;
+		maps\_mw2fix_dcemp::give_beretta( p );
+		wait 0.3;
+		check( !p HasWeapon( "Beretta" ) && p GetWeaponsListPrimaries().size == 2, "dcempberetta: " + name + " with both slots taken gets no third weapon (" + qa_primaries( p ) + ")" );
+		p TakeWeapon( "m4_grenadier" );
+		wait 0.3;
+		maps\_mw2fix_dcemp::give_beretta( p );
+		wait 0.3;
+		check( p HasWeapon( "Beretta" ), "dcempberetta: " + name + " with a free slot gets the Beretta (" + qa_primaries( p ) + ")" );
+	}
+	report( "done" );
+}
+
+favelam4()
+{
+	level.mw2coop_no_follow = true;
+	wait_intro();
+	wait 2;
+	n = GetEntArray( "bigjump_recovery_weapon_template", "targetname" ).size;
+	check( n == 0, "favelam4: the leftover M4 at the wake-up spot is gone (" + n + ")" );
+	before = qa_primaries( level.player );
+	level.player SetOrigin( ( -6228, -980, 790 ) );
+	level.player SetPlayerAngles( ( 60, 90, 0 ) );
+	wait 0.5;
+	press( level.player, "activate", 1500 );
+	wait 2.5;
+	after = qa_primaries( level.player );
+	check( after == before, "favelam4: Use over the spot picks nothing up (before: " + before + "; after: " + after + ")" );
+	report( "done" );
+}
+
+qa_nearest_gunner( gunners, at )
+{
+	best = undefined;
+	foreach ( g in gunners )
+		if ( !isdefined( best ) || Distance( g.origin, at ) < Distance( best.origin, at ) )
+			best = g;
+	return best;
+}
+
+exoduszpu()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	gunners = [];
+	for ( t = 0; t < 30 && gunners.size < 3; t++ )
+	{
+		wait 1;
+		gunners = [];
+		foreach ( ai in GetAIArray( "axis" ) )
+			if ( isdefined( ai.animname ) && ai.animname == "zpu_gunner" )
+				gunners[ gunners.size ] = ai;
+	}
+	report( "exoduszpu: " + gunners.size + " AA gunners, p1 " + vec_int( level.player.origin ) );
+	if ( gunners.size < 2 )
+	{
+		report( "FAIL exoduszpu: fewer than 2 AA gunners" );
+		report( "done" );
+		return;
+	}
+	// the far gunner is shot dead on his gun (bug: the engine spares him and he stays alive in a dead pose)
+	a = qa_nearest_gunner( gunners, ( 12189, -12247, 0 ) );
+	gunners = array_remove( gunners, a );
+	a DoDamage( a.health + 500, a.origin, level.player );
+	wait 5;
+	check( !IsAlive( a ), "exoduszpu: the AA gunner shot on his gun is dead" );
+	// a player walks up to another gun: its gunner gets off and hunts him (bug: the Rangers ignore him)
+	b = qa_nearest_gunner( gunners, ( 11691, -10201, 0 ) );
+	check( isdefined( b.ignoreme ) && b.ignoreme, "exoduszpu: the gunner on his gun is ignored by the Rangers (game design)" );
+	pos = b.origin + ( -400, 0, 0 );
+	floor = PlayerPhysicsTrace( pos + ( 0, 0, 200 ), pos - ( 0, 0, 400 ) );
+	level.player SetOrigin( floor );
+	level.player2 SetOrigin( floor + ( 0, 40, 0 ) );
+	b waittill_notify_or_timeout( "dismount", 6 );
+	wait 2;
+	check( IsAlive( b ) && !( isdefined( b.ignoreme ) && b.ignoreme ), "exoduszpu: the gunner who got off his gun is no longer ignored" );
+	qa_shot( "zpu" );
+	report( "done" );
+}
+
+exodusrpg()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	at = ( 4084, -7554, 2469 );
+	level.player SetOrigin( at );
+	level.player2 SetOrigin( at + ( 0, 40, 0 ) );
+	for ( t = 0; t < 30 && !isdefined( level.mw2fix_arcadia_rpg ); t += 0.5 )
+		wait 0.5;
+	check( isdefined( level.mw2fix_arcadia_rpg ), "exodusrpg: the scripted RPG was fired at the evac helicopter (" + t + " s)" );
+	chopper = undefined;
+	foreach ( v in GetEntArray( "evac_chopper_1", "script_noteworthy" ) )
+		if ( v.classname != "" && !IsSpawner( v ) )
+			chopper = v;
+	for ( t = 0; t < 6 && !isdefined( level.mw2fix_arcadia_attractor_gone ); t += 0.25 )
+		wait 0.25;
+	check( isdefined( level.mw2fix_arcadia_attractor_gone ), "exodusrpg: the attractor is gone " + t + " s after the shot" );
+	if ( !isdefined( chopper ) )
+	{
+		report( "FAIL exodusrpg: no evac helicopter entity" );
+		report( "done" );
+		return;
+	}
+	check( !IsAlive( chopper ), "exodusrpg: the scripted RPG brought the helicopter down" );
+	wait 1;
+	// a player's rocket fired past the wreck (bug: it bends into it)
+	eye = level.player GetEye();
+	to = chopper.origin - eye;
+	side = VectorNormalize( ( 0 - to[ 1 ], to[ 0 ], 0 ) );	// (no VectorCross in this game)
+	m = MagicBullet( "rpg_straight", eye, chopper.origin + side * 700, level.player );
+	near = 100000;
+	for ( t = 0; t < 60 && isdefined( m ) && isdefined( chopper ); t++ )
+	{
+		d = Distance( m.origin, chopper.origin );
+		if ( d < near )
+			near = d;
+		wait 0.05;
+	}
+	report( "exodusrpg: the player's rocket passed the wreck " + int( near ) + " units away at the nearest" );
+	check( near > 350, "exodusrpg: a player's rocket fired past the wreck is not pulled into it (" + int( near ) + " units)" );
+	report( "done" );
+}
+
+qa_floor( at )
+{
+	return PlayerPhysicsTrace( at + ( 0, 0, 64 ), at - ( 0, 0, 600 ) );
+}
+
+rkdunnq()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	for ( t = 0; t < 60 && !( isdefined( level.ally_convoy_trigger ) && isdefined( level.dunn ) && IsAlive( level.dunn ) ); t += 0.5 )
+		wait 0.5;
+	if ( !isdefined( level.ally_convoy_trigger ) || !isdefined( level.dunn ) || !IsAlive( level.dunn ) )
+	{
+		report( "FAIL rkdunnq: no convoy queue trigger or no Dunn after " + t + " s" );
+		report( "done" );
+		return;
+	}
+	trig = level.ally_convoy_trigger;
+	if ( isdefined( level.guy_gets_in_vehicle_targets ) && isdefined( level.guy_gets_in_vehicle_targets[ 1 ] ) )
+		trig.index = 1;	// (the turret seat: the worst one)
+	pos = level.dunn.script_startingposition;
+	if ( !isdefined( pos ) )
+		pos = "none";
+	level.dunn ForceTeleport( qa_floor( trig.origin ), level.dunn.angles );
+	wait 2;
+	report( "rkdunnq: Dunn in the queue's trigger " + level.dunn IsTouching( trig ) + ", starting position " + pos + " -> " + level.dunn.script_startingposition + ", queue index " + trig.index );
+	check( !isdefined( level.dunn.gets_in_vehicle ), "rkdunnq: Dunn standing in the convoy queue gets no convoy seat" );
+	check( "" + level.dunn.script_startingposition == "" + pos, "rkdunnq: Dunn keeps his own seat in the player's Humvee (" + level.dunn.script_startingposition + ")" );
+	report( "done" );
+}
+
+rkschool()
+{
+	// (start "dismount": the start point "school" spawns neither the school's Humvees nor their soldiers, roadkill_convoy_dismounts does)
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	array_spawn_function( GetEntArray( "ambush_ally_spawner", "targetname" ), ::qa_rkschool_tag );
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	wait 8;
+	flag_set( "player_enters_ambush_house" );
+	flag_set( "friendlies_suppress_school" );
+	for ( t = 0; t < 20 && ( !isdefined( level.ambushed_hummers ) || level.ambushed_hummers.size < 2 ); t += 0.5 )
+		wait 0.5;
+	if ( !isdefined( level.ambushed_hummers ) || level.ambushed_hummers.size < 2 )
+	{
+		report( "rkschool: the school's Humvees not there after " + t + " s, spawned from their spawners" );
+		maps\_vehicle::spawn_vehicles_from_targetname( "ambushed_hummer" );
+		wait 1;
+	}
+	men = [];
+	for ( t = 0; t < 30; t += 0.5 )
+	{
+		wait 0.5;
+		men = [];
+		foreach ( ai in GetAIArray( "allies" ) )
+			if ( isdefined( ai.mw2coop_qa_school ) )
+				men[ men.size ] = ai;
+		if ( men.size >= 6 )
+			break;
+	}
+	n = 0;
+	if ( isdefined( level.ambushed_hummers ) )
+		n = level.ambushed_hummers.size;
+	report( "rkschool: " + men.size + " soldiers of the school's Humvees, " + n + " Humvees, after " + t + " s" );
+	if ( men.size < 2 || !isdefined( level.ambushed_hummers ) || level.ambushed_hummers.size < 2 )
+	{
+		report( "FAIL rkschool: the school's Humvees or soldiers never came" );
+		report( "done" );
+		return;
+	}
+	// all of them next to one Humvee: more men than its seats run to it (the game left the last one behind)
+	dirty = level.ambushed_hummers[ 0 ];
+	foreach ( v in level.ambushed_hummers )
+		if ( Distance( v.origin, ( -8078, 8468, 399 ) ) < Distance( dirty.origin, ( -8078, 8468, 399 ) ) )
+			dirty = v;
+	foreach ( i, guy in men )
+	{
+		a = i * 60;
+		guy ForceTeleport( qa_floor( dirty.origin + AnglesToForward( ( 0, a, 0 ) ) * 170 ), guy.angles );
+	}
+	wait 1;
+	flag_set( "shepherd_moves_out" );
+	for ( t = 0; t < 60 && !flag( "shepherd_vehicles_leave" ); t += 0.5 )
+		wait 0.5;
+	report( "rkschool: shepherd_vehicles_leave " + flag( "shepherd_vehicles_leave" ) + " after " + t + " s" );
+	wait 1;
+	aboard = 0;
+	left = "";
+	foreach ( guy in men )
+	{
+		if ( !IsAlive( guy ) )
+			continue;
+		if ( isdefined( guy.ridingvehicle ) )
+			aboard++;
+		else
+			left += guy.model + " ";
+	}
+	check( left == "", "rkschool: every soldier at the school is in a Humvee when they leave (" + aboard + " aboard; left behind: " + left + ")" );
+	if ( isdefined( level.shepherd ) && IsAlive( level.shepherd ) )
+		check( isdefined( level.shepherd.ridingvehicle ), "rkschool: Shepherd is in a Humvee" );
+	report( "done" );
+}
+
+favrunner()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	runner = undefined;
+	for ( t = 0; t < 90 && !isdefined( runner ); t += 0.5 )
+	{
+		wait 0.5;
+		foreach ( ai in GetAIArray( "axis" ) )
+			if ( isdefined( ai.disableBulletWhizbyReaction ) && isdefined( ai.skipBloodPool ) && IsAlive( ai ) )
+				runner = ai;
+	}
+	if ( !isdefined( runner ) )
+	{
+		report( "FAIL favrunner: the runner never came (" + t + " s)" );
+		report( "done" );
+		return;
+	}
+	report( "favrunner: the runner at " + vec_int( runner.origin ) + " after " + t + " s" );
+	wait 2;
+	// player 2 shoots him in the leg from 160 units behind (only player 1's and Soap's hits counted)
+	p2 = level.player2;
+	p2 SetOrigin( qa_floor( runner.origin - AnglesToForward( ( 0, runner.angles[ 1 ], 0 ) ) * 160 ) );
+	wait 0.3;
+	knee = runner GetTagOrigin( "J_Knee_RI" );
+	p2 SetPlayerAngles( VectorToAngles( knee - p2 GetEye() ) );
+	weapon = p2 GetCurrentWeapon();
+	MagicBullet( weapon, p2 GetEye(), knee, p2 );
+	wait 0.1;
+	MagicBullet( weapon, p2 GetEye(), runner GetTagOrigin( "J_Knee_RI" ), p2 );
+	for ( t = 0; t < 4 && !flag( "makarov_alley_wounded" ); t += 0.25 )
+		wait 0.25;
+	check( flag( "makarov_alley_wounded" ), "favrunner: player 2's shot in the leg brings the runner down (" + weapon + ")" );
+	check( !level.MissionFailed, "favrunner: the mission goes on (" + GetDvar( "ui_deadquote" ) + ")" );
+	report( "done" );
+}
+
+invboard()
+{
+	if ( level.script != "invasion" )
+		return;	// (the level it ends hands the scenario on to the next one)
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	foreach ( p in level.players )
+		p EnableInvulnerability();
+	start1 = level.player.origin;
+	start2 = level.player2.origin;
+	trigger = getEntWithFlag( "player_at_convoy" );
+	for ( t = 0; t < 60 && !flag( "player_at_convoy" ); t += 1 )
+	{
+		if ( isdefined( trigger ) )
+		{
+			level.player SetOrigin( qa_floor( trigger.origin ) );
+			level.player2 SetOrigin( qa_floor( trigger.origin ) + ( 0, 40, 0 ) );
+		}
+		wait 1;
+	}
+	report( "invboard: player_at_convoy " + flag( "player_at_convoy" ) + " after " + t + " s, convoy Humvee " + isdefined( level.convoy ) );
+	level.player SetOrigin( start1 );
+	level.player2 SetOrigin( start2 );
+	wait 40;
+	check( !isdefined( level.mw2fix_player_boarded ), "invboard: 40 s after the radio, nobody aboard and the level still runs (it ended at once before)" );
+	if ( !isdefined( level.convoy ) )
+	{
+		report( "FAIL invboard: no convoy Humvee" );
+		report( "done" );
+		return;
+	}
+	thread qa_invboard_boarded();	// (the level may end in the frame of the boarding: the 32-bit run of 00:36 never got to the check below)
+	seat = level.convoy GetTagOrigin( "tag_guy1" );
+	for ( t = 0; t < 20 && !isdefined( level.mw2fix_player_boarded ); t += 0.5 )
+	{
+		level.player SetOrigin( qa_floor( seat + ( 0, 0, 40 ) ) );
+		wait 0.5;
+	}
+	wait 0.1;
+	if ( !isdefined( level.mw2coop_qa_boarded ) )
+		check( false, "invboard: player 1 at the seat boards (" + t + " s)" );
+	report( "done" );
+}
+
+qa_invboard_boarded()
+{
+	level waittill( "mw2fix_player_boarded" );
+	level.mw2coop_qa_boarded = true;
+	check( true, "invboard: player 1 at the seat boards (linked " + level.player IsLinked() + ", player 2 linked " + level.player2 IsLinked() + ")" );
+}
+
+pitacc()
+{
+	wait_intro();
+	wait 2;
+	total = 0;
+	foreach ( p in level.players )
+		foreach ( w in p GetWeaponsListPrimaries() )
+			total += p GetWeaponAmmoStock( w ) + p GetWeaponAmmoClip( w );
+	got = maps\_mw2fix_trainer::pit_ammo();
+	report( "pitacc: p1 " + qa_primaries( level.player ) + "| p2 " + qa_primaries( level.player2 ) );
+	check( got == total && total > 0, "pitacc: the Pit counts the ammo of every player's primaries (" + got + " of " + total + ")" );
+	report( "done" );
+}
+
+// trainer, start "end": player 1 leaves the Pit's yard through the trigger player_exiting_course_00 while player 2 is still inside: the
+// main gate must stay open until player 2 is through too (it shut him in: owner, 2026-12-18)
+trainergate()
+{
+	if ( level.script != "trainer" )
+		return;	// (the level it ends hands the scenario on to the next one)
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait_intro();
+	wait 2;
+	gate = level.gate_cqb_enter_main;
+	trig = getEntWithFlag( "player_exiting_course_00" );
+	if ( !isdefined( gate ) || !isdefined( trig ) )
+	{
+		report( "FAIL trainergate: no main gate or no exit trigger" );
+		report( "done" );
+		return;
+	}
+	yaw = gate.angles[ 1 ];
+	away = VectorNormalize( ( gate.origin[ 0 ] - trig.origin[ 0 ], gate.origin[ 1 ] - trig.origin[ 1 ], 0 ) );
+	inside = qa_floor( gate.origin + away * 220 );
+	report( "trainergate: gate " + vec_int( gate.origin ) + " yaw " + int( yaw ) + ", trigger " + vec_int( trig.origin ) + ", player 2 put inside at " + vec_int( inside ) );
+	level.player2 SetOrigin( inside );
+	wait 1;
+	level.player SetOrigin( qa_floor( trig.origin ) );
+	wait 4;
+	check( flag( "player_exiting_course_00" ), "trainergate: player 1 went through the exit trigger" );
+	check( abs( AngleClamp180( gate.angles[ 1 ] - yaw ) ) < 5, "trainergate: the gate stays open while player 2 is inside (yaw " + int( gate.angles[ 1 ] ) + ")" );
+	level.player2 SetOrigin( qa_floor( trig.origin ) + ( 0, 40, 0 ) );
+	wait 4;
+	check( abs( AngleClamp180( gate.angles[ 1 ] - yaw ) ) > 30, "trainergate: the gate shuts once player 2 is through too (yaw " + int( gate.angles[ 1 ] ) + ")" );
+	report( "done" );
 }

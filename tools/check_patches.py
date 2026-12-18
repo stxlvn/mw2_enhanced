@@ -118,32 +118,44 @@ def apply(src, patch):
 def main(content, gsc_root):
     pdir = os.path.join(content, 'patches')
     bad = 0
+    scripts = set()	# every patched script, by its path under patches/ without the patch suffix
     for dirpath, _, files in os.walk(pdir):
         for f in files:
-            if not f.endswith('.patch'):
-                continue
-            if f.endswith('.cp.patch'):
-                if os.path.exists(os.path.join(dirpath, f[:-9] + '.patch')):
-                    continue	# applied after the script's own patch, below
-                f = f[:-9] + '.patch'	# a script with only checkpoint hooks
-            rel = os.path.relpath(os.path.join(dirpath, f[:-6]), pdir).replace('\\', '/')
-            main_patch = os.path.join(dirpath, f)
-            patch = open(main_patch, encoding='latin-1').read().replace('\r', '') if os.path.exists(main_patch) else ''
-            found = [z for z in sorted(os.listdir(gsc_root)) if os.path.isfile(os.path.join(gsc_root, z, rel))]
-            if not found:
-                print(f'{rel}: no extracted copy found')
-                bad += 1
-                continue
-            src = open(os.path.join(gsc_root, found[0], rel), encoding='latin-1').read().replace('\r', '')
-            src, results = apply(src, patch)
-            cp = os.path.join(dirpath, f[:-6] + '.cp.patch')
-            if os.path.exists(cp):	# the checkpoint hooks go on after the script's own patch
-                _, more = apply(src, open(cp, encoding='latin-1').read().replace('\r', ''))
-                results += [(status, 'cp: ' + line) for status, line in more]
-            print(f'{rel} (from {found[0]}):')
-            for status, line in results:
-                print(f'  {status:10} {line}')
-                bad += status != 'ok' and not status.startswith('ok ')
+            for suffix in ('.fix.patch', '.cp.patch', '.patch'):
+                if f.endswith(suffix):
+                    scripts.add(os.path.relpath(os.path.join(dirpath, f[:-len(suffix)]), pdir).replace('\\', '/'))
+                    break
+
+    def read(path):
+        return open(path, encoding='latin-1').read().replace('\r', '') if os.path.exists(path) else None
+
+    for rel in sorted(scripts):
+        base = os.path.join(pdir, rel)
+        found = [z for z in sorted(os.listdir(gsc_root)) if os.path.isfile(os.path.join(gsc_root, z, rel))]
+        if not found:
+            print(f'{rel}: no extracted copy found')
+            bad += 1
+            continue
+        raw = open(os.path.join(gsc_root, found[0], rel), encoding='latin-1').read().replace('\r', '')
+        results = []
+        src = raw
+        # the order of src/scripts.c patched_text(): in a co-op session the script's own patch, then its checkpoint hooks,
+        # then the fix of the game's own bug; in single player the fix alone, on the game's text
+        for suffix, tag in (('.patch', ''), ('.cp.patch', 'cp: ')):
+            patch = read(base + suffix)
+            if patch is not None:
+                src, more = apply(src, patch)
+                results += [(status, tag + line) for status, line in more]
+        fix = read(base + '.fix.patch')
+        if fix is not None:
+            _, more = apply(src, fix)
+            results += [(status, 'fix (co-op): ' + line) for status, line in more]
+            _, more = apply(raw, fix)
+            results += [(status, 'fix (single player): ' + line) for status, line in more]
+        print(f'{rel} (from {found[0]}):')
+        for status, line in results:
+            print(f'  {status:10} {line}')
+            bad += status != 'ok' and not status.startswith('ok ')
     print('ALL HUNKS OK' if bad == 0 else f'{bad} PROBLEM(S)')
     return 1 if bad else 0
 

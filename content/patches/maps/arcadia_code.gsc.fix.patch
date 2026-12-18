@@ -1,0 +1,31 @@
+mw2coop fix for maps/arcadia_code.gsc (Exodus, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_arcadia.gsc).
+
+1. The RPG that shoots the evac helicopter down after the first bridge is steered by a missile attractor on the helicopter. An
+   attractor pulls every missile in its reach, the players' rockets too, and the game never took this one away: the falling wreck
+   went on pulling the players' rockets into it. It is now taken away once the helicopter is hit, the scripted rocket is gone, or
+   5 s have passed; while the scripted rocket flies it is the game's own, so that hit stays as it was
+   (maps\_mw2fix_arcadia::evac_rpg).
+@@@ replace
+	missile_CreateAttractorEnt( self, 100000, d );
+	magicBullet( "rpg_straight", rpg.origin, self.origin );
+@@@ with
+	thread maps\_mw2fix_arcadia::evac_rpg( self, rpg, d );
+@@@ end
+2. The golf course's AA gunners are ignored by the Rangers while they man the guns (their spawners carry script_parameters
+   "ignoreme"). A gunner a player draws off his gun hunts the players but kept the flag: the Rangers walked past him while he
+   shot them. He loses it when he gets off.
+@@@ subst zpu_gunner_dismount
+gunner unlink();
+@@@ to
+gunner unlink();
+	gunner set_ignoreme( false );
+@@@ end
+3. An AA gunner shot on his gun cannot die there (scripted animation: the engine sends "damage_notdone" instead): the game played
+   his death and looped a dead pose on a gunner who was still alive (the crosshair turned red on him). He is killed in that pose
+   (maps\_mw2fix_arcadia::zpu_gunner_dies).
+@@@ subst zpu_death_gunner
+zpu thread anim_loop_solo( gunner, "death_idle", "stop_death_loop", "tag_driver" );
+@@@ to
+maps\_mw2fix_arcadia::zpu_gunner_dies( zpu, gunner );
+@@@ end

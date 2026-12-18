@@ -44,6 +44,11 @@ for rel, title, scenes in SCRIPTS:
         for fn in ENDINGS[rel]:
             p.subst(fn, 'is_default_start()', 'maps\\_mw2coop::ending_goes_on()')
         n += 1
+    if rel == 'favela/maps/favela_code.gsc':
+        p.note('''{0}. Rojas (his appearances in the chase and at the end): a hit by either player fails the mission ("Rojas was killed");
+   faust_mission_fail() counted player 1's shots only (VANDELEY's bug playlist, research 2026-12-18).'''.format(n + 1))
+        p.subst('faust_mission_fail', 'if ( attacker != level.player )', 'if ( !IsPlayer( attacker ) )')
+        n += 1
     if rel == 'cliffhanger/maps/cliffhanger_code.gsc':
         # owner's playtest, 2026-10-23: the enemies always saw player 2
         p.note('''{0}. Stealth: both players get the level's stealth visibility (stance, movement, snow);

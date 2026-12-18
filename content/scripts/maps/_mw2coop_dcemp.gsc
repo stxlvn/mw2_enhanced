@@ -235,15 +235,14 @@ partner_crash_fx( origin )
 }
 
 // street_hide_moment(): after the helicopters the level hands player 1 a Beretta and fills his rifle, grenade launcher, frags and flashes. Player 2
-// gets the same (the Beretta itself reaches him through the weapon sync a moment later).
+// gets the same (the Beretta itself reaches him through the weapon sync a moment later; like player 1 he gets it only into a free slot).
 partner_street_ammo()
 {
 	if ( !coop() || !IsAlive( level.player2 ) )
 		return;
 	wait 0.5;
 	p2 = level.player2;
-	if ( !p2 HasWeapon( "Beretta" ) )
-		p2 GiveWeapon( "Beretta" );
+	maps\_mw2fix_dcemp::give_beretta( p2 );	// (only into a free slot: the game's own fix, the same for player 1)
 	p2 SetWeaponAmmoClip( "Beretta", 30 );
 	p2 SetWeaponAmmoStock( "Beretta", 90 );
 	p2 SetWeaponAmmoStock( "m4m203_eotech", 300 );

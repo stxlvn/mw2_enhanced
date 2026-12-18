@@ -47,6 +47,10 @@ KEYWORDS = "in if else for foreach while do switch case default break continue r
 KEYWORD_AS_VAR = re.compile(r"(?<![\w.\]])(" + "|".join(KEYWORDS) + r")\s*=(?!=)")  # (an assignment: `thread [[ fn ]]()` is a call)
 
 
+# functions other IW games have and this one lacks (2026-12-18: VectorCross in a QA scenario, "unknown function")
+NOT_IN_GAME = re.compile(r"(?<![\w.])(VectorCross)\s*\(", re.I)
+
+
 def check_text(name, text, bad, balance=True):
     code = code_only(text)
     for n, line in enumerate(code.split("\n"), 1):
@@ -55,7 +59,20 @@ def check_text(name, text, bad, balance=True):
             bad.append("%s:%d: the keyword '%s' used as a variable (bad syntax)" % (name, n, m.group(1)))
         if "?" in line:
             bad.append("%s:%d: '?' outside a string (GSC has no a ? b : c)" % (name, n))
+    for m in NOT_IN_GAME.finditer(code):
+        bad.append("%s:%d: %s() does not exist in this game (the compiler stops with 'unknown function')" % (name, code.count("\n", 0, m.start()) + 1, m.group(1)))
     if balance:
+        # a function defined twice in one file stops the compiler ("function 'x' already defined"; GSC names ignore case):
+        # definitions start at column 0, statements are indented
+        seen = {}
+        for n, line in enumerate(code.split("\n"), 1):
+            m = re.match(r"([A-Za-z_]\w*)\s*\([^;]*\)\s*$", line)
+            if m:
+                key = m.group(1).lower()
+                if key in seen:
+                    bad.append("%s:%d: function '%s' already defined at line %d" % (name, n, m.group(1), seen[key]))
+                else:
+                    seen[key] = n
         for o, c in ("()", "[]", "{}"):
             if code.count(o) != code.count(c):
                 bad.append("%s: %d '%s' against %d '%s'" % (name, code.count(o), o, code.count(c), c))

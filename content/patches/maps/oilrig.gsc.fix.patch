@@ -1,0 +1,25 @@
+mw2coop fix for maps/oilrig.gsc (The Only Easy Day... Was Yesterday, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_oilrig.gsc).
+
+1. The C4 on the bodies in the upper room fails the mission for "killing a hostage". ambush_c4_triggered() kills every AI in the
+   room with the player as the attacker, and the two hostages there are walked out by hostage_manhandle_sequence() only once no
+   player has the first of them in a 90 degree view cone (no sight check): a player who keeps the room in view while he plants and
+   waits for the patrol leaves them lying in the room, and the blast he was ordered to set off kills them
+   (_slowmo_breach::hostage_mission_fail: an attacker that is a player fails the mission). A hostage still in the room when the
+   charge goes off is taken out of the level the way the game itself removes him after his walk-off (deleted, no death), and so is
+   the breach's SEAL holding a hostage down (level.manhandler, which the walk-off removes too). The walk-off thread then ends (it
+   would read the deleted hostage's origin) and its two SEALs on the scaffolding leave once unseen; hostages already posed outside
+   the room for their walk-off are not touched and walk off as before (maps\_mw2fix_oilrig::hostage_left_in_blast).
+@@@ subst ambush_c4_triggered
+		if ( guy is_in_array( level.squad, guy ) )
+@@@ to
+		if ( maps\_mw2fix_oilrig::hostage_left_in_blast( guy ) )
+			continue;
+		if ( guy is_in_array( level.squad, guy ) )
+@@@ end
+@@@ subst hostage_manhandle_sequence
+	flag_wait( "player_has_started_planting_c4" );
+@@@ to
+	level endon( "mw2fix_oilrig_hostages_led_out" );
+	flag_wait( "player_has_started_planting_c4" );
+@@@ end

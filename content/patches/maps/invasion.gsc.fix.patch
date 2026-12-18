@@ -1,0 +1,48 @@
+mw2coop fix for maps/invasion.gsc (Wolverines!, Modern Warfare 2, 64-bit Steam build). Hand-written. Fixes of the game's own bugs: loaded in
+single player too (helper: scripts/maps/_mw2fix_invasion.gsc). Applied after invasion.gsc.patch and invasion.gsc.cp.patch in co-op;
+none of their lines is touched here.
+
+1. Burger Town's freezer: the president and his carrier were deleted in the frame the door began to swing shut (0.1 s), so a
+   player watching the door saw them vanish before it closed. They are deleted once the door is shut.
+@@@ replace
+	BT_locker_door rotateyaw( 172, .1, 0, 0 );
+	BT_locker_door disconnectpaths();
+@@@ with
+	BT_locker_door rotateyaw( 172, .1, 0, 0 );
+	BT_locker_door waittill( "rotatedone" );
+	BT_locker_door disconnectpaths();
+@@@ end
+
+2. The Predator praise: the kill count of the last missile stayed in "kills" when the next missile killed no enemy (no axis death
+   during its flight leaves level.uav_killstats[ "ai" ] undefined), so a miss, or a hit on friendlies, repeated the last praise
+   ("ten plus KIAs"). The count starts at zero for every missile.
+@@@ replace
+		if( isdefined( level.uav_killstats[ "ai" ] ) )
+			kills = level.uav_killstats[ "ai" ];
+@@@ with
+		kills = 0;
+		if( isdefined( level.uav_killstats[ "ai" ] ) )
+			kills = level.uav_killstats[ "ai" ];
+@@@ end
+
+3. The convoy: the level ended after the radio lines whether or not the player had boarded the Humvee. It waits for the boarding
+   now (maps\_mw2fix_invasion::wait_player_boarded: a nag every 15 s, the old ending after 120 s).
+@@@ replace
+	wait( move_time );
+@@@ with
+	wait( move_time );
+	maps\_mw2fix_invasion::player_boarded();
+@@@ end
+@@@ replace
+	nextmission();
+@@@ with
+	maps\_mw2fix_invasion::wait_player_boarded();
+	nextmission();
+@@@ end
+
+4. ... and a player carrying a sentry gun is not taken into the seat with it: he plants it first (the seat waits).
+@@@ subst player_enters_convoy_humvee
+if ( d <= 70 )
+@@@ to
+if ( d <= 70 && !isdefined( level.player.placingSentry ) )
+@@@ end

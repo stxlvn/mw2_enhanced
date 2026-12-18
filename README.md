@@ -60,6 +60,8 @@
 - 🧾 **The HUD stays on the screen** while a subtitle shows, and on ultrawide monitors the menus stay off the far edges.
 - 🔭 **Upscalers and new renderers** (experimental, off by default, 64-bit): AMD FSR 3, NVIDIA DLSS, and DirectX 11 and 12 with HDR and low latency. [More](#upscalers).
 - 🔤 **Fonts closer to the English original** and corrected lines in the Russian game.
+- 🔊 **The 64-bit game's own bugs**: rooms echo and the scenes' sound filters work again, the music goes on after a checkpoint instead of starting over, and swapping the flare for a weapon on the floor in Whiskey Hotel no longer drops to the menu.
+- 🐞 **The game's own mission bugs** (both builds): no more getting stuck under the Gulag's catwalk, no failed mission for the C4 on the oil rig, no third weapon in Second Sun, no M4 in the unarmed run of The Hornet's Nest, no Team Player crash from Dunn in the convoy queue, Wolverines! waits for you to board, and more fixes in Contingency, Just Like Old Times, Exodus and S.S.D.D.
 - 🔄 **Updates from the game**: the main menu offers a newer release and installs it.
 - 🧩 **Nothing of the game replaced**: one `winmm.dll` and a `mw2coop` folder. Without a co-op session the co-op scripts stay off.
 
@@ -127,6 +129,7 @@ Something wrong? Open the pause menu → **Report a bug** and attach the zip to 
 - **Not every mission has been played to its end by people.** Two players went through the campaign, on older builds; the rest is tested by bots. Tell us how far you got.
 - Not tried for real yet: a PlayStation, Switch or 8BitDo pad, any gamepad outside the split screen, and a Steam invite that switches to Steam by itself (tested with a stand-in for Steam).
 - The older 32-bit game: a failed mission starts again at the level's section, not at the last checkpoint, because the game's own integrity check stops it when a save loads. It used to freeze on a loading screen with Discord's overlay on; 15 test loads since the fix were clean, but if it still happens, turn the overlay off and tell us.
+- The 64-bit game has no Juggernaut music (the sting when a Juggernaut attacks, in Spec Ops and the museum): `sound\music\pmc_time_running_out_losing.mp3` is missing from its install, and the mod may not hand out the game's files. If you have the older 32-bit game, open its `main\iw_20.iwd` (a zip archive) and copy `sound\music\pmc_time_running_out_losing.mp3` to `<64-bit game>\main\sound\music\`: the game plays it from there.
 - Split screen: one keyboard and mouse, the rest are gamepads. Each sound is heard from the nearer player's place.
 - Slow motion plays on both screens, whoever triggers it.
 - The DirectX 11 and 12 renderers were tested by bots on all 19 levels, not yet by people in whole missions.

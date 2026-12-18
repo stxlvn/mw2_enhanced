@@ -124,7 +124,7 @@ _Static_assert(sizeof(XaSend) == 12 && sizeof(XaChain) == 12 && sizeof(XaEffect)
 
 // method slots: IXAudio2 (IUnknown first), IXAudio2Voice (no IUnknown), IXAudio2SourceVoice after it
 enum { XA_CREATE_SOURCE = 8, XA_CREATE_SUBMIX = 9 };
-enum { VO_DETAILS = 0, VO_SET_OUTPUTS = 1, VO_SET_EFFECT_PARAMS = 6, VO_SET_MATRIX = 16, VO_DESTROY = 18 };
+enum { VO_DETAILS = 0, VO_SET_OUTPUTS = 1, VO_SET_CHAIN = 2, VO_SET_EFFECT_PARAMS = 6, VO_SET_MATRIX = 16, VO_DESTROY = 18 };
 #define XA_VT_SLOTS 24
 #define VO_VT_SLOTS 32
 
@@ -132,6 +132,7 @@ typedef HRESULT (*CreateSourceFn)(void *xa, void **voice, const WAVEFORMATEX *fm
 typedef HRESULT (*CreateSubmixFn)(void *xa, void **voice, UINT32 channels, UINT32 rate, UINT32 flags, UINT32 stage, const XaSends *sends, const XaChain *chain);
 typedef void (*DetailsFn)(void *v, XaDetails *d);
 typedef HRESULT (*SetOutputsFn)(void *v, const XaSends *sends);
+typedef HRESULT (*SetChainFn)(void *v, const XaChain *chain);
 typedef HRESULT (*SetEffectParamsFn)(void *v, UINT32 index, const void *p, UINT32 size, UINT32 op);
 typedef HRESULT (*SetMatrixFn)(void *v, void *dest, UINT32 src, UINT32 dst, const float *m, UINT32 op);
 typedef void (*DestroyFn)(void *v);
@@ -230,6 +231,11 @@ typedef struct EqFx {
 // QA: the energy that went into / out of the equalizer per entchannel, and out of the reverb (the audio thread adds, the console command reads and clears)
 static volatile double meter_in[NCHAN], meter_out[NCHAN], meter_rev, meter_rev_in;
 static volatile LONG meter_frames_rev;
+// the mastering voice's meter (ent -4, the report): its energy, the peak and the samples beyond full scale (the device clips them)
+static volatile double meter_master;
+static volatile LONG master_frames, master_over;
+static volatile float master_peak;
+static UINT32 master_ch = 2;
 
 static const GUID IID_IUnknown_ = {0x00000000, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 static const GUID IID_IXAPO27 = {0xA90BC001, 0xE897, 0xE897, {0x55, 0xE4, 0x9E, 0x47, 0x00, 0x00, 0x00, 0x00}};
@@ -442,6 +448,25 @@ static void STDMETHODCALLTYPE fx_process(EqFx *f, UINT32 nin, const XapoBuf *in,
 	}
 	if (in->flags == 0) { // silent: the filters' history goes with it
 		memset(f->h, 0, sizeof(f->h));
+		return;
+	}
+	if (f->ent == -4) { // the mastering voice's meter
+		double e = 0;
+		float pk = master_peak;
+		LONG over = 0;
+		for (uint32_t i = 0; i < n * nch; i++) {
+			float a = fabsf(x[i]);
+			e += (double)a * a;
+			if (a > pk)
+				pk = a;
+			over += a > 1.0f;
+		}
+		meter_master += e;
+		master_frames += n;
+		master_over += over;
+		master_peak = pk;
+		if (y != x)
+			memcpy(y, x, (size_t)n * nch * 4);
 		return;
 	}
 	if (f->ent == -2 || f->ent == -3) { // the reverb's meters: what comes out of it (-2), what goes in (-3)
@@ -773,7 +798,26 @@ static int make_submix(void **xa)
 	submix_engine = xa;
 	room_applied = -1;
 	log_printf("sndfx: reverb voice made: %u channel(s) at %u Hz (the mastering voice: %u channels)", submix_ch, md.rate, md.channels);
+	master_ch = md.channels;
 	return 1;
+}
+
+// A level meter on the mastering voice (the report: how loud the whole mix is and how much of it the device clips). Put on by the
+// first report only (mw2coop_sndfx), never in a plain game: a QA measurement, not a part of the sound.
+static void master_meter_on(void)
+{
+	static int tried;
+	if (tried || !submix || !master() || !master_ch)
+		return;
+	tried = 1;
+	EqFx *mm = fx_new(-4);
+	if (!mm)
+		return;
+	XaEffect me = {mm, TRUE, master_ch};
+	XaChain mc = {1, &me};
+	HRESULT mh = ((SetChainFn)vt_of(master())[VO_SET_CHAIN])(master(), &mc);
+	log_printf("sndfx: the mastering voice's level meter %s (0x%08lx): the next report says how loud the mix is", SUCCEEDED(mh) ? "is on" : "could not be set", (unsigned long)mh);
+	fx_release(mm);
 }
 
 static HRESULT xa_create_source(void *xa, void **voice, const WAVEFORMATEX *fmt, UINT32 flags, float maxfr, void *cb, const XaSends *sends, const XaChain *chain)
@@ -1000,6 +1044,7 @@ static double db(double e, double frames)
 
 static void report_f(void)
 {
+	master_meter_on();
 	const float *e = effect();
 	int live = 0, sends = 0, wet = 0;
 	EnterCriticalSection(&lock);
@@ -1021,6 +1066,12 @@ static void report_f(void)
 		if (meter_in[c] > 0)
 			log_printf("sndfx report: entchannel %d: in %.1f dB, out %.1f dB (%+.1f)", c, 10 * log10(meter_in[c]), meter_out[c] > 0 ? 10 * log10(meter_out[c]) : -200,
 				   meter_out[c] > 0 ? 10 * log10(meter_out[c] / meter_in[c]) : -200);
+	if (master_frames)
+		log_printf("sndfx report: master %.1f dB, peak %.1f dBFS, %ld samples beyond full scale (%.3f%%) in %ld frames", db(meter_master, master_frames),
+			   master_peak > 0 ? 20 * log10(master_peak) : -200, (long)master_over, master_frames ? 100.0 * master_over / ((double)master_frames * master_ch) : 0, (long)master_frames);
+	meter_master = 0;
+	master_frames = master_over = 0;
+	master_peak = 0;
 	memset((void *)meter_in, 0, sizeof(meter_in));
 	memset((void *)meter_out, 0, sizeof(meter_out));
 	meter_rev = meter_rev_in = 0;

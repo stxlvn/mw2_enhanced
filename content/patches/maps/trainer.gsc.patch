@@ -255,3 +255,13 @@ level.gate_cqb_exit = make_door_from_prefab( "gate_cqb_exit" );
 	
 	setObjectiveState( "obj_rifle", "done" );
 @@@ end
+
+10. The way out after the Pit (end_sequence): the trigger player_exiting_course_00 shuts the main gate of the Pit's yard
+   (gate_cqb_enter_main) behind the player. Either player sets its flag, so the first one out locked the other inside, with no
+   way out (owner, 2026-12-18). The gate shuts once both players are through that trigger (door_close with the flag: the
+   both_past of item 7); the ending goes on meanwhile, as before.
+@@@ subst end_sequence
+level.gate_cqb_enter_main thread door_close();
+@@@ to
+level.gate_cqb_enter_main thread door_close( "player_exiting_course_00" );
+@@@ end

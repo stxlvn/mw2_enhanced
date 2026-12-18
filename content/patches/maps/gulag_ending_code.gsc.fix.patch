@@ -1,0 +1,12 @@
+mw2coop fix for maps/gulag_ending_code.gsc (The Gulag, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_gulag.gsc).
+
+1. The cave-in in the cafeteria (stumble_trigger_think) lowers the player's weapon and lays him prone with setstance. A riot shield
+   in hand blocks prone: the player stays up and gets the engine's "cannot go prone" hint. The shield is put away first
+   (maps\_mw2fix_gulag::shield_off_before_fall), as gulag_code::drop_riotshield does before the night-vision hallway blast.
+@@@ subst stumble_trigger_think
+	level.player disableweapons();
+@@@ to
+	maps\_mw2fix_gulag::shield_off_before_fall();
+	level.player disableweapons();
+@@@ end

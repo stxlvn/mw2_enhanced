@@ -1,0 +1,43 @@
+mw2coop fix for maps/trainer.gsc (S.S.D.D., Modern Warfare 2, 64-bit Steam build). Hand-written. A fix of the game's own bug: loaded in single
+player too (helper: scripts/maps/_mw2fix_trainer.gsc). Applied after trainer.gsc.patch in co-op; accuracy_bonus() is not in it.
+
+1. The Pit's accuracy (targets down / bullets used) went above 100% (104%, 171%): knife and grenade kills and a bullet through two
+   targets count as targets but use no bullet, and the cap was 200%. The bullets were player 1's only (co-op: player 2's targets
+   counted against them) and on two primaries only. Now: every player's ammo on every primary, no accuracy when no bullet was
+   used (or the count went negative after a weapon swap), at most 100%.
+@@@ replace
+	level.guns = level.player GetWeaponsListPrimaries();
+	level.gun0 = level.player GetWeaponAmmoStock( level.guns[0] );
+	level.gun1 = level.player GetWeaponAmmoStock( level.guns[1] );
+	level.gunc0 = level.player GetWeaponAmmoClip( level.guns[0] );
+	level.gunc1 = level.player GetWeaponAmmoClip( level.guns[1] );
+	level.starting_ammo = level.gun0 + level.gun1 + level.gunc0 + level.gunc1;
+@@@ with
+	level.starting_ammo = maps\_mw2fix_trainer::pit_ammo();
+@@@ end
+@@@ replace
+	level.guns = level.player GetWeaponsListPrimaries();
+	level.gun0 = level.player GetWeaponAmmoStock( level.guns[0] );
+	level.gun1 = level.player GetWeaponAmmoStock( level.guns[1] );
+	level.gunc0 = level.player GetWeaponAmmoClip( level.guns[0] );
+	level.gunc1 = level.player GetWeaponAmmoClip( level.guns[1] );
+	level.ending_ammo = level.gun0 + level.gun1 + level.gunc0 + level.gunc1;
+@@@ with
+	level.ending_ammo = maps\_mw2fix_trainer::pit_ammo();
+@@@ end
+@@@ replace
+	if ( ( enemy_targets_killed == 0 ) || ( bullets_used_by_player == 0 ) )
+@@@ with
+	if ( ( enemy_targets_killed == 0 ) || ( bullets_used_by_player <= 0 ) )
+@@@ end
+@@@ replace
+		if ( level.pitaccuracy > 200 )
+		{
+			level.pitaccuracy = 200;
+		}
+@@@ with
+		if ( level.pitaccuracy > 100 )
+		{
+			level.pitaccuracy = 100;
+		}
+@@@ end

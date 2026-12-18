@@ -1,0 +1,11 @@
+mw2coop fix for maps/favela_escape.gsc (The Hornet's Nest, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_favela_escape.gsc).
+
+1. A leftover M4 (M203, ACOG) pickup, targetname "bigjump_recovery_weapon_template", used by no script, lies where the player
+   wakes up after the fall: during the unarmed solo run he could pick it up, fight and leave the map. It is removed at the start.
+@@@ replace
+	maps\_load::main();
+@@@ with
+	maps\_load::main();
+	maps\_mw2fix_favela_escape::remove_recovery_weapon();
+@@@ end

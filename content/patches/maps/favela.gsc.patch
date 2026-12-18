@@ -101,3 +101,12 @@ dummy moveTo( exit_point.origin, MOVETIME, ACCEL, DECEL );
 self maps\_mw2coop_favela::via_front_seat( dummy, vehicle );
 	dummy moveTo( exit_point.origin, MOVETIME, ACCEL, DECEL );
 @@@ end
+
+4. The runner's takedown in the alley counts either player's hit: makarov_alley_fall() took only player 1's (and Soap's)
+   damage, so player 2's shot in the leg did nothing, the runner "got away" and the mission failed, and player 2's grenade or
+   lethal shot went unpunished (VANDELEY's bug playlist, research 2026-12-18).
+@@@ subst makarov_alley_fall
+attacker != level.player && attacker != level.soap
+@@@ to
+!IsPlayer( attacker ) && attacker != level.soap
+@@@ end

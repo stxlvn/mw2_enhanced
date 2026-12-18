@@ -18,3 +18,11 @@ self.favoriteenemy = level.player
 @@@ to
 self.favoriteenemy = maps\_mw2coop::seek_player( self.origin )
 @@@ end
+
+2. Rojas (his appearances in the chase and at the end): a hit by either player fails the mission ("Rojas was killed");
+   faust_mission_fail() counted player 1's shots only (VANDELEY's bug playlist, research 2026-12-18).
+@@@ subst faust_mission_fail
+if ( attacker != level.player )
+@@@ to
+if ( !IsPlayer( attacker ) )
+@@@ end

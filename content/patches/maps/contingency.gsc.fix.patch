@@ -1,0 +1,13 @@
+mw2coop fix for maps/contingency.gsc (Contingency, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_contingency.gsc).
+
+1. "The second UAV is almost in position" at the base plays even when the first Predator was never shot down: the SAM shoots
+   it down only if both mobile SAMs are still alive when Price hands it over (flag first_uav_destroyed); a player who kills one
+   first keeps the first drone flying all along. The line now needs that flag (or the "base" start point, which skips the ridge
+   and so cannot know; maps\_mw2fix_contingency::second_uav_line).
+@@@ subst dialog_second_uav_in_position
+	radio_dialogue( "cont_cmt_2nduav" );
+@@@ to
+	if ( maps\_mw2fix_contingency::second_uav_line() )
+		radio_dialogue( "cont_cmt_2nduav" );
+@@@ end

@@ -1,0 +1,11 @@
+mw2coop fix for maps/af_caves.gsc (Just Like Old Times, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it).
+
+1. The arms seen in a dog's attack (animscripts/dog/dog_combat.gsc: level.player_viewhand_model) are the US Army's: the level
+   sets "viewhands_player_us_army", while its own player rig was moved to the Task Force's arms (af_caves_anim.gsc:
+   level.scr_model[ "player_rig" ] = "viewhands_player_tf141"; //viewhands_player_us_army) and the loadout gives viewhands_tf141.
+@@@ subst main
+	maps\_load::set_player_viewhand_model( "viewhands_player_us_army" );
+@@@ to
+	maps\_load::set_player_viewhand_model( "viewhands_player_tf141" );
+@@@ end

@@ -51,7 +51,7 @@ typedef struct {
 	uint64_t base, last; // SamplesPlayed before its resets, and its last value
 } Pos;
 static Pos pos[NSTREAM];
-static volatile LONG seeks, seek_fails, saves_counted;
+static volatile LONG seeks, seek_fails, saves_counted, music_logs;
 
 static uint8_t *stream(int i) { return exe + XR(REF_SNDPOS_STREAMS) + (size_t)i * STREAM_SIZE; }
 static uint8_t *format(int i) { return exe + XR(REF_SNDPOS_FORMATS) + (size_t)i * 0x18; }
@@ -115,6 +115,8 @@ static uint8_t start_hook(uint8_t *s, uint8_t *fmt)
 	p->start = 0;
 	p->voice = NULL;
 	p->base = p->last = 0;
+	if (!_strnicmp((const char *)s, "music\\", 6) && InterlockedIncrement(&music_logs) <= 20) // (which music a level played: a file the install lacks never gets here)
+		log_printf("sndpos: channel %d plays %s%s", FIRST + i, (const char *)s, r ? "" : " (it did not start)");
 	if (!r)
 		return r;
 	float frac = *(const float *)(s + 0x74);

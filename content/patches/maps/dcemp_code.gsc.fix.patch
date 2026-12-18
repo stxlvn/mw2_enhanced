@@ -1,0 +1,11 @@
+mw2coop fix for maps/dcemp_code.gsc (Second Sun, Modern Warfare 2, 64-bit Steam build). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_dcemp.gsc).
+
+1. After the helicopters crash in the street the level hands the player a Beretta. GiveWeapon added it even when both primary
+   slots were taken (a weapon picked up from the dead Rangers beside the empty M4): three primaries for the rest of the level.
+   It is given only into a free slot (maps\_mw2fix_dcemp::give_beretta).
+@@@ subst street_hide_moment
+level.player giveWeapon( "Beretta" );
+@@@ to
+maps\_mw2fix_dcemp::give_beretta( level.player );
+@@@ end

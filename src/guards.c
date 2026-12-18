@@ -24,6 +24,9 @@
 // the floor and the game dropped to the main menu (a video review of the 64-bit game, 2026-12-18; reproduced, QA flareswap). The 32-bit game keeps the flare in his hands
 // (the same test, no swap). The pickup is wrapped: when the weapon the swap would drop has no world model, nothing is picked up, as in the 32-bit game. Each PC's game
 // runs the same check on the same state, so a network game stays in step; it is a fix of the game, not of the co-op, and is on in every session.
+// The swap's hint comes from the server's cursor hints (rva 0x1ac1b0, the weapon item case at 0x1ac3f9): a weapon in the hands that is not a primary (inventory type
+// at def+0x60 not 0 or 3) gives no hint once two primaries are carried. The 32-bit game's flare is not a primary, so it shows no hint there and no swap; the 64-bit
+// flare is a primary without a world model. At 0x1ac46e the inventory type read for the hint goes through held_inventory(), which calls such a weapon an item.
 #include <windows.h>
 #include <stdint.h>
 #include <string.h>
@@ -412,7 +415,7 @@ static void *(*pickup_wdef)(uint64_t);			// 0x85850: the weapon definition of an
 static uint8_t (*pickup_full)(const uint8_t *ps);	// 0x86990: the player's weapon slots are full (the pickup is a swap)
 static int (*pickup_has)(const uint8_t *ps, int weapon); // 0x74230
 static uint8_t (*pickup_model)(const uint8_t *ps, int weapon); // 0x86620: the model index the player's weapon is drawn with
-static volatile LONG pickup_refused;
+static volatile LONG pickup_refused, pickup_hints;
 
 static int pickup_hook(uint8_t *item, uint8_t *ent, int weapon, uint8_t flag, void **dropped)
 {
@@ -433,6 +436,22 @@ static int pickup_hook(uint8_t *item, uint8_t *ent, int weapon, uint8_t flag, vo
 		}
 	}
 	return pickup_original(item, ent, weapon, flag, dropped);
+}
+
+// The inventory type of the weapon in the hands, for the cursor hint of a weapon on the floor (0x1ac476): a primary without a world model counts as an item
+static int held_inventory(const uint8_t *ps, const uint8_t *def)
+{
+	int type = *(const int *)(def + 0x60);
+	if (type == 0) {
+		int held = *(const int *)(ps + 0x2b4);
+		void *const *models = *(void *const *const *)(def + 0x2e0);
+		if (held && (!models || !models[pickup_model(ps, held)])) {
+			if (InterlockedIncrement(&pickup_hints) <= 3)
+				log_printf("guards: weapon %d in the hands has no world model: no swap hint", held);
+			return 2;
+		}
+	}
+	return type;
 }
 #endif
 
@@ -465,6 +484,35 @@ void guards_install(void)
 			pickup_has = (int (*)(const uint8_t *, int))(base + XR(0x74230));
 			pickup_model = (uint8_t (*)(const uint8_t *, int))(base + XR(0x86620));
 			log_printf("guards: the weapon swap at 0x170094 %s", hook_call(site, (void *)pickup_hook, (void **)&pickup_original) ? "keeps a weapon without a world model in the hands" : "is NOT guarded (no hook page)");
+			// at 0x1ac46e: mov rax,[rsp+0x8088] (the held weapon's definition); mov eax,[rax+0x60]; test eax,eax; jz 0x1ac494 (15 bytes; [rsp+0x8080] = the client)
+			static const uint8_t hint_bytes[15] = {0x48, 0x8b, 0x84, 0x24, 0x88, 0x80, 0x00, 0x00, 0x8b, 0x40, 0x60, 0x85, 0xc0, 0x74, 0x17};
+			uint8_t *hint = base + XR(0x1ac46e);
+			if (memcmp(hint, hint_bytes, sizeof(hint_bytes))) {
+				log_printf("guards: the swap hint at 0x1ac46e is not as expected, not changed");
+			} else {
+				uint8_t code[80] = {0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53,      // 0: push rcx, rdx, r8, r9, r10, r11 (48 bytes: rsp stays aligned)
+						    0x48, 0x8b, 0x8c, 0x24, 0xb0, 0x80, 0x00, 0x00,              // 10: mov rcx,[rsp+0x80b0] (the client)
+						    0x48, 0x8b, 0x94, 0x24, 0xb8, 0x80, 0x00, 0x00,              // 18: mov rdx,[rsp+0x80b8] (the held weapon's definition)
+						    0x48, 0x83, 0xec, 0x20,                                      // 26: sub rsp,0x20
+						    0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd0,              // 30: mov rax, held_inventory (at 32); call rax
+						    0x48, 0x83, 0xc4, 0x20,                                      // 42: add rsp,0x20
+						    0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x5a, 0x59,  // 46: pop r11, r10, r9, r8, rdx, rcx
+						    0x85, 0xc0, 0x75, 0x0e,                                      // 56: test eax,eax; jnz other (+14)
+						    0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,              // 60: jmp [rip]: 0x1ac494 (at 66)
+						    0xff, 0x25, 0, 0, 0, 0};                                     // 74 other: jmp [rip]: 0x1ac47d (the 8 bytes follow at 80)
+				uint8_t full[88];
+				uint64_t fn = (uint64_t)(uintptr_t)held_inventory, hinted = (uint64_t)(uintptr_t)(base + XR(0x1ac494)), other = (uint64_t)(uintptr_t)(hint + 15);
+				memcpy(code + 32, &fn, 8);
+				memcpy(code + 66, &hinted, 8);
+				memcpy(full, code, 80);
+				memcpy(full + 80, &other, 8);
+				uint8_t *cave = hook_code(full, sizeof(full));
+				if (cave) {
+					hook_jump(hint, sizeof(hint_bytes), cave, 0x90);
+					log_printf("guards: the swap hint at 0x1ac46e counts a weapon without a world model as an item (no swap hint)");
+				} else
+					log_printf("guards: the swap hint at 0x1ac46e NOT changed (no hook page)");
+			}
 		}
 	}
 	if (!settings_hotguards())

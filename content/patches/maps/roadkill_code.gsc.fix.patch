@@ -1,0 +1,30 @@
+mw2coop fix for maps/roadkill_code.gsc (Team Player, Modern Warfare 2, 64-bit Steam build). Hand-written. Fixes of the game's own bugs: loaded in
+single player too (helper: scripts/maps/_mw2fix_roadkill.gsc). In co-op it is applied after roadkill_code.gsc.patch: every hunk is a
+subst on a line that patch leaves alone (its hunk 1 rewrites chair_waits_for_close's if-lines, not its loop).
+
+1. The convoy queue at the top of the riverbank stairs (trigger guy_gets_in_vehicle) gave the next convoy seat to any live AI that
+   touched it, Dunn too, who waits beside it and boards the player's Humvee on his own (guy_gets_in_player_humvee). Pushed into it by a
+   grenade he got two vehicle loads at once (the turret seat of the player's Humvee among them) or was deleted with the spare seats;
+   the game could crash. Dunn and Shepherd take no convoy seat now.
+@@@ subst trigger_handles_guys_running_up_stairs_to_get_in_vehicles
+if ( !isalive( other ) )
+@@@ to
+if ( !maps\_mw2fix_roadkill::may_take_convoy_seat( other ) )
+@@@ end
+
+2. The glowing seat boarded a dead player (run over by the Humvee that brings it): the get-in scene played on the body. The seat
+   loop runs only while every player is alive (a dead player fails the mission, in co-op too).
+@@@ subst chair_waits_for_close
+for ( ;; )
+@@@ to
+while ( maps\_mw2fix_roadkill::players_alive() )
+@@@ end
+
+3. The school: a soldier whose closest Humvee was full got "nothing available" from guy_runtovehicle(), was counted as aboard and left
+   behind when the convoy drove off (often Shepherd, mortal from then on). He boards the closest Humvee with a free seat now.
+@@@ subst ambush_ally_spawner_think
+guy_runtovehicle_load( self, vehicle );
+@@@ to
+self maps\_mw2fix_roadkill::ambush_ally_boards( vehicle );
+@@@ end
+
