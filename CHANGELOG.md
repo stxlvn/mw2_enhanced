@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v1.8.1 (2026-12-19)
+
+The release notes: the changes since v1.8.0.
+
+- **The game's own mission bugs, fixed in both builds** (from a playlist of bug videos, most filmed on the 32-bit game): the Gulag's catwalk fall and the riot shield at the cave-in, the hostages killed by the C4 on the bodies in The Only Easy Day... Was Yesterday, Contingency's early "second UAV" line, the dog fight's arms in Just Like Old Times, the rockets pulled by the helicopter wreck and the AA gunners in Exodus, the M4 of The Hornet's Nest's unarmed run, the third weapon in Second Sun, Dunn's convoy seat in Team Player (it could crash the game), the Wolverines! convoy that left without the player, and the Pit's accuracy above 100%.
+- **Co-op: after the Pit, the S.S.D.D. yard gate no longer shuts a player in**, and in Takedown player 2's shots count on the runner and on Rojas.
+- **64-bit game: rooms echo again, the sound filters work, and after a checkpoint the music goes on where it was**; player 2 hears the level's echo and filters too (both builds).
+- **64-bit game: Whiskey Hotel no longer drops to the menu when the flare is swapped for a weapon on the floor.**
+
+Every change since v1.8.0 in detail:
+
 - **64-bit game: rooms echo again, and the sound filters work** (a video review of the 64-bit release, owner 2026-12-18: "look at the 64-bit game's own bugs in this video and fix them in the mod"). The 64-bit build plays its sound through XAudio2, and every call that set a room's reverb, faded it, or set the equalizer goes to an empty function there: caves and halls had no echo, the dry level never changed, and the scenes' sound filters did nothing (on Endgame's credits the sandstorm and the text sounds played on over the music, where the 32-bit game leaves the music alone). The mod makes them again on XAudio2, the way the 32-bit game's Miles does them: XAudio2's own reverb with Miles's room presets, each sound's dry and wet level with the fade between rooms, and the equalizer (two sets of three bands per sound channel and the blend between them, the 32-bit game's filter formulas) on every voice; a checkpoint keeps the equalizer. Each PC's own sound: the game's state does not change, so a network game stays in step. Checked: Just Like Old Times, a filter on the ambient channel silences it as in the 32-bit game, gunfire in the cave goes through the reverb and `snd_enableReverb 0` turns it off; a network pair there, no desync.
 - **64-bit game: after a checkpoint the music goes on where it was** (the same review). The save keeps each stream's position, but on load the 64-bit game threw it away for MP3, and all the music is MP3, so every restart began the mission's music again; the position it saved was also counted in 64 KB blocks, seconds off. The music now goes on from the exact sample, found with the per-frame table every music file carries, and the save keeps the sample the voice is on. Checked: Wolverines! in a network pair, a save 47 s into the music, then the mission failed: each PC went on from the second it had saved (47.4 and 47.5 s), the front and rear music together, and both PCs got the level's room again.
 - **Player 2 hears the level's echo and sound filters too** (both builds). The level's ambience sent its reverb and equalizer to player 1 only, so player 2 never heard a room's echo or a scene's fade (the Endgame credits, the waterfall, the snowmobile ending, the crash sites, the EMP, the Gulag's evacuation); now every player gets them, and each still gets his own near-death filter.
