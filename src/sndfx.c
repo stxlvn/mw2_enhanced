@@ -6,11 +6,12 @@
 // AIL_set_sample_reverb_levels(dry, wet) for every sample, and MW2's own Miles filter milesEq.flt for the equalizer. The 64-bit build plays through XAudio2 2.7,
 // and every one of those platform calls is the one empty function 0xa650 (`ret`):
 //   SND_SetRoomtype(room)                                calls at 0x23d23c (SND_SetEnvironmentEffects), 0x23821b (deactivate), 0x23bfab (a saved game read), 0x23d4cd (console)
-//   SND_UpdateRoomEffects(msec)                          0x23edec in SND_Update: the dry/wet fade never moves, a new effect keeps the old one's levels
+//   SND_UpdateRoomEffects(msec)                          0x23edec in SND_Update (the dry/wet fade itself is SND_Update's own code after it, 0x23f16e)
 //   SND_SetEqParams(ent, eq, band, type, gain, freq, q)  0x23d562 ("eq" and "eqbands" from the scripts), 0x23db46 (console snd_setEq)
 //   SND_DisableEq(ent, eq, band)                         0x238039, 0x238087, 0x238390 ("deactivateeq"), 0x23845d, 0x238497 (console), 0x23ec89 (a level's sound reset)
 //   SND_SetEqLerp(lerp)                                  0xb53c1 ("eqLerp": SetEqLerp(l, 0) sends l, SetEqLerp(l, 1) sends 1 - l)
-//   SND_SaveEq / SND_RestoreEq(memfile)                  0x23c846 / 0x23bf51 (the 64-bit saved game has no equalizer in it)
+//   SND_SaveEq / SND_RestoreEq(memfile)                  0x23c846 / 0x23f079 (a saved game's load: SND_Update's deferred restore), 0x23bf51 (the sound
+//                                                        system's own restart); the 64-bit saved game has no equalizer in it
 // The voices (one IXAudio2SourceVoice per playing sound: 0x2aea50 makes it for a loaded sound, 0x2aec00 for a stream; [0x4019280] the engine, [0x402e520] the
 // mastering voice, [0x40192a8] the voices by channel) send only to the mastering voice and have no effect. The 2D and 3D mixers (0x2b0110, 0x2af300) work out
 // the dry-scaled matrix into a scratch buffer and pass the unscaled one to SetOutputMatrix.
@@ -18,7 +19,8 @@
 // What the 32-bit game does, and this file does the same (the 32-bit exe, milesEq.flt and mss32.dll 7.0w read with Ghidra, 2026-12-18):
 //   reverb  a sample's dry level is 1 when its alias has flag 0x8 (full dry level), else the effect's drylevel; its wet level is 0 when snd_enableReverb is off
 //           or the alias has flag 0x10 (no wet level), else the effect's wetlevel. The effect fades from the old levels to the new by rate * msec every frame
-//           (KisakCOD's SND_UpdateRoomEffects). The room picks Miles's preset: its master wet level, decay time, damping and predelay (table below).
+//           (KisakCOD's SND_UpdateRoomEffects; the 64-bit game still does that part itself). The room picks Miles's preset: its master wet level, decay time,
+//           damping and predelay (table below).
 //   eq      two tracks of three bands per entchannel ({type, gain, freq, q, enabled}; lowpass, highpass, lowshelf, highshelf, bell: RBJ cookbook biquads); the
 //           output is track0(lerp * x) + track1((1 - lerp) * x): a track with no enabled band passes its share, one whose share is under 0.001 gives nothing and
 //           keeps its history. A channel with no band enabled in either track is not filtered. Clamps: gain -30..30 dB, freq 0..20000 Hz, q 0.01..100.
@@ -28,13 +30,15 @@
 // (an XAPO, one per voice) and a second send, to a submix voice holding XAudio2's own reverb; the voices' table copy wraps SetOutputMatrix (the dry level on
 // the mastering send, the wet level on the reverb send, panned like the dry one) and DestroyVoice. The mastering voice's DestroyVoice takes the reverb down
 // first (XAudio2 does not destroy a voice that others still send to). The sound is each PC's own: nothing here touches the game's state, so lockstep co-op is
-// as it was. The checkpoints: a saved game's equalizer is kept in memory by the level time of the save and put back when that save is loaded.
+// as it was. The checkpoints: a saved game's equalizer is kept by the map and level time of the save, in memory and in mw2coop\sndeq.txt (a save loaded
+// after the game was closed), and put back when that save is loaded. On 5.1 speakers the reverb comes out of all of them.
 #ifdef _WIN64
 #include <windows.h>
 #include <mmreg.h>
 #include <objbase.h>
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -67,7 +71,8 @@
 #define REF_SND_EQRESET 0x23ec89   //   the level's sound reset (every channel, both tracks)
 #define REF_SND_EQLERP 0x0b53c1	   // SND_SetEqLerp(lerp)
 #define REF_SND_EQSAVE 0x23c846	   // SND_SaveEq(memfile)
-#define REF_SND_EQLOAD 0x23bf51	   // SND_RestoreEq(memfile)
+#define REF_SND_EQLOAD 0x23bf51	   // SND_RestoreEq(memfile): the sound system's own restart
+#define REF_SND_EQLOAD2 0x23f079   //   SND_Update's deferred restore: a saved game's load (a checkpoint after a failed mission, Continue, a save from the menu)
 #define REF_SND_LEVELTIME 0xd96ec8 // int: the level time (saves.c's RVA_LEVEL_TIME)
 
 #define NCHAN 64 // the game's channels (52: 8 + 32 loaded, 12 streams)
@@ -229,7 +234,7 @@ typedef struct EqFx {
 } EqFx;
 
 // QA: the energy that went into / out of the equalizer per entchannel, and out of the reverb (the audio thread adds, the console command reads and clears)
-static volatile double meter_in[NCHAN], meter_out[NCHAN], meter_rev, meter_rev_in;
+static volatile double meter_in[NCHAN], meter_out[NCHAN], meter_rev, meter_rev_in, meter_rev_rear; // (rear: the back speakers of a 5.1 reverb)
 static volatile LONG meter_frames_rev;
 // the mastering voice's meter (ent -4, the report): its energy, the peak and the samples beyond full scale (the device clips them)
 static volatile double meter_master;
@@ -477,6 +482,12 @@ static void STDMETHODCALLTYPE fx_process(EqFx *f, UINT32 nin, const XapoBuf *in,
 			meter_rev_in += e;
 		else
 			meter_rev += e, meter_frames_rev += n;
+		if (f->ent == -2 && nch == 6) { // 5.1: FL FR FC LFE BL BR
+			double r = 0;
+			for (uint32_t i = 0; i < n; i++)
+				r += (double)x[i * 6 + 4] * x[i * 6 + 4] + (double)x[i * 6 + 5] * x[i * 6 + 5];
+			meter_rev_rear += r;
+		}
 		if (y != x)
 			memcpy(y, x, (size_t)n * nch * 4);
 		return;
@@ -621,7 +632,7 @@ static void *xa_vt[XA_VT_SLOTS], *const *xa_vt_orig;
 static void *vo_vt[VO_VT_SLOTS], *const *vo_vt_orig;
 static void *ma_vt[VO_VT_SLOTS], *const *ma_vt_orig;
 static void *submix, *submix_engine; // the reverb's voice, and the engine it belongs to
-static uint32_t submix_ch;
+static uint32_t submix_ch, submix_out; // the reverb's channels in (the sends) and out (to the mastering voice)
 static int room_applied = -1;
 static float dry_applied = -1, wet_applied = -1;
 static LONG voices_made, voices_fx, voices_failed;
@@ -774,16 +785,21 @@ static int make_submix(void **xa)
 	XaDetails md = {0};
 	((DetailsFn)vt_of(master())[VO_DETAILS])(master(), &md);
 	void *sub = NULL;
+	// XAudio2's reverb takes mono or stereo and gives the same, or 5.1: on a 5.1 mastering voice (the game's "5.1 speakers", or Windows set to 5.1) it fills
+	// all the speakers (owner, 2026-12-19); its own output goes to the mastering voice as it is
 	for (uint32_t ch = 2; ch >= 1 && !sub; ch--) { // stereo, else mono (the SDK's own sample runs it mono)
-		XaEffect fxs[3] = {{meter_in_fx, TRUE, ch}, {fx, TRUE, ch}, {meter, TRUE, ch}};
-		XaChain chain = {3, fxs};
-		if (!meter || !meter_in_fx)
-			chain.count = 1, chain.effects = &fxs[1];
-		hr = ((CreateSubmixFn)xa_vt_orig[XA_CREATE_SUBMIX])(xa, &sub, ch, md.rate ? md.rate : 48000, 0, 0, NULL, &chain);
-		if (SUCCEEDED(hr) && sub)
-			submix_ch = ch;
-		else
-			sub = NULL;
+		for (int surround = md.channels == 6; surround >= 0 && !sub; surround--) {
+			const uint32_t out = surround ? 6 : ch;
+			XaEffect fxs[3] = {{meter_in_fx, TRUE, ch}, {fx, TRUE, out}, {meter, TRUE, out}};
+			XaChain chain = {3, fxs};
+			if (!meter || !meter_in_fx)
+				chain.count = 1, chain.effects = &fxs[1];
+			hr = ((CreateSubmixFn)xa_vt_orig[XA_CREATE_SUBMIX])(xa, &sub, ch, md.rate ? md.rate : 48000, 0, 0, NULL, &chain);
+			if (SUCCEEDED(hr) && sub)
+				submix_ch = ch, submix_out = out;
+			else
+				sub = NULL;
+		}
 	}
 	fx->lpVtbl->Release(fx);
 	if (meter)
@@ -797,7 +813,7 @@ static int make_submix(void **xa)
 	submix = sub;
 	submix_engine = xa;
 	room_applied = -1;
-	log_printf("sndfx: reverb voice made: %u channel(s) at %u Hz (the mastering voice: %u channels)", submix_ch, md.rate, md.channels);
+	log_printf("sndfx: reverb voice made: %u channel(s) in, %u out, at %u Hz (the mastering voice: %u channels)", submix_ch, submix_out, md.rate, md.channels);
 	master_ch = md.channels;
 	return 1;
 }
@@ -937,7 +953,11 @@ static void room_hook(int room)
 }
 
 static DWORD dvars_at;
-// SND_UpdateRoomEffects(msec): the effect's dry and wet levels fade to their goals; every voice of the game gets the new levels
+static int fade_ms = -1;		      // the game time the running fade has taken so far (-1: none runs)
+static float fade_dry0, fade_wet0;	      // its levels when it began
+// SND_UpdateRoomEffects(msec), the platform's part: every voice of the game gets the effect's dry and wet levels. The fade of those levels to their goals is
+// SND_Update's own code right after this call (0x23f16e, rate * msec a frame); this file faded them too until 2026-12-19, and every fade ran twice as fast
+// (found comparing a community sound fix DLL with this file). The log says how long each fade took in game time: setReverb's fade time.
 static void room_effects_hook(int msec)
 {
 	sndpos_frame(); // (the streams' played counts: src/sndpos.c)
@@ -953,16 +973,14 @@ static void room_effects_hook(int msec)
 	float *e = effect();
 	if (!e)
 		return;
-	float *dry = &e[1], *drygoal = &e[2], *dryrate = &e[3], *wet = &e[4], *wetgoal = &e[5], *wetrate = &e[6];
-	if (*dryrate != 0) {
-		*dry += (float)msec * *dryrate;
-		if (*dryrate >= 0 ? *drygoal <= *dry : *drygoal >= *dry)
-			*dry = *drygoal, *dryrate = 0;
-	}
-	if (*wetrate != 0) {
-		*wet += (float)msec * *wetrate;
-		if (*wetrate >= 0 ? *wetgoal <= *wet : *wetgoal >= *wet)
-			*wet = *wetgoal, *wetrate = 0;
+	const float *dry = &e[1], *dryrate = &e[3], *wet = &e[4], *wetrate = &e[6];
+	if (*dryrate != 0 || *wetrate != 0) { // (the game moves the levels by this frame's msec after this call)
+		if (fade_ms < 0)
+			fade_ms = 0, fade_dry0 = *dry, fade_wet0 = *wet;
+		fade_ms += msec;
+	} else if (fade_ms >= 0) {
+		log_printf("sndfx: a reverb fade took %d ms of game time (dry %.2f -> %.2f, wet %.2f -> %.2f)", fade_ms, fade_dry0, *dry, fade_wet0, *wet);
+		fade_ms = -1;
 	}
 	EnterCriticalSection(&lock);
 	apply_room(*(const int *)e);
@@ -982,16 +1000,19 @@ static void room_effects_hook(int msec)
 
 // ------------------------------------------------------------------------------------------------------------------------------- saved games and checkpoints
 // The 32-bit game writes the lerp and the whole table into the saved game (SND_SaveEq). Writing them into the 64-bit one would make its saves unreadable for
-// the game without the mod; so the table is kept here instead, in memory, by the level time of the save (the restore runs after the save's server state is
-// back). A save not seen in this run (loaded from disk after a restart) keeps the table as it is.
+// the game without the mod; so the table is kept here instead, by the map and level time of the save: in memory, and in mw2coop\sndeq.txt for a save loaded
+// after the game was closed (Continue, a save from the menu). The restore runs from the first sound update after the save's server state is back
+// (0x23f079); until 2026-12-19 only the sound system's own restart (0x23bf51) was hooked, and a loaded checkpoint never got its equalizer back.
+// The file: "S <map> <level time> <lerp>" per save, newest last, then a "B <track> <entchannel> <band> <type> <gain> <freq> <q>" line per enabled band.
 typedef struct {
 	int used, time;
 	char map[64];
 	float lerp;
 	Band b[2][NCHAN][3];
 } Snap;
-static Snap snaps[12];
-static int snap_next;
+#define NSNAPS 32
+static Snap snaps[NSNAPS]; // a ring; the file holds them oldest first
+static int snap_next, snaps_read;
 
 static int level_time(void);
 static void current_map(char *out, int size)
@@ -1000,40 +1021,149 @@ static void current_map(char *out, int size)
 		out[0] = 0;
 }
 
+static int map_name_ok(const char *s)
+{
+	if (!*s)
+		return 0;
+	for (; *s; s++)
+		if (!(*s == '_' || (*s >= '0' && *s <= '9') || (*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z')))
+			return 0;
+	return 1;
+}
+
+static void snaps_path(char *out, int size)
+{
+	char dir[MAX_PATH];
+	DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+	while (n > 0 && dir[n - 1] != '\\')
+		n--;
+	dir[n] = 0;
+	snprintf(out, (size_t)size, "%smw2coop\\sndeq.txt", dir);
+}
+
+static void snaps_read_file(void)
+{
+	snaps_read = 1;
+	char path[MAX_PATH], line[256];
+	snaps_path(path, sizeof(path));
+	FILE *f = fopen(path, "r");
+	if (!f)
+		return;
+	Snap *cur = NULL;
+	int n = 0;
+	while (fgets(line, sizeof(line), f)) {
+		char map[64];
+		int time, t, c, k, type;
+		float lerp, gain, freq, q;
+		if (sscanf(line, "S %63s %d %f", map, &time, &lerp) == 3 && map_name_ok(map)) {
+			for (int i = 0; i < NSNAPS; i++) // (a file written before saves of the same map and time replaced each other)
+				if (snaps[i].used && snaps[i].time == time && strcmp(snaps[i].map, map) == 0)
+					snaps[i].used = 0;
+			cur = &snaps[snap_next];
+			snap_next = (snap_next + 1) % NSNAPS;
+			memset(cur, 0, sizeof(*cur));
+			cur->used = 1, cur->time = time, cur->lerp = clampf(lerp, 0, 1);
+			lstrcpynA(cur->map, map, sizeof(cur->map));
+			n++;
+		} else if (cur && sscanf(line, "B %d %d %d %d %f %f %f", &t, &c, &k, &type, &gain, &freq, &q) == 7 && t >= 0 && t < 2 && c >= 0 && c < NCHAN && k >= 0 &&
+			   k < 3 && type >= 0 && type <= 4) {
+			Band *band = &cur->b[t][c][k];
+			band->enabled = 1, band->type = type, band->gain = clampf(gain, -30, 30), band->freq = clampf(freq, 0, 20000), band->q = clampf(q, 0.01f, 100);
+		}
+	}
+	fclose(f);
+	log_printf("sndfx: %d saved games' equalizers read from %s", n, path);
+}
+
+static void snaps_write_file(void)
+{
+	char path[MAX_PATH], tmp[MAX_PATH + 8];
+	snaps_path(path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+	FILE *f = fopen(tmp, "w");
+	if (!f)
+		return;
+	for (int i = 0; i < NSNAPS; i++) {
+		const Snap *sn = &snaps[(snap_next + i) % NSNAPS];
+		if (!sn->used || !map_name_ok(sn->map))
+			continue;
+		fprintf(f, "S %s %d %.4f\n", sn->map, sn->time, sn->lerp);
+		for (int t = 0; t < 2; t++)
+			for (int c = 0; c < NCHAN; c++)
+				for (int k = 0; k < 3; k++)
+					if (sn->b[t][c][k].enabled)
+						fprintf(f, "B %d %d %d %d %g %g %g\n", t, c, k, sn->b[t][c][k].type, sn->b[t][c][k].gain, sn->b[t][c][k].freq, sn->b[t][c][k].q);
+	}
+	int ok = fclose(f) == 0;
+	if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) {
+		DeleteFileA(tmp);
+		log_printf("sndfx: the saved games' equalizers could not be written to %s", path);
+	}
+}
+
 static void eq_save_hook(void *memfile)
 {
 	(void)memfile;
+	if (!snaps_read)
+		snaps_read_file();
+	char map[64];
+	const int t = level_time();
+	current_map(map, sizeof(map));
+	for (int i = 0; i < NSNAPS; i++) // a save of the same map at the same level time (each level's first autosave, a session played again) takes the old one's place
+		if (snaps[i].used && snaps[i].time == t && strcmp(snaps[i].map, map) == 0)
+			snaps[i].used = 0;
 	Snap *s = &snaps[snap_next];
-	snap_next = (snap_next + 1) % (int)(sizeof(snaps) / sizeof(snaps[0]));
+	snap_next = (snap_next + 1) % NSNAPS;
 	s->used = 1;
-	s->time = level_time();
-	current_map(s->map, sizeof(s->map));
+	s->time = t;
+	lstrcpynA(s->map, map, sizeof(s->map));
 	s->lerp = eq_lerp;
 	memcpy(s->b, eqb, sizeof(eqb));
+	int bands = 0;
+	for (int t = 0; t < 2; t++)
+		for (int c = 0; c < NCHAN; c++)
+			for (int k = 0; k < 3; k++)
+				bands += eqb[t][c][k].enabled;
+	snaps_write_file();
+	log_printf("sndfx: the equalizer of a saved game kept (%s, level time %d, lerp %.2f, %d bands on)", s->map, s->time, s->lerp, bands);
 }
 
-static void eq_load_hook(void *memfile)
+static void eq_load(const char *how)
 {
-	(void)memfile;
+	if (!snaps_read)
+		snaps_read_file();
 	char map[64];
 	int t = level_time();
 	current_map(map, sizeof(map));
 	Snap *best = NULL;
-	for (int i = 0; i < (int)(sizeof(snaps) / sizeof(snaps[0])); i++) {
-		Snap *s = &snaps[i];
+	for (int i = 0; i < NSNAPS; i++) {
+		Snap *s = &snaps[(snap_next + i) % NSNAPS]; // (oldest first: of two at the same time, the newer wins)
 		// the save's own time, or a little before now: the restore runs from the first sound update after the load, a frame or two on
-		if (s->used && strcmp(s->map, map) == 0 && s->time <= t + 100 && t - s->time <= 3000 && (!best || s->time > best->time))
+		if (s->used && strcmp(s->map, map) == 0 && s->time <= t + 100 && t - s->time <= 3000 && (!best || s->time >= best->time))
 			best = s;
 	}
 	if (!best) {
-		log_printf("sndfx: a saved game of %s (level time %d) the equalizer was not kept for: left as it is", map, t);
+		log_printf("sndfx: %s: a saved game of %s (level time %d) the equalizer was not kept for: left as it is", how, map, t);
 		return;
 	}
 	eq_begin();
 	memcpy(eqb, best->b, sizeof(eqb));
 	eq_end();
 	eq_lerp = best->lerp;
-	log_printf("sndfx: the saved game's equalizer is back (%s, level time %d, lerp %.2f)", map, t, best->lerp);
+	int bands = 0;
+	for (int k = 0; k < 2 * NCHAN * 3; k++)
+		bands += (&eqb[0][0][0])[k].enabled;
+	log_printf("sndfx: %s: the saved game's equalizer is back (%s, level time %d, saved at %d, lerp %.2f, %d bands on)", how, map, t, best->time, best->lerp, bands);
+}
+static void eq_load_hook(void *memfile)
+{
+	(void)memfile;
+	eq_load("a saved game's load");
+}
+static void eq_restart_hook(void *memfile)
+{
+	(void)memfile;
+	eq_load("the sound system's restart");
 }
 
 // ----------------------------------------------------------------------------------------------------------------------------------------------- QA command
@@ -1057,9 +1187,9 @@ static void report_f(void)
 		for (int c = 0; c < NCHAN; c++)
 			for (int b = 0; b < 3; b++)
 				bands += eqb[t][c][b].enabled;
-	log_printf("sndfx report: engine hooked %d, reverb voice %p (%u ch), room %d, dry %.2f wet %.2f (reverb %s, eq %s), eq lerp %.2f, bands on %d; voices made %ld "
+	log_printf("sndfx report: engine hooked %d, reverb voice %p (%u ch in, %u out; back speakers %.1f dB), room %d, dry %.2f wet %.2f (reverb %s, eq %s), eq lerp %.2f, bands on %d; voices made %ld "
 		   "(with eq %ld, failed %ld), live %d (reverb sends %d, wet now %d); reverb in %.1f dB, out %.1f dB over %ld frames",
-		   xa_vt_orig != NULL, submix, submix_ch, e ? *(const int *)e : -1, e ? e[1] : 0, e ? e[4] : 0, reverb_enabled ? "on" : "off",
+		   xa_vt_orig != NULL, submix, submix_ch, submix_out, db(meter_rev_rear, meter_frames_rev), e ? *(const int *)e : -1, e ? e[1] : 0, e ? e[4] : 0, reverb_enabled ? "on" : "off",
 		   eq_enabled ? "on" : "off", eq_lerp, bands, voices_made, voices_fx, voices_failed, live, sends, wet, db(meter_rev_in, meter_frames_rev), db(meter_rev, meter_frames_rev),
 		   meter_frames_rev);
 	for (int c = 0; c < NCHAN; c++)
@@ -1074,7 +1204,7 @@ static void report_f(void)
 	master_peak = 0;
 	memset((void *)meter_in, 0, sizeof(meter_in));
 	memset((void *)meter_out, 0, sizeof(meter_out));
-	meter_rev = meter_rev_in = 0;
+	meter_rev = meter_rev_in = meter_rev_rear = 0;
 	meter_frames_rev = 0;
 }
 static cmd_function_t report_cmd = {NULL, "mw2coop_sndfx", NULL, NULL, report_f CMD_NODE_FLAG};
@@ -1129,8 +1259,9 @@ void sndfx_install(void)
 	n += hook_empty_call(REF_SND_EQRESET, (void *)eq_reset_hook, "SND_DisableEq (level reset)");
 	n += hook_empty_call(REF_SND_EQLERP, (void *)eq_lerp_hook, "SND_SetEqLerp");
 	n += hook_empty_call(REF_SND_EQSAVE, (void *)eq_save_hook, "SND_SaveEq");
-	n += hook_empty_call(REF_SND_EQLOAD, (void *)eq_load_hook, "SND_RestoreEq");
+	n += hook_empty_call(REF_SND_EQLOAD, (void *)eq_restart_hook, "SND_RestoreEq (the sound system's restart)");
+	n += hook_empty_call(REF_SND_EQLOAD2, (void *)eq_load_hook, "SND_RestoreEq (a saved game's load)");
 	game_add_command(&report_cmd);
-	log_printf("sndfx: reverb and equalizer hooked (%d of 16 calls); they come in with the next sound the game starts", n);
+	log_printf("sndfx: reverb and equalizer hooked (%d of 17 calls); they come in with the next sound the game starts", n);
 }
 #endif

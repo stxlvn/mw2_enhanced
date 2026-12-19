@@ -48,6 +48,10 @@
 //   invboard - (invasion, start "convoy", pair) the level waits for the players at the convoy Humvee, and ends once player 1 sits in it (fix)
 //   pitacc - (trainer, start "pit", pair) the Pit's accuracy counts the ammo of every player's primaries (fix)
 //   trainergate - (trainer, start "end", pair) player 1 leaves the Pit's yard while player 2 is inside: the main gate shuts only once both are through (co-op fix)
+//   sndsave  - (any level, pair; 64-bit) the reverb's fades (setReverb cave over 2 s, stoneroom over 3 s: src/sndfx.c logs how long each took) and a saved
+//              game's equalizer: bands on, the game saved, the bands off, the mission fails and the save loads (the log: "the saved game's equalizer is back").
+//              Two sessions, "Continue" from the save after the games were closed (mw2coop\sndeq.txt): the host's MW2COOP_HOST_CMDS "set mw2coop_snapkey
+//              <key>", in the second also "set mw2coop_snapload 1" and MW2COOP_QA_CMDS "set mw2coop_qa_phase loading" (as snapsave)
 //   gloatsync - (af_chase, start "gloat", pair) Endgame's gun monologue: when each of Shepherd's sounds starts and ends from his first line's start, when the animation starts, how far apart his lips are along it (lip sync); frames at the subtitles
 //   framesevery - (any level and start) a frame of both players (a composed one in split screen) every second for 40 s: mw2coop\shots\fe-<n>.bmp, with both players' positions in the report
 //   deadquote - (any level, split screen or pair) 12 s in the mission is failed (maps\_mw2coop::mission_failed): the death quote and the dead screen's mark
@@ -600,6 +604,9 @@ main()
 			break;
 		case "gloatsync":
 			gloatsync();
+			break;
+		case "sndsave":
+			sndsave();
 			break;
 		case "downboth":
 			downboth();
@@ -11820,4 +11827,56 @@ qa_gloat_shots()
 		wait_for_buffer_time_to_pass( level.qa_gloat_line, at );
 		thread qa_shot( "line" + int( at * 10 ) );
 	}
+}
+
+// sndsave (any level, network pair, the 64-bit game): src/sndfx.c's reverb fades and a saved game's equalizer. Each PC's sound is its own: the checks are
+// in each PC's log (src/sndfx.c), the script only drives the sound state the same way on both.
+sndsave()
+{
+	wait_intro();
+	if ( GetDvar( "mw2coop_qa_phase" ) != "loading" )
+	{
+		foreach ( player in level.players )	// (each PC hears its own player's: both get the same)
+			player SetReverb( "snd_enveffectsprio_level", "cave", 0.8, 0.6, 2 );
+		report( "sndsave: setReverb cave, dry 0.8 wet 0.6 over 2 s" );
+		wait 4;
+		foreach ( player in level.players )
+			player SetReverb( "snd_enveffectsprio_level", "stoneroom", 1, 0.2, 3 );
+		report( "sndsave: setReverb stoneroom, dry 1 wet 0.2 over 3 s" );
+		wait 5;
+		foreach ( player in level.players )
+		{
+			player seteqbands( "ambient", 0, "highshelf", -12, 2000, 1, "lowshelf", 3, 200, 1 );
+			player seteqbands( "voice", 1, "lowpass", 0, 1500, 0.7 );
+			player SetEqLerp( 0.25, 0 );
+		}
+		report( "sndsave: equalizer bands on (ambient 2 on track 0, voice 1 on track 1, lerp 0.25)" );
+		wait 1;
+	}
+	saveId = SaveGameNoCommit( "qasndsave", maps\_autosave::getDescription() );
+	wait 0.05;
+	if ( GetDvar( "mw2coop_qa_phase" ) == "loading" ) // (the loaded save's script VM goes on from here)
+	{
+		SetDvar( "mw2coop_qa_phase", "" );
+		report( "sndsave: the save is loaded, time " + GetTime() );
+		wait 25;	// (time for the console's mw2coop_sndfx reports, MW2COOP_QA_LATE)
+		report( "done" );
+		return;
+	}
+	CommitSave( saveId );
+	report( "sndsave: saved (" + saveId + "), time " + GetTime() );
+	wait 2;
+	foreach ( player in level.players )
+	{
+		player deactivateeq( 0 );
+		player deactivateeq( 1 );
+		player SetEqLerp( 1, 0 );
+	}
+	report( "sndsave: equalizer off" );
+	wait 2;
+	SetDvar( "mw2coop_qa_phase", "loading" );
+	report( "sndsave: failing the mission" );
+	level thread maps\_mw2coop::mission_failed();
+	wait 30;
+	report( "sndsave: no load 30 s after the mission failed" );
 }
