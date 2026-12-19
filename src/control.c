@@ -164,7 +164,8 @@ static const char *const synced_dvars[] = {"start", "mw2coop_god", "mw2coop_skil
 					   "mw2coop_saves", "mw2coop_looks_n", "mw2coop_looks_saved", "mw2coop_looks_hold", "mw2coop_looks_p1",
 					   "mw2coop_looks_p2", "mw2coop_looks_room", "mw2coop_looks_opened", "mw2coop_looks_net", "mw2coop_looks_mode", "mw2coop_looks_w",
 					   "mw2coop_looks_hands", "mw2coop_look_v0", "mw2coop_look_v1", // (the first-person hands' copies: maps\_mw2coop_looks::hands_for)
-					   "vision_set_current"}; // (the vision maps\_utility::set_vision_set set: the looks add-on's room shows the level's own while open)
+					   "vision_set_current", // (the vision maps\_utility::set_vision_set set: the looks add-on's room shows the level's own while open)
+					   "mw2coop_lang"}; // (the game's language for the scripts, set below in script_channel_poll)
 
 static void sync_dvar_flags(void)
 {
@@ -450,6 +451,28 @@ static void script_channel_poll(void)
 	netwatch_poll(); // the partner's silence and the games going apart (network co-op)
 	markers_poll();  // QA: the scenarios' questions about the drawn markers (markers.c)
 	deadquote_poll(); // a failed co-op mission's death quote on this PC's screen (deadquote.c)
+	// the game's language for the scripts: in a co-op session a script's GetDvar gives "" for loc_language (its flags: see synced_dvars), so its value goes into
+	// mw2coop_lang (6: Russian), which is in synced_dvars. Read by the Endgame fix maps\_mw2fix_af_chase::gloat_subtitle_b (a subtitle timed by the voice). Each
+	// PC's own: left out of the lockstep's state hash (netwatch.c, nw_private_dvar). Set again whenever it is not the language (a "set" sent while the game starts
+	// is lost)
+	{
+		static DWORD lang_tick;
+		static int lang_logged = -2;
+		dvar_t *lang = game_find_dvar("loc_language");
+		const int value = lang && (lang->type == DVAR_TYPE_INT || lang->type == DVAR_TYPE_ENUM) ? lang->current.integer : -1;
+		char want[16], have[32];
+		snprintf(want, sizeof(want), "%d", value);
+		const DWORD now = GetTickCount();
+		if (value >= 0 && (!game_dvar_raw("mw2coop_lang", have, sizeof(have)) || strcmp(have, want) != 0) && now - lang_tick >= 2000) {
+			lang_tick = now;
+			snprintf(v, sizeof(v), "set mw2coop_lang %d\n", value);
+			game_cbuf_addtext(v);
+			if (value != lang_logged) {
+				lang_logged = value;
+				log_printf("control: the game's language for the scripts: mw2coop_lang %d", value);
+			}
+		}
+	}
 	// a scenario asks both machines for a frame (mw2coop_qa_shot "<name>"): each saves its own. In the native split screen the frame is taken at Present (the composed
 	// picture of both halves: EndScene runs several times per frame there), as weaponfov.c does
 	if (game_dvar_raw("mw2coop_qa_shot", v, sizeof(v)) && v[0] && strcmp(v, last_shot) != 0) {

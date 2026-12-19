@@ -48,6 +48,7 @@
 //   invboard - (invasion, start "convoy", pair) the level waits for the players at the convoy Humvee, and ends once player 1 sits in it (fix)
 //   pitacc - (trainer, start "pit", pair) the Pit's accuracy counts the ammo of every player's primaries (fix)
 //   trainergate - (trainer, start "end", pair) player 1 leaves the Pit's yard while player 2 is inside: the main gate shuts only once both are through (co-op fix)
+//   gloatsync - (af_chase, start "gloat", pair) Endgame's gun monologue: when each of Shepherd's sounds starts and ends from his first line's start, when the animation starts, how far apart his lips are along it (lip sync); frames at the subtitles
 //   framesevery - (any level and start) a frame of both players (a composed one in split screen) every second for 40 s: mw2coop\shots\fe-<n>.bmp, with both players' positions in the report
 //   deadquote - (any level, split screen or pair) 12 s in the mission is failed (maps\_mw2coop::mission_failed): the death quote and the dead screen's mark
 //   downboth - (any level, split screen or pair; MW2COOP_PRE "set mw2coop_god 0;set mw2coop_qa downboth") both players take a lethal hit in one frame: the game downs one, spares the other for its buffer time; a second hit downs him too and the mission fails for both
@@ -596,6 +597,9 @@ main()
 			break;
 		case "trainergate":
 			trainergate();
+			break;
+		case "gloatsync":
+			gloatsync();
 			break;
 		case "downboth":
 			downboth();
@@ -11711,4 +11715,109 @@ trainergate()
 	wait 4;
 	check( abs( AngleClamp180( gate.angles[ 1 ] - yaw ) ) > 30, "trainergate: the gate shuts once player 2 is through too (yaw " + int( gate.angles[ 1 ] ) + ")" );
 	report( "done" );
+}
+
+// Endgame's gun monologue (af_chase, start "gloat"): when each sound at Shepherd starts and ends (play_sound_on_tag / play_sound_on_entity spawn a
+// script_origin at him and delete it at "sounddone"), when the scene fades in (its gun_monologue animation starts then: shepherd_gloats), and how far apart
+// his lips are from then on (the sum of the two sides: where his mouth moves; the animation does not turn his jaw), all from the start of his first line ("Five years ago...": the first sound at his jaw).
+// Frames at the subtitles' times. Owner, 2026-12-19: Shepherd's lips and the subtitles do not match his voice in the finale after the knife strike, "the gap grows".
+// (Shepherd is made a drone at the scene's start, convert_shepherd_to_drone: level.shepherd is read again each time.)
+gloatsync()
+{
+	if ( level.script != "af_chase" )
+		return;	// (the level it ends hands the scenario on to the next one)
+	level.mw2coop_no_follow = true;
+	foreach ( org in GetEntArray( "script_origin", "classname" ) )
+		org.mw2coop_qa_seen = true;
+	for ( t = 0; t < 30 && !isdefined( level.shepherd ); t += 0.05 )
+		wait 0.05;
+	if ( !isdefined( level.shepherd ) )
+	{
+		report( "FAIL gloatsync: no Shepherd" );
+		report( "done" );
+		return;
+	}
+	level.qa_gloat_line = undefined;
+	len = GetAnimLength( level.scr_anim[ "shepherd" ][ "gun_monologue" ] );
+	report( "gloatsync: Shepherd at " + GetTime() + ", the gun monologue is " + len + " s long, mw2coop_lang " + GetDvarInt( "mw2coop_lang" ) );
+	thread qa_gloat_sounds();
+	thread qa_gloat_shots();
+	flag_wait( "gloat_fade_in" );
+	fade = GetTime();
+	if ( !isdefined( level.qa_gloat_line ) )
+	{
+		report( "FAIL gloatsync: the fade-in came before the first line" );
+		report( "done" );
+		return;
+	}
+	report( "gloatsync: gloat_fade_in (the animation starts) at line +" + ( fade - level.qa_gloat_line ) + " ms" );
+	// the English line's end (9.89 s) + its sounddone + 2.1 s; before the fix 2.2 s in a network game (the line's sounddone came at once), 8.9 s with the Russian voice
+	check( fade - level.qa_gloat_line >= 11900 && fade - level.qa_gloat_line <= 12250, "gloatsync: the animation starts where the English line ends (line +12.0 s)" );
+	check( GetDvar( "mw2coop_lang" ) != "", "gloatsync: the DLL gave the scripts the game's language (mw2coop_lang " + GetDvar( "mw2coop_lang" ) + ")" );
+	values = "";
+	n = 0;
+	from = 0;
+	for ( t = 0; t < 14; t += 0.05 )
+	{
+		if ( n == 0 )
+			from = ( GetTime() - fade ) / 1000;
+		d = Distance( level.shepherd GetTagOrigin( "j_lip_top_le" ), level.shepherd GetTagOrigin( "j_lip_bot_le" ) ) + Distance( level.shepherd GetTagOrigin( "j_lip_top_ri" ), level.shepherd GetTagOrigin( "j_lip_bot_ri" ) );
+		values = values + " " + int( d * 50 );
+		n++;
+		if ( n == 20 )
+		{
+			report( "gloatsync: mouth from anim " + from + " s, every 0.05 s (lips apart, 1/100 units):" + values );
+			values = "";
+			n = 0;
+		}
+		wait 0.05;
+	}
+	if ( n )
+		report( "gloatsync: mouth from anim " + from + " s, every 0.05 s (lips apart, 1/100 units):" + values );
+	wait 12;
+	report( "done" );
+}
+
+qa_gloat_sounds()
+{
+	for ( t = 0; t < 80; t += 0.05 )
+	{
+		foreach ( org in GetEntArray( "script_origin", "classname" ) )
+		{
+			if ( isdefined( org.mw2coop_qa_seen ) )
+				continue;
+			org.mw2coop_qa_seen = true;
+			if ( Distance( org.origin, level.shepherd.origin ) < 120 )
+				thread qa_gloat_sound( org );
+		}
+		wait 0.05;
+	}
+}
+
+qa_gloat_sound( org )
+{
+	t0 = GetTime();
+	up = int( org.origin[ 2 ] - level.shepherd.origin[ 2 ] );
+	if ( !isdefined( level.qa_gloat_line ) && up > 40 )
+		level.qa_gloat_line = t0;	// the first line, at his jaw
+	org waittill( "death" );
+	report( "gloatsync: a sound at Shepherd (" + up + " above him) from line +" + ( t0 - level.qa_gloat_line ) + " to +" + ( GetTime() - level.qa_gloat_line ) + " ms (" + ( GetTime() - t0 ) + " ms)" );
+}
+
+// frames at the line's subtitles (+1 s: the first; +5.2 s: the Russian voice's second part; +8 s: the English one's) and at the next two lines
+qa_gloat_shots()
+{
+	while ( !isdefined( level.qa_gloat_line ) )
+		wait 0.05;
+	times = [];
+	times[ times.size ] = 1;
+	times[ times.size ] = 5.2;
+	times[ times.size ] = 8;
+	times[ times.size ] = 13.8;
+	times[ times.size ] = 23.6;
+	foreach ( at in times )
+	{
+		wait_for_buffer_time_to_pass( level.qa_gloat_line, at );
+		thread qa_shot( "line" + int( at * 10 ) );
+	}
 }

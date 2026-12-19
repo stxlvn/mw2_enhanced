@@ -1,0 +1,28 @@
+mw2coop fix for maps/af_chase_knife_fight_code.gsc (Endgame, Modern Warfare 2: the 64-bit Steam build and the 32-bit one). Hand-written.
+Loaded in single player too (nothing of the co-op in it: scripts/maps/_mw2fix_af_chase.gsc).
+
+Shepherd's gun monologue after he stabs Soap (scene_gun_monologue_dialogue). Owner, 2026-12-19: his lips and the subtitles do not match his
+voice, and the gap grows.
+
+1. The scene waited for the end of the first line ("Five years ago...": afchase_shp_fiveyearsago, play_sound_on_tag's "sounddone"), then
+   2.1 s more, and then faded in and started Shepherd's gun_monologue animation (shepherd_gloats: flag "gloat_fade_in"). The next two lines
+   start at fixed times from the scene's start (16.8 + 2.1 s and 26.5 + 2.1 s). So the animation's mouth fits those two lines only when the
+   first line is as long as the English voice: 9.89 s (its file in the Xbox 360 game's data, decoded). With the Russian voice (6.75 s) the
+   animation started 3.1 s early. In a network game the line's "sounddone" came 0.05-0.3 s after the line began (64 and 32 bits, QA
+   gloatsync 2026-12-19; the voice itself played on), and the animation started 9.7 s early: his mouth moved long before "Tomorrow there will be
+   no shortage of volunteers", and "I know you understand" came after the animation had ended. The scene now goes on where the English line
+   ends, whatever the voice: the line still plays (in a thread of its own), the scene waits from its own start.
+2. The line's second subtitle ("...and the world just watched": afchase_shp_fiveyearsago_b, the line's own sound at 1 % volume that only
+   carries the subtitle) came 7.5 s into the line, where the English voice says it (7.3 s). The Russian voice says it at 4.5 s, and the
+   subtitle came 3 s after it: maps\_mw2fix_af_chase::gloat_subtitle_b times it by the voice's language.
+@@@ subst scene_gun_monologue_dialogue
+level.shepherd delaythread( 7.5, ::play_sound_on_entity, "afchase_shp_fiveyearsago_b" );
+@@@ to
+level.shepherd thread maps\_mw2fix_af_chase::gloat_subtitle_b( start_time );
+@@@ end
+@@@ subst scene_gun_monologue_dialogue
+level.shepherd play_sound_on_tag( "afchase_shp_fiveyearsago", "J_Jaw" );
+@@@ to
+level.shepherd thread play_sound_on_tag( "afchase_shp_fiveyearsago", "J_Jaw" );
+	wait_for_buffer_time_to_pass( start_time, 5.7 + 9.95 );	// the English line's end (9.89 s) and its "sounddone" (a frame or so later)
+@@@ end

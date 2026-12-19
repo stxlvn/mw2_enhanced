@@ -160,9 +160,12 @@ static void nw_add_vec(const int *v, const char *file, int line)
 // Cliffhanger, 32 times, the airport's level change broke the link). The number decides nothing in the game.
 static uint32_t nw_getdvar_name_ret, nw_getdvar_value_ret; // the return addresses (rva) of GetDvar's two additions
 static int nw_skip_value;							   // the next value addition is left out (the main thread runs the scripts)
+// mw2coop_lang, the game's language (loc_language, which a co-op script cannot read; control.c sets it): the Endgame fix
+// maps\_mw2fix_af_chase::gloat_subtitle_b reads it to time a subtitle by the voice (2026-12-19). Two PCs with other languages play the same
+// game, and only a sound's start depends on it there.
 static int nw_private_dvar(const char *s)
 {
-	return s && strcmp(s, "mw2coop_cmd_n") == 0;
+	return s && (strcmp(s, "mw2coop_cmd_n") == 0 || strcmp(s, "mw2coop_lang") == 0);
 }
 static void (*nw_add_str_original)(const char *, const char *, int);
 static void nw_add_str(const char *s, const char *file, int line)
@@ -222,7 +225,7 @@ static void nw_rec_install(void)
 		nw_getdvar_name_ret = (uint32_t)(strs[getdvar] + 5 - base);
 		nw_getdvar_value_ret = (uint32_t)(strs[getdvar + 1] + 5 - base);
 	}
-	log_printf("netwatch: the request number mw2coop_cmd_n %s", getdvar_ok == 2 ? "is left out of the hash" : "is NOT left out of the hash (GetDvar's additions not found)");
+	log_printf("netwatch: the request number mw2coop_cmd_n and the language mw2coop_lang %s", getdvar_ok == 2 ? "are left out of the hash" : "are NOT left out of the hash (GetDvar's additions not found)");
 	if (!rec) {
 		log_printf("netwatch: detailed hash-addition recording is off ([native] netwatchrec=1 enables it)");
 		return;

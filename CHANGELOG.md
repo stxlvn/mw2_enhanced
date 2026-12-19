@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Endgame: Shepherd's gun monologue after he stabs Soap is in time with his voice again, and so are its subtitles** (owner, 2026-12-19: "Shepherd's lip sync does not match how the sound plays", "and the subtitles", "the gap grows"; an old bug, both builds, single player too). The scene waited for the end of his first line ("Five years ago...") and 2.1 s more, then faded in and started his animation, while his next two lines start at fixed times. The animation is made for the English line, 9.89 s long. In a network game the line's end came 0.05-0.3 s after it began (the voice itself played on), so the animation started 9.8 s early: the scene ran ahead of the words, and "I know you understand" came during Price's tackle, over another animation. With the Russian voice (6.75 s) it would start 3.1 s early even with the line's end on time. The scene now goes on where the English line ends, whatever the voice. The line's second subtitle ("...and the world just watched") came 3 s after the Russian voice said it: in the Russian game it now comes with the voice (the mod passes the game's language to the scripts as `mw2coop_lang`, which the network game's state check leaves out), in the other languages at the English time. Checked in network pairs on 64 and 32 bits (QA gloatsync): on both PCs the animation starts 12.0 s into the line (2.2 s before the fix), the second subtitle shows with the Russian voice (a frame at 5.2 s), no desync; "Tomorrow..." plays to its end although its end also comes 0.1 s after it starts (the voice channel's level, 64 bits).
+
 ## v1.8.1 (2026-12-19)
 
 The release notes: the changes since v1.8.0.
