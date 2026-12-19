@@ -180,6 +180,36 @@ resync's load and loaded checkpoint `dcburning_10600_net`; the two PCs ran diffe
 COOP_CLIENTDROP 10 s later. Fix (`saves.c` `fast_restart_cmd`): a network host's plain restart sends "mw2coop_retry restart" first, and a client whose
 `mw2coop_retry` is "load" follows it (`host_decision`). Not run in the game yet.
 
+## A pad's aim assist put the games apart (found and fixed 2026-12-19)
+
+The Enemy of My Enemy (boneyard) on 32 bits: every network pair went apart 1.3 to 16 s into the level, at another moment each time; v1.8.1 and v1.7.7 too. The
+first difference was always one actor: his health off by 1 (the bleed after a hit) or his position in the last bits. Both PCs had the same scripts, the same
+floating-point settings and the same animation trees.
+
+How it was found (a debug build, 32 bits): the seed of the game's random numbers around every step, then every draw with its callers (the first different draw was
+an actor's shot), then the shot's geometry (the actor in the same place, his muzzle up to 1.5 units off), then every calculation of an actor's bones: the host
+made more of them, after the step, called from the mod's DLL.
+
+Cause (`native.c`, `aim_targets_update`): the list of enemies for a pad's aim assist is made after each server step, outside the split screen only while the
+player's pad is in use (since v1.7.6), so on one PC of the pair. The check asks for the enemies' heads, and the server keeps the bones it worked out until the
+middle of its next step (`SV_ResetSkeletonCache`, after the scripts). At the start of the next step that PC used those kept bones where the other one worked them
+out anew. The test PC had a pad plugged in, which is why only some runs of other levels ever showed it.
+
+Fix: the pass leaves no trace (`pose_keep`, `pose_put_back`): the kept poses of all entities are put back as they were, and what the pass adds goes to memory of its
+own. If the addresses are not found on an unknown build, a co-op game gets no aim assist targets there.
+
+QA: `[native] aimtargets=2` on one PC only makes the pass run as if its pad were in use.
+
+Checked (network pairs on boneyard, `aimtargets=2` on the host only, the hash compared on the client in every run): 64-bit without the fix apart 2 of 2 (level
+times 6550 and 5800, and again after each checkpoint load), with it 0 of 3, about 56 s each; 32-bit with the fix 0 of 6 (25 and 40 s); iw4x-sp with it 0 of 2. The
+pass found its targets in all of them (up to 16). Before the fix, with the test PC's real pad, the 32-bit pair went apart on nearly every run, and 0 of 4 with
+`aimtargets=0`. Not explained: v1.5.0, which has no such pass outside the split screen, went apart once in two runs (level time 1350).
+
+QA note: a scenario name without a case in `_mw2coop_qa.gsc` loads that whole file (500 KB), and the 64-bit game then stops at boneyard's load with
+"Hunk_AllocateTempMemoryHigh: failed" in an error box behind the console: both logs just end. Use the scenario `none` to let a pair idle.
+
+Anything else that asks the server for bones between the steps on one PC alone would do the same: use `pose_keep` / `pose_put_back` around it.
+
 ## Open
 
 * (Done the same day: the records on the official 32-bit build and iw4x-sp too. 32-bit VAs: the int adder `0x47af10` at `0x4bfa01`, `0x4bfb4d`, `0x4bfb61`, `0x4bfb75` (the level step `0x4bf8b0`) and `0x5bfe44`, `0x5bfe58`, `0x5bfe6e` (G_RunFrameForEntity `0x5bfdb0`), the vector adder `0x422950` at `0x5bfe84`, `0x5bfe9a`, the string adder `0x42ecc0` at GetDvar's `0x4e4cd7`, `0x4e4ce7`; cdecl (value, file, line), the caller pops; the on-byte `0x1a93324` from the int adder's `cmp byte [abs32], 0`. iw4x-sp through the 159 table; `mw2coop_netqa_desync` changes player 1's health (+0x90) on 32 bits too.)

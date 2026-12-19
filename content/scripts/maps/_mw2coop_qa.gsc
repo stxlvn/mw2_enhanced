@@ -241,6 +241,8 @@ main()
 	maps\_mw2coop::state( "qa running" );	// let start points, regroup and weapon sync run
 	switch ( GetDvar( "mw2coop_qa" ) )
 	{
+		case "none":	// nothing: both PCs play the level on their own (a name without a case here loads this whole file: too much for the 64-bit game's script memory on boneyard)
+			break;
 		case "rngprobe":
 			rngprobe();
 			break;

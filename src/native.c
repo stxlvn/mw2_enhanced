@@ -149,6 +149,11 @@ static uint8_t *base;
 #define RVA_ENT_FLAGS XR(0x52c300) // the bit set of entities the snapshot transition flagged for the cleanup
 #define RVA_CLIENT_DOBJ XR(0x1fece0) // DObj *(int entity): the client's DObj table
 #define RVA_SERVER_DOBJ XR(0x1fee30)
+#define RVA_SV_SKEL_STAMP XR(0x19c386c) // the server's pose cache (pose_keep): the number of the current set of poses,
+#define RVA_SV_SKEL_POS XR(0x19c3870)   // the bytes of its memory in use
+#define RVA_SV_SKEL_START XR(0x19ada30) // and where that memory starts
+#define DOBJ_SKEL 0x18 // a DObj's pose: the bones done (bits), the number of the set (+0x78), the matrices (+0x80)
+#define DOBJ_SKEL_LEN 0x70
 #define RVA_ENT_INFO XR(0x234520) // the server's entity info of an entity
 #define RVA_SDOBJ_INFO XR(0x2968e0) // the first field of a DObj (the tree)
 #define RVA_DOBJ_CLRBIT XR(0x1fefa0)
@@ -227,6 +232,11 @@ static uint8_t *base;
 #define RVA_ENT_FLAGS XR(0x46b280)
 #define RVA_CLIENT_DOBJ XR(0xf3c70)
 #define RVA_SERVER_DOBJ XR(0x95740)
+#define RVA_SV_SKEL_STAMP XR(0x1721314)
+#define RVA_SV_SKEL_POS XR(0x1721318)
+#define RVA_SV_SKEL_START XR(0x1713338)
+#define DOBJ_SKEL 0x14 // (set +0x74, matrices +0x78)
+#define DOBJ_SKEL_LEN 0x68
 #define RVA_ENT_INFO XR(0xdd30)
 #define RVA_SDOBJ_INFO XR(0x3f4e0)
 #define RVA_DOBJ_CLRBIT XR(0x10f50)
@@ -8420,6 +8430,8 @@ static void svslice_now(void)
 // a pad that is only plugged in (never touched since it was found) does not count
 static int solo_aim_on(void)
 {
+	if (!native_active && pad_early && CFG_ONCE("aimtargets", 1) == 2) // (QA: as if a pad with its aim assist were in use; on one PC of a network pair the worst case)
+		return 1;
 	if (native_active || !pad_early || pad_dev[0] < 0 || !pads[0].active || !pads[0].used_at)
 		return 0;
 	padopts_t o;
@@ -10631,6 +10643,71 @@ static void aim_for_client32(int c, uint8_t *ent)
 }
 #define AIM_FOR_CLIENT32(c, ent) aim_for_client32(c, ent)
 #endif
+// The server's poses, kept as they are around the aim targets' pass (boneyard, 2026-12-19: the games of a network pair went apart in the first seconds on 32 bits).
+// The server works out a model's bones when something asks for them and keeps them until the middle of its next step (SV_ResetSkeletonCache, after the scripts:
+// rva 0x2318f0, 32 bits 0xae360). The check asks for the enemies' heads and traces to them, after the step and only on the PC whose player has a pad in use: at
+// the start of the next step that PC took those older bones where the other one worked them out anew, so a soldier's muzzle lay a little off, his next shot drew
+// other random numbers, and from there everything differed. So the pass leaves no trace: the poses of all entities are put back as they were, and what it adds
+// goes to memory of its own. The stamp must stay the engine's (poses already there are used and completed in place, only bones that are not marked done after).
+#define POSE_MEM 0x80000 // (the engine's size; past 0x7fff0 bytes in use it starts a new set, which would overwrite the kept ones: the pass stops long before)
+static struct {
+	uint8_t *dobj;
+	uint8_t skel[DOBJ_SKEL_LEN];
+} pose_kept[2048];
+static int pose_kept_n;
+static struct {
+	int stamp, pos;
+	uint8_t *start;
+} pose_was;
+static int pose_keep(int entities)
+{
+	static __attribute__((aligned(16))) uint8_t mem[POSE_MEM + 16];
+	static int known = -1;
+	if (known < 0) {
+#ifdef _WIN64
+		known = addr_resolved(0x1fee30) && addr_resolved(0x19c386c) && addr_resolved(0x19c3870) && addr_resolved(0x19ada30);
+#else
+		known = addr_resolved(0x95740) && addr_resolved(0x1721314) && addr_resolved(0x1721318) && addr_resolved(0x1713338);
+#endif
+		if (!known)
+			log_printf("native: aim targets: the server's pose cache was not found on this build: no aim assist targets outside the split screen in a co-op game");
+	}
+	if (!known)
+		return 0;
+	uint8_t *(*server_dobj)(int) = (uint8_t * (*)(int))(base + RVA_SERVER_DOBJ);
+	pose_kept_n = 0;
+	for (int i = 0; i < entities && i < 2048; i++) {
+		uint8_t *d = server_dobj(i);
+		if (!d)
+			continue;
+		pose_kept[pose_kept_n].dobj = d;
+		memcpy(pose_kept[pose_kept_n++].skel, d + DOBJ_SKEL, DOBJ_SKEL_LEN);
+	}
+	pose_was.stamp = *(int *)(base + RVA_SV_SKEL_STAMP);
+	pose_was.pos = *(int *)(base + RVA_SV_SKEL_POS);
+	pose_was.start = *(uint8_t **)(base + RVA_SV_SKEL_START);
+	*(uint8_t **)(base + RVA_SV_SKEL_START) = mem;
+	*(int *)(base + RVA_SV_SKEL_POS) = 0;
+	return 1;
+}
+static int pose_room(void)
+{
+	return *(const int *)(base + RVA_SV_SKEL_POS) < POSE_MEM * 3 / 4;
+}
+static void pose_put_back(void)
+{
+	static int told;
+	if (*(int *)(base + RVA_SV_SKEL_STAMP) != pose_was.stamp && !told) {
+		told = 1;
+		log_printf("native: aim targets: the pass filled the pose memory: a network game may go apart");
+	}
+	for (int i = 0; i < pose_kept_n; i++)
+		if (memcmp(pose_kept[i].dobj + DOBJ_SKEL, pose_kept[i].skel, DOBJ_SKEL_LEN) != 0)
+			memcpy(pose_kept[i].dobj + DOBJ_SKEL, pose_kept[i].skel, DOBJ_SKEL_LEN);
+	*(int *)(base + RVA_SV_SKEL_STAMP) = pose_was.stamp;
+	*(int *)(base + RVA_SV_SKEL_POS) = pose_was.pos;
+	*(uint8_t **)(base + RVA_SV_SKEL_START) = pose_was.start;
+}
 static void aim_targets_update(void)
 {
 #ifndef _WIN64
@@ -10662,6 +10739,10 @@ static void aim_targets_update(void)
 		coop_at = GetTickCount();
 		coop = native_active || (game_dvar_raw("coop", v, sizeof(v)) && v[0] == '1');
 	}
+	// (both views of a split screen are one game: nothing to keep equal there)
+	const int kept = !native_active && pose_keep(count);
+	if (!native_active && !kept && coop)
+		return;
 	int clients = 0;
 	while (clients < (coop ? 2 : 1)) {
 		const uint8_t *pe = base + RVA_GENTITIES + (size_t)clients * GENT_SIZE;
@@ -10675,7 +10756,7 @@ static void aim_targets_update(void)
 	// 32 bits: the per-client check takes the gentity in EAX and the client on the stack
 #define for_client(c, ent) AIM_FOR_CLIENT32(c, ent)
 #endif
-	for (int i = 0; i < count; i++) {
+	for (int i = 0; i < count && (!kept || pose_room()); i++) {
 		uint8_t *ent = base + RVA_GENTITIES + (size_t)i * GENT_SIZE;
 		// Most slots are empty or are not actors. Do not fetch their sentient pointer until these
 		// cheap byte checks pass; this loop scans the whole entity table after every server step.
@@ -10704,6 +10785,8 @@ static void aim_targets_update(void)
 		seen[i] = *flags & 0x180000u;
 		*flags = keep;
 	}
+	if (kept)
+		pose_put_back();
 	for (int c = 0; c < 2; c++) {
 		uint8_t *list = glob + c * 0x210c;
 		int n = *(int *)(list + 0xb00);
