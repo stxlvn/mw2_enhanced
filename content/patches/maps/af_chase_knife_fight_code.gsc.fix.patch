@@ -15,6 +15,9 @@ voice, and the gap grows.
 2. The line's second subtitle ("...and the world just watched": afchase_shp_fiveyearsago_b, the line's own sound at 1 % volume that only
    carries the subtitle) came 7.5 s into the line, where the English voice says it (7.3 s). The Russian voice says it at 4.5 s, and the
    subtitle came 3 s after it: maps\_mw2fix_af_chase::gloat_subtitle_b times it by the voice's language.
+
+The knife pull (player_pulls_out_knife): presses of Use quicker than the scene's 0.05 s steps ran together into one, so a fast hand pulled slower and died. 2026-12-19,
+Steam reports. Each press counts now: maps\_mw2fix_af_chase::pull_count_commands.
 @@@ subst scene_gun_monologue_dialogue
 level.shepherd delaythread( 7.5, ::play_sound_on_entity, "afchase_shp_fiveyearsago_b" );
 @@@ to
@@ -25,4 +28,15 @@ level.shepherd play_sound_on_tag( "afchase_shp_fiveyearsago", "J_Jaw" );
 @@@ to
 level.shepherd thread play_sound_on_tag( "afchase_shp_fiveyearsago", "J_Jaw" );
 	wait_for_buffer_time_to_pass( start_time, 5.7 + 9.95 );	// the English line's end (9.89 s) and its "sounddone" (a frame or so later)
+@@@ end
+@@@ subst player_pulls_out_knife
+occumulator thread occumulate_player_use_presses( self );
+@@@ to
+occumulator thread occumulate_player_use_presses( self );
+	occumulator thread maps\_mw2fix_af_chase::pull_count_commands();
+@@@ end
+@@@ subst player_pulls_out_knife
+if ( is_pressed && !was_pressed )
+@@@ to
+if ( occumulator maps\_mw2fix_af_chase::pull_new_press( is_pressed && !was_pressed ) )
 @@@ end

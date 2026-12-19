@@ -52,6 +52,12 @@
 //              game's equalizer: bands on, the game saved, the bands off, the mission fails and the save loads (the log: "the saved game's equalizer is back").
 //              Two sessions, "Continue" from the save after the games were closed (mw2coop\sndeq.txt): the host's MW2COOP_HOST_CMDS "set mw2coop_snapkey
 //              <key>", in the second also "set mw2coop_snapload 1" and MW2COOP_QA_CMDS "set mw2coop_qa_phase loading" (as snapsave)
+//   rotors   - (any level with a helicopter; trainer, dcburning start "heliride2") each kind of helicopter once: how far its rotor joints turn, and frames from
+//              below, the side and above: are the blades there (64 bits: src/matfix.c)?
+//   sights   - (Estate: the TAR-21 with the red dot; boneyard, airport: the F2000; mw2coop_qa_weapons: others the level has) player 1 aims it: is the sight's mark there (64 bits: src/matfix.c)?
+//              frames sight-<weapon>
+//   knifemash - (ending, start "pullout", pair) player 1 pulls the knife with presses quicker than a script's step (40 ms down, 15 ms up): how many the scene
+//              counts and how long each pull takes; knifehold: he only holds the key (one press, the knife must not come out)
 //   gloatsync - (af_chase, start "gloat", pair) Endgame's gun monologue: when each of Shepherd's sounds starts and ends from his first line's start, when the animation starts, how far apart his lips are along it (lip sync); frames at the subtitles
 //   framesevery - (any level and start) a frame of both players (a composed one in split screen) every second for 40 s: mw2coop\shots\fe-<n>.bmp, with both players' positions in the report
 //   deadquote - (any level, split screen or pair) 12 s in the mission is failed (maps\_mw2coop::mission_failed): the death quote and the dead screen's mark
@@ -852,6 +858,16 @@ main()
 			break;
 		case "pricecell":
 			pricecell();
+			break;
+		case "knifemash":	// start point pullout
+		case "knifehold":
+			knifemash();
+			break;
+		case "sights":
+			sights();
+			break;
+		case "rotors":
+			rotors();
 			break;
 		case "heliview":
 			heliview();
@@ -8234,6 +8250,151 @@ overlap_watch()
 			qa_shot( "ov-" + shots );
 		}
 	}
+}
+
+// knifemash / knifehold (ending, start "pullout"): maps\_mw2fix_af_chase::pull_new_press. The presses are real ones (control.c, mash_thread), by player 1.
+knifemash()
+{
+	hold = GetDvar( "mw2coop_qa" ) == "knifehold";
+	for ( t = 0; t < 60 && !flag( "player_uses_knife" ); t += 0.5 )	// the press that starts the pull, when the scene asks for it
+	{
+		if ( flag( "focused_on_knife" ) || t > 6 )
+			press( level.player, "activate", 60 );
+		wait 0.2;
+	}
+	check( flag( "player_uses_knife" ), "the knife scene asks for the pull" );
+	for ( pull = 1; pull <= 2; pull++ )
+	{
+		for ( t = 0; t < 20 && !isdefined( level.occumulator ); t += 0.05 )
+			wait 0.05;
+		if ( !isdefined( level.occumulator ) )
+		{
+			check( false, "pull " + pull + " begins" );
+			break;
+		}
+		record = level.occumulator;
+		start = GetTime();
+		wait 0.5;
+		if ( hold )
+		{
+			press( level.player, "activate", 4000 );
+			for ( t = 0; t < 4; t += 0.05 )
+				wait 0.05;
+			check( isdefined( level.occumulator ) && level.occumulator == record, "pull " + pull + ": holding the key does not pull the knife out" );
+			if ( isdefined( record.use_counted ) )
+				check( record.use_counted == 1, "pull " + pull + ": a held key is one press (" + record.use_seen + " seen, " + record.use_commands + " commands, " + record.use_counted + " counted)" );
+			break;
+		}
+		level.mw2coop_qa_presses = 100 * pull;
+		SetDvar( "mw2coop_qa_press", "1 activate 40 " + level.mw2coop_qa_presses + " 15 100" );	// 5.5 s of presses
+		for ( t = 0; t < 12 && isdefined( level.occumulator ) && level.occumulator == record && !flag( "missionfailed" ); t += 0.05 )
+			wait 0.05;
+		text = "pull " + pull + " took " + ( GetTime() - start ) + " ms";
+		if ( isdefined( record.use_counted ) )
+			text += " (" + record.use_seen + " presses seen by the scene, " + record.use_commands + " key commands, " + record.use_counted + " counted)";
+		out = !isdefined( level.occumulator ) || level.occumulator != record;
+		check( out && !flag( "missionfailed" ) && GetTime() - start < 8000, text );
+		if ( !out || flag( "missionfailed" ) )
+			break;
+	}
+	report( "done" );
+}
+
+// sights (Estate, boneyard, airport): player 1 takes each weapon (mw2coop_qa_weapons, the level must have them) and aims with the real key; frames sight-<weapon>.
+sights()
+{
+	wait 6;
+	level.player EnableInvulnerability();
+	names = GetDvar( "mw2coop_qa_weapons" );
+	if ( names == "" )
+	{
+		names = "tavor_mars"; // (Estate)
+		if ( level.script == "airport" || level.script == "boneyard" || level.script == "ending" )
+			names = "fn2000"; // (the F2000 with its own sight)
+	}
+	foreach ( weapon in StrTok( names, " " ) )
+	{
+		level.player TakeAllWeapons();
+		level.player GiveWeapon( weapon );
+		level.player SwitchToWeaponImmediate( weapon );
+		wait 2.5;
+		press( level.player, "speed_throw", 2500 );
+		wait 1.2;
+		ads = level.player PlayerAds();
+		check( level.player GetCurrentWeapon() == weapon && ads > 0.95, "sights: " + level.player GetCurrentWeapon() + " aimed (" + ads + ")" );
+		qa_shot( "sight-" + weapon );
+		wait 2;
+	}
+	report( "done" );
+}
+
+// rotors (any level with a helicopter): do the rotor blades turn and show (Steam report 738188080312285293, owner: S.S.D.D.)? Each kind of helicopter once:
+// how far the rotor joints turn in 0.05 s steps, and frames from below, from the side and from above (player 1 is the camera).
+rotors()
+{
+	wait 2;
+	cam = Spawn( "script_origin", level.player.origin );
+	level.player DisableWeapons();
+	level.player EnableInvulnerability();
+	seen = [];
+	n = 0;
+	for ( t = 0; t < 45 && n < 4; t += 0.5 )
+	{
+		foreach ( v in Vehicle_GetArray() )
+		{
+			if ( !isdefined( v ) || !isdefined( v.vehicletype ) || isdefined( seen[ v.model ] ) )
+				continue;
+			if ( !isdefined( level.helicopter_list[ v.vehicletype ] ) )
+				continue;
+			seen[ v.model ] = true;
+			n++;
+			rotor_look( v, cam, n );
+		}
+		wait 0.5;
+	}
+	check( n > 0, "a helicopter was there (" + n + ")" );
+	report( "done" );
+}
+
+rotor_look( v, cam, n )
+{
+	report( "rotors " + n + ": " + v.model + " type " + v.vehicletype + ", drive anim " + isdefined( level.vehicle_DriveIdle[ v.model ] ) + ", at " + v.origin );
+	foreach ( tag in StrTok( "main_rotor_jnt tail_rotor_jnt", " " ) )
+	{
+		a = v GetTagAngles( tag );
+		if ( !isdefined( a ) )
+			continue;
+		text = "rotors " + n + ": " + tag;
+		for ( i = 0; i < 6; i++ )
+		{
+			text += " " + int( v GetTagAngles( tag )[ 1 ] - v.angles[ 1 ] );
+			wait 0.05;
+		}
+		report( text );
+	}
+	level.player PlayerLinkToAbsolute( cam );
+	offs = [];
+	offs[ 0 ] = ( 260, 160, 20 );
+	offs[ 1 ] = ( 0, 520, 190 );
+	offs[ 2 ] = ( -200, 200, 520 );
+	foreach ( i, o in offs )
+	{
+		if ( !isdefined( v ) )
+			return;
+		for ( k = 0; k < 14; k++ )
+		{
+			if ( !isdefined( v ) )
+				return;
+			look = v.origin + ( 0, 0, 100 );
+			at = v.origin + AnglesToForward( v.angles ) * o[ 0 ] + AnglesToRight( v.angles ) * o[ 1 ] + ( 0, 0, o[ 2 ] );
+			cam.origin = at - ( 0, 0, 60 );
+			cam.angles = VectorToAngles( look - at );
+			if ( k == 6 )
+				SetDvar( "mw2coop_qa_shot", level.script + "-" + level.start_point + "-rotor" + n + "-" + i );
+			wait 0.05;
+		}
+	}
+	level.player Unlink();
 }
 
 qa_shot( label )

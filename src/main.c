@@ -52,6 +52,7 @@
 #include "looks.h"
 #include "scripts.h"
 #include "ping.h"
+#include "matfix.h"
 #include "sndfx.h"
 #include "sndpos.h"
 
@@ -140,6 +141,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		fov_install();
 	cinema_install(); // (the cinematic look: the hook on the game's film constants, src/cinema.c)
 		sndfx_install(); // (the reverb and the equalizer the 64-bit build lost: src/sndfx.c)
+		matfix_install(); // (the Black Hawk's rotors, invisible in the 64-bit build: src/matfix.c)
 		sndpos_install(); // (the music goes on from a saved game's position: src/sndpos.c)
 		addr_scratch_check("after fov_install");
 		devices_install();

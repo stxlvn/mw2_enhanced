@@ -230,14 +230,15 @@ static void bind_f(void)
 	log_printf("control: binding %s (%d)", name, index);
 #else
 	// The 32-bit game has the buttons as console commands ("+activate <key> [time]" / "-activate <key>", the kbutton
-	// handlers 0x578340 / 0x5783e0 read the key number from the first argument): the same press with the QA key.
+	// handlers 0x578340 / 0x5783e0 read the key number from the first argument): the same press with the QA key. The second argument, the time, is
+	// there as in a key's own press: a script's NotifyOnPlayerCommand hears the command without its last two arguments (native.c, pad_binding).
 	char cmd[64];
 	const char *name = game_cmd_argv(1);
 	if (name[0] != '+' && name[0] != '-') {
 		log_printf("control: no binding '%s'", name);
 		return;
 	}
-	snprintf(cmd, sizeof(cmd), "%s %d\n", name, QA_KEY);
+	snprintf(cmd, sizeof(cmd), "%s %d %lu\n", name, QA_KEY, (unsigned long)GetTickCount());
 	game_cbuf_addtext(cmd);
 	log_printf("control: binding %s", name);
 #endif
@@ -271,6 +272,7 @@ static cmd_function_t dbg_ai_cmd = {NULL, "dbg_ai", NULL, NULL, dbg_ai_f CMD_NOD
 // A QA scenario asks for a press with mw2coop_qa_press "<player 1|2> <button> <ms> <n>" (button
 // without the +, n counts the presses). Both machines run the scenario; the one whose own player
 // it is (the host plays player 1) holds the button down for ms (checked every 250 ms).
+// "<player 1|2> <button> <ms> <n> <gap> <count>": count presses of ms, gap ms between them (quicker than a script's 50 ms steps: QA knifemash).
 #define MAX_HELD 8
 static char press_last[96];
 static char held_name[MAX_HELD][32];
@@ -286,6 +288,27 @@ static DWORD WINAPI tap_thread(LPVOID arg)
 	Sleep((DWORD)ms);
 	snprintf(cmd, sizeof(cmd), "mw2coop_bind -%s\n", name);
 	game_cbuf_addtext(cmd);
+	return 0;
+}
+
+// "<button> <ms> <gap> <count>"
+static DWORD WINAPI mash_thread(LPVOID arg)
+{
+	static char text[64];
+	char name[32], cmd[64];
+	int ms, gap, count;
+	lstrcpynA(text, (const char *)arg, sizeof(text));
+	if (sscanf(text, "%31s %d %d %d", name, &ms, &gap, &count) != 4)
+		return 0;
+	for (int i = 0; i < count; i++) {
+		snprintf(cmd, sizeof(cmd), "mw2coop_bind +%s\n", name);
+		game_cbuf_addtext(cmd);
+		Sleep((DWORD)ms);
+		snprintf(cmd, sizeof(cmd), "mw2coop_bind -%s\n", name);
+		game_cbuf_addtext(cmd);
+		Sleep((DWORD)gap);
+	}
+	log_printf("control: mashed %s: %d presses of %d ms, %d ms between them", name, count, ms, gap);
 	return 0;
 }
 
@@ -309,6 +332,13 @@ static void press_poll(void)
 	// (split screen: both players are here and the party is reset; player 1's presses are the keyboard's, player 2's go through his pad's QA file)
 	if (native_split_active() ? player != 1 : player != (game_peek(RVA_PARTY_IS_HOST, 1) ? 1 : 2))
 		return;
+	int gap, count;
+	if (sscanf(v, "%*d %*s %*d %*d %d %d", &gap, &count) == 2) {
+		static char mash[64];
+		snprintf(mash, sizeof(mash), "%s %d %d %d", name, ms, gap, count);
+		CloseHandle(CreateThread(NULL, 0, mash_thread, mash, 0, NULL));
+		return;
+	}
 	if (ms > 0 && ms < 250) { // a click shorter than this poll's step (a mouse click is about 100 ms): its own thread lets it go
 		static char tap_name[4][32];
 		static int tap_next;
