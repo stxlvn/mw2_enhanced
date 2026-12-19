@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## v1.8.2 (2026-12-19)
+
+The release notes: the changes since v1.8.1.
+
+- **Network co-op: the two games no longer go out of sync when one player uses a gamepad** (all builds; the fault came with v1.7.6). The pad's aim assist left a trace in the game's state on that player's PC only, and from a soldier's next shot on the two games differed. Worst on The Enemy of My Enemy.
+- **64-bit game: the Black Hawk has its rotor blades again.**
+- **Endgame: the knife comes out however fast Use is pressed**, and Shepherd's gun monologue and its subtitles are in time with his voice again (both builds, single player too).
+- **64-bit game: a loaded checkpoint gets its sound filter back** (the 1.8.1 notes said so too early), the reverb fades at the level's own speed, and on 5.1 speakers it comes out of all of them.
+- **S.S.D.D. co-op: the "pick up a rifle" objective points at the table again** when player 2 took his rifle first.
+
+Every change since v1.8.1 in detail:
+
 - **Network co-op: the games no longer go apart when one player uses a gamepad** (both builds and iw4x-sp, since v1.7.6; owner, 2026-12-19: "Fix it"). With a pad in use, its aim assist asks the game for the enemies' heads after every step. The game keeps the bone positions it worked out for that until the middle of its next step, so the PC with the pad began each step with older positions than the other PC: a soldier's muzzle lay a little off, his next shot drew other random numbers, and from there the two games differed ("the games differ", then a checkpoint load on both PCs). Now the aim assist leaves nothing behind in the game's state, and works as before. Found on The Enemy of My Enemy, where soldiers shoot from the first second: in network pairs it went apart within the first 1.3 to 16 s on nearly every run; by the code any level can be hit. Checked on this mission with the aim assist forced on for the host only: 64-bit pairs went apart 2 of 2 times without the fix and 0 of 3 with it (about a minute each), the 32-bit game 0 of 6 with it, iw4x-sp 0 of 2; the aim assist finds its targets as before.
 - **QA:** `[native] aimtargets=2` makes the aim assist's pass run without a pad (on one PC of a pair); the scenario `none` lets both PCs play the level on their own.
 - **64-bit game: the Black Hawk has its rotor blades again** (owner, 2026-12-19, with a screenshot: "there are several helicopters that are fine, but one has this problem"; also [on Steam](https://steamcommunity.com/app/10180/discussions/0/738188080312285293/)). In the 64-bit game's files about every tenth model surface has its texture coordinates a whole texture away from where the 32-bit game has them. Most materials repeat their texture, so it does not show; the Black Hawk's rotor material does not, and its turning rotors, main and tail, took the texture's transparent edge: no blades in S.S.D.D., Of Their Own Accord and wherever else it flies. The Apache's and the Little Bird's repeat. As a model loads, the mod moves such surfaces back onto their texture (`src/matfix.c`). Checked in 64-bit network pairs: S.S.D.D.'s Black Hawk has the same blades as in the 32-bit game, and they are there over Washington too. The same shift on a few small things (a lamp, a far wall clock, a bathroom scale in Loose Ends, a shower head in the Gulag, a hedge) is put right the same way; those were not looked at in the game.
