@@ -101,6 +101,14 @@ mw2coop patch for maps/trainer.gsc (S.S.D.D., Modern Warfare 2, 64-bit Steam bui
 	if ( maps\_mw2coop_trainer::everyone_has( level.gunPrimary ) )
 @@@ end
 
+   When one player took the rifle before Foley asks for it, the level's rifle is gone and the objective points at the one lying there now
+   (maps\_mw2coop_trainer::table_spot): with no entity setObjectiveState stopped with a script error and the objective had no place.
+@@@ replace
+		registerObjective( "obj_rifle", &"TRAINER_PICK_UP_A_RIFLE_FROM", getEnt( "range_rifle", "script_noteworthy" ) );
+@@@ with
+		registerObjective( "obj_rifle", &"TRAINER_PICK_UP_A_RIFLE_FROM", maps\_mw2coop_trainer::table_spot( "pickup_rifle", getEnt( "range_rifle", "script_noteworthy" ) ) );
+@@@ end
+
 @@@ replace
 	if ( !level.player HasWeapon( level.gunSidearm ) )
 @@@ with

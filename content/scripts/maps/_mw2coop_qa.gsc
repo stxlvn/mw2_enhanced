@@ -147,6 +147,8 @@
 //              he walks forward and the server sees his Use button, not the other player's
 //   pickups  - (trainer; start "", "frag" or "pit") each player takes his own weapons off the
 //              tables (looks at them, presses Use) and walks up to the frag box (Forward)
+//   pickupsearly - (trainer, start "", pair) player 2 takes the rifle off the table before Foley asks for it, player 1 his after: the rifle objective has a
+//              place and the drill goes on (maps\_mw2coop_trainer::table_spot; before: SCRIPT ERROR in setobjectivestate, the objective with no place)
 //   bay      - (trainer; a range start: "", timed_ads, bullet_penetration, frag) both players
 //              stand inside the sandbag bay and can move
 //   invertq  - (trainer, start "") the hip fire part: both get the range's rifle, player 1 faces the targets and each target
@@ -766,6 +768,9 @@ main()
 			break;
 		case "pickups":
 			pickups();
+			break;
+		case "pickupsearly":
+			pickupsearly();
 			break;
 		case "buttons":
 			buttons();
@@ -7728,6 +7733,46 @@ pickups()
 	wait 2;
 	pickup_table( "pickup_rifle", "m4_grunt", "rifle" );
 	for ( t = 0; t < 90 && !flag( "player_picked_up_rifle" ); t += 0.5 )
+		wait 0.5;
+	check( flag( "player_picked_up_rifle" ), "the drill goes on once both have rifles (" + t + " s)" );
+	report( "done" );
+}
+
+// pickupsearly (trainer, start "", pair): player 2 takes the rifle off the table before Foley asks for it (as he does when he touches it with empty hands:
+// his place in the sandbag bay is by the table), player 1 his own after the ask. Before 2026-12-19 the level's "pick up a rifle" objective pointed at the
+// taken rifle: SCRIPT ERROR in maps/trainer::setobjectivestate, and the objective was added with no place (the drill went on).
+pickupsearly()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	wait_intro();
+	flag_wait( "firing_range_initialized" );
+	level.mw2coop_no_follow = true;
+	for ( t = 0; t < 30 && !pickup_ready( "pickup_rifle" ); t += 0.5 )
+		wait 0.5;
+	check( pickup_ready( "pickup_rifle" ), "a rifle on the table" );
+	if ( !pickup_ready( "pickup_rifle" ) )
+	{
+		report( "done" );
+		return;
+	}
+	qa_use_take( level.player2, level.mw2coop_pickups[ "pickup_rifle" ], "m4_grunt" );
+	check( level.player2 HasWeapon( "m4_grunt" ) && !level.player HasWeapon( "m4_grunt" ), "player 2 takes the rifle, player 1 has none" );
+	check( !flag( "foley_anim_pickup_weapon" ), "Foley has not asked for the rifle yet" );
+	flag_wait( "foley_anim_pickup_weapon" );
+	wait 2;
+	obj = undefined;
+	if ( isdefined( level.objectives ) )
+		obj = level.objectives[ "obj_rifle" ];
+	check( isdefined( obj ) && isdefined( obj.entity ) && isdefined( obj.entity.origin ), "the rifle objective has a place" );
+	check( isdefined( obj ) && obj.added, "the rifle objective is added" );
+	if ( isdefined( obj ) && isdefined( obj.entity ) && isdefined( obj.entity.origin ) )
+		report( "pickupsearly: the objective at " + vec_int( obj.entity.origin ) + ", the table's rifle spot " + vec_int( level.mw2coop_pickup_spots[ "pickup_rifle" ] ) );
+	for ( t = 0; t < 10 && !pickup_ready( "pickup_rifle" ); t += 0.5 )
+		wait 0.5;
+	if ( pickup_ready( "pickup_rifle" ) )
+		qa_use_take( level.player, level.mw2coop_pickups[ "pickup_rifle" ], "m4_grunt" );
+	check( level.player HasWeapon( "m4_grunt" ), "player 1 takes his own rifle" );
+	for ( t = 0; t < 30 && !flag( "player_picked_up_rifle" ); t += 0.5 )
 		wait 0.5;
 	check( flag( "player_picked_up_rifle" ), "the drill goes on once both have rifles (" + t + " s)" );
 	report( "done" );

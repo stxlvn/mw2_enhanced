@@ -23,6 +23,9 @@ own_pickup( targetname, weapon, hidden_parts )
 	model = item.model;	// before the level makes it glow (glow() puts "_obj" on the model)
 	origin = item.origin;
 	angles = item.angles;
+	if ( !isdefined( level.mw2coop_pickup_spots ) )
+		level.mw2coop_pickup_spots = [];
+	level.mw2coop_pickup_spots[ targetname ] = origin;
 	respawns = 0;
 	for ( ;; )
 	{
@@ -59,6 +62,23 @@ own_pickup( targetname, weapon, hidden_parts )
 		maps\_mw2coop::state( "trainer: another " + weapon + " on the table (" + respawns + ")" );
 	}
 	level.mw2coop_pickups[ targetname ] = undefined;
+}
+
+// Where firing_range_hip_and_ads() points "pick up a rifle from the table": the level's rifle there (ent, getEnt "range_rifle" script_noteworthy), or, once a
+// player has taken that one, the place on the table where the other one lies (own_pickup). Player 2 standing by the table in the sandbag bay takes the rifle
+// the moment he touches it with empty hands; when that happened before Foley asks for it, the objective got no entity: setObjectiveState failed on its
+// origin (SCRIPT ERROR maps/trainer::setobjectivestate +0x24, in test runs and a player's log) and the objective was added with no place on the table.
+// (The drill itself went on: QA pickupsearly before the fix, 2026-12-19.)
+table_spot( targetname, ent )
+{
+	if ( isdefined( ent ) )
+		return ent;
+	spot = SpawnStruct();
+	if ( isdefined( level.mw2coop_pickup_spots ) && isdefined( level.mw2coop_pickup_spots[ targetname ] ) )
+		spot.origin = level.mw2coop_pickup_spots[ targetname ];
+	else
+		spot.origin = level.player.origin;
+	return spot;
 }
 
 // The parts firing_range_hip_and_ads() hides on the rifle on the table.
