@@ -4,7 +4,6 @@
 // game's own hints show them, src/padglyphs.c). While the room is open the level is held and its script time stands, so the script's hud elements could not
 // follow the choice; this drawing is this PC's alone, no game state (lockstep-safe in a network game: each PC draws its own player's menu).
 // After every cgame draw (native.c cg_draw_hook, main thread): in the split screen once for each player's view, in a network game once for this PC's player.
-#ifdef _WIN64
 #include <windows.h>
 #include <math.h>
 #include <stdint.h>
@@ -19,17 +18,28 @@
 #include "netwatch.h"
 #include "padglyphs.h"
 
+#ifdef _WIN64
 #define REF_TEXTDRAW 0xd2ce0	  // CL_DrawTextPhysical (text, max chars, font, x, y (the baseline), x scale, y scale, colour, style) (chat.c, markers.c)
 #define REF_PICDRAW 0x0cd20	  // R_AddCmdDrawStretchPic (x, y, w, h, s0, t0, s1, t1, colour, material): render command 8, 0x38 bytes (material at +8, x y w h
 				  // at +0x10, the texture's corners at +0x20, the colour packed at +0x30); NULL material: the default one
 #define REF_SCRPLACE 0xdaf10	  // ScreenPlacement *(int local client): realViewportPosition [6..7], realViewportSize [8..9] (the drawn view's own)
 #define REF_DB_FIND 0x0ef5d0	  // void *DB_FindXAssetHeader(int type, const char *name)
 #define REF_KEY_CATCHERS 0x533cb0 // local client 0's key catchers (0x10: a menu has the keys)
-#define ASSET_MATERIAL 5
-#define ASSET_FONT 24
 #define FONT_HEIGHT 8 // Font_s: name, pixelHeight, glyphCount, material, glowMaterial, glyphs
 #define FONT_COUNT 12
 #define FONT_GLYPHS 32
+#else // (the same functions and layouts, cdecl; chat.c has them too)
+#define REF_TEXTDRAW 0xb8a70
+#define REF_PICDRAW 0x10da70
+#define REF_SCRPLACE 0x48a30
+#define REF_DB_FIND 0x0f6f10
+#define REF_KEY_CATCHERS 0x525bb8
+#define FONT_HEIGHT 4
+#define FONT_COUNT 8
+#define FONT_GLYPHS 20
+#endif
+#define ASSET_MATERIAL 5
+#define ASSET_FONT 24
 #define GLYPH_SIZE 24 // Glyph: letter (u16, in the font's code page), x0 y0 (s8), dx (u8: the advance), ...
 #define STYLE_SHADOWED 3
 
@@ -101,8 +111,13 @@ static int load(void)
 		log_printf("looks: menu: the game's fonts were not found: no menu is drawn");
 		return 0;
 	}
-	// the picture command's first bytes (MOV RAX,[RSP+0x50]; MOV RCX,[rip+...]): on another build the panel is not drawn, the texts are
+	// the picture command's first bytes (MOV RAX,[RSP+0x50]; MOV RCX,[rip+...]; 32 bits: MOV EDX,[...]; PUSH ESI; PUSH EDI): on another build the panel is
+	// not drawn, the texts are
+#ifdef _WIN64
 	static const uint8_t head[] = {0x48, 0x8b, 0x44, 0x24, 0x50, 0x48, 0x8b, 0x0d};
+#else
+	static const uint8_t head[] = {0x8b, 0x15, 0x2c, 0xbf, 0xc8, 0x01, 0x56, 0x57};
+#endif
 	pics = memcmp(base + XR(REF_PICDRAW), head, sizeof(head)) == 0;
 	white = pics ? find_asset(ASSET_MATERIAL, "white") : NULL;
 	fade = pics ? find_asset(ASSET_MATERIAL, "gradient_fadein") : NULL;
@@ -435,4 +450,3 @@ void looks_menu_draw(void)
 		return;
 	looks_menu_draw_view(netwatch_this_pc_hosts() ? 0 : 1);
 }
-#endif

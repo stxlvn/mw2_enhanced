@@ -7,7 +7,7 @@ name: Nightly build
 # The DLSS archive (owner, 2026-12-03: "build the DLSS archive and publish it in the nightly too") is tools/make_dlss_archive.sh: the mod's
 # bridge to NVIDIA's DLSS, built with NVIDIA's DLSS SDK fetched here at a pinned commit; the SDK is only read by the build, never published.
 # The looks add-on archive (owner, 2026-12-16: "add the new add-on's build to the actions") is tools/make_looks_archive.sh: the character looks add-on's
-# data, mw2coop\looks\catalog.txt (its code is in winmm.dll), for the 64-bit game.
+# data, mw2coop\looks\catalog.txt (its code is in winmm.dll), for the 64-bit and the 32-bit game.
 # NOT done here: tools/check_patches.py (it needs the game's extracted scripts, which are not in this repo),
 # so a nightly can carry a patch that does not apply: run the check locally before relying on one.
 on:
@@ -120,7 +120,7 @@ jobs:
             echo "- \`mw2coop-${VERSION}.zip\`: the 64-bit (current Steam) game"
             echo "- \`mw2coop-${VERSION}-x86.zip\`: the older 32-bit game and the iw4x-sp client"
             echo "- \`mw2coop-dlss-${VERSION}.zip\`: DLSS for the 64-bit game (GeForce RTX), the mod's bridge \`mw2coop\\dlss\\mw2coop_dlss.dll\` of this build; NVIDIA's \`nvngx_dlss.dll\` is not in it (INSTALL-DLSS.txt inside says where to get it), NVIDIA's terms are in NOTICE-DLSS.txt"
-            echo "- \`mw2coop-looks-${VERSION}.zip\`: the character looks add-on for the 64-bit game (a fitting room at a mission's start: each player picks a head and a body from every character of the game, and the weapons), \`mw2coop\\looks\\catalog.txt\`; both PCs of a network game need it (INSTALL-LOOKS.txt inside)"
+            echo "- \`mw2coop-looks-${VERSION}.zip\`: the character looks add-on for the 64-bit and the 32-bit game, not for iw4x-sp (a fitting room at a mission's start: each player picks a head and a body from every character of the game, and the weapons), \`mw2coop\\looks\\catalog.txt\`; both PCs of a network game need it (INSTALL-LOOKS.txt inside)"
             echo
             echo "GitHub shows the SHA-256 of each archive next to it (no \`.sha256\` files: owner, 2026-12-16)."
             echo

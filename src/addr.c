@@ -614,7 +614,7 @@ static struct {
 	const uint8_t *at;
 	uint8_t orig[32];
 	int len;
-} own[16];
+} own[64]; // (the looks add-on's are 33 in the 32-bit game: src/looks.c)
 static volatile LONG own_n, own_closed;
 static SRWLOCK own_lock = SRWLOCK_INIT;
 

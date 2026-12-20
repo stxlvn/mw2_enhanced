@@ -30,7 +30,7 @@
 #using_animtree( "multiplayer" );
 
 // The split screen and network games alike (owner, 2026-12-15: "it must work in a network game too"). A network game runs it only when both PCs have
-// the add-on: it is part of the join fingerprint (src/modver.c "-looks"), so a partner without it (or a 32-bit one: src/looks.c is 64-bit only) is told
+// the add-on: it is part of the join fingerprint (src/modver.c "-looks"), so a partner without it (or an iw4x-sp client: src/looks.c is not for it) is told
 // so and does not join. Everything here is lockstep-safe: what it reads is the same on both PCs in the same frame.
 active()
 {

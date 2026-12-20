@@ -2,9 +2,10 @@
 // instead of the museum"), so that a level loads one head and one body (a few MB) instead of the 254 MB museum. Nothing of the game is shipped: the files are
 // made from the player's own zones and stay in mw2coop\looks\cache.
 //
-// The 64-bit zone file (observed, local report 2026-12-14-character-looks.md section 8.1): a 0x15-byte header ("IWffu100", version 0x114, 1, 8 bytes of
-// time), then one zlib stream: XFile {size, externalSize, blockSize[8]}, XAssetList (32 bytes, in TEMP), the XAsset array (16 bytes each, VIRTUAL), then the
-// assets as the game's Load_* functions read them. Alignment is in the blocks' memory only, not in the stream; TEMP is released after each asset. A pointer
+// The zone file (observed, local report 2026-12-14-character-looks.md section 8.1): a 0x15-byte header ("IWffu100", version 0x114, 1, 8 bytes of
+// time), then one zlib stream: XFile {size, externalSize, blockSize[8]}, XAssetList (32 bytes, 16 in the 32-bit game, in TEMP), the XAsset array (16 bytes
+// each, 8 in the 32-bit game, VIRTUAL), then the assets as the game's Load_* functions read them. The two games' zones differ in their pointers' size only
+// (and what follows from it: looks_assets.c), and the writer gives each game its own. Alignment is in the blocks' memory only, not in the stream; TEMP is released after each asset. A pointer
 // whose data follows is -1. Each asset is written once, in the order of what needs what; a later pointer to it is a stub of its type whose only field is the
 // name ",<name>", which DB_AddXAsset resolves to the asset already registered (rva 0xf0570: a name starting with ',' is looked up, not added).
 #include <windows.h>
@@ -19,7 +20,6 @@
 #include "looks.h"
 #include "looks_zone.h"
 
-#ifdef _WIN64
 static uint8_t *img(void)
 {
 	return (uint8_t *)GetModuleHandleA(NULL);
@@ -27,7 +27,11 @@ static uint8_t *img(void)
 
 // ---- where the game finds a zone: <base>\<folder><zone>.ff, the folder from rva 0x290a80 (its one caller at rva 0xf1810), "zone\<language>\" or
 // "zone\dlc\". The add-on's zones are in mw2coop\looks\cache.
+#ifdef _WIN64
 #define RVA_ZONE_DIR_CALL XR(0xf1810)
+#else
+#define RVA_ZONE_DIR_CALL XRA(0x18039c) // (the folder function 0x4f61c0 is given the file's name, "<zone>.ff")
+#endif
 #define CACHE_DIR "mw2coop\\looks\\cache\\"
 static const char *(*zone_dir_original)(const char *zone);
 static const char *zone_dir(const char *zone)
@@ -40,12 +44,20 @@ static const char *zone_dir(const char *zone)
 // ---- the images as their zone had them. In the 64-bit game a zone's image has no pixels (they come from main\iw_*.iwd): its loadDef is 16 bytes (the
 // format at +8, resourceSize 0 at +0xc), read into TEMP and handed to Load_Texture (rva 0x23db0, its one caller at rva 0xde846), which then changes the image
 // (its pointer to the loadDef, its card memory at +0x10 that it reads first, a flag at +0x1e). The image struct (0x28 bytes) and its loadDef are kept here
-// while the source zones load, by image name, for a written zone to give back.
+// while the source zones load, by image name, for a written zone to give back. The 32-bit game does the same (Load_Texture 0x520a10; its one call lies in the
+// code the exe checks itself, so the function is hooked): image 0x20 bytes, the name +0x1c, the category +6, its memory +0xc and +0x10.
+#ifdef _WIN64
 #define RVA_LOAD_TEXTURE_CALL XR(0xde846)
+#else
+#define RVA_LOAD_TEXTURE XRA(0x120a10)
+#endif
 #define LOADDEFS 16384
-static struct { uint64_t hash; uint8_t image[0x28], def[16]; } loaddef[LOADDEFS];
-static volatile LONG capturing;
+static struct { uint64_t hash; uint8_t image[IMAGE_SIZE], def[16]; } loaddef[LOADDEFS];
+static volatile LONG capturing, no_textures;
 static void (*load_texture_original)(void **texture, uint8_t *image);
+#ifndef _WIN64
+static volatile LONG skipped_textures;
+#endif
 
 static uint64_t name_hash(const char *s)
 {
@@ -58,19 +70,40 @@ static uint64_t name_hash(const char *s)
 static void load_texture(void **texture, uint8_t *image)
 {
 	if (capturing && texture && *texture && image) {
-		const char *name = *(const char **)(image + 0x20);
+		const char *name = *(const char **)(image + IMAGE_NAME);
 		if (name && !IsBadReadPtr(*texture, 16)) {
 			const uint64_t h = name_hash(name);
 			for (unsigned i = (unsigned)h % LOADDEFS, n = 0; n < LOADDEFS; i = (i + 1) % LOADDEFS, n++)
 				if (!loaddef[i].hash || loaddef[i].hash == h) {
 					loaddef[i].hash = h;
-					memcpy(loaddef[i].image, image, 0x28);
+					memcpy(loaddef[i].image, image, IMAGE_SIZE);
 					memcpy(loaddef[i].def, *texture, 16);
 					break;
 				}
 		}
 	}
+#ifndef _WIN64
+	// A source zone while the own zones are built: nothing is drawn from it, and its images (a level's: up to 900 MB in their .iwd files) beside the running
+	// level's would not fit the 32-bit game's address space. The image keeps no texture, the state Load_Texture itself gives when nothing is rendered.
+	// Water (category 5) has no file and stays the game's.
+	if (no_textures && texture && *texture && image && image[6] != 5 && !*(const uint32_t *)((const uint8_t *)*texture + 0xc)) {
+		memset(image, 0, 4);
+		memset(image + 0xc, 0, 8);
+		InterlockedIncrement(&skipped_textures);
+		return;
+	}
+#endif
 	load_texture_original(texture, image);
+}
+
+void looks_zone_textures(int on)
+{
+#ifndef _WIN64
+	if (on && skipped_textures)
+		log_printf("looks: %ld images of the source zone were left without a texture", skipped_textures);
+	InterlockedExchange(&skipped_textures, 0);
+#endif
+	InterlockedExchange(&no_textures, !on);
 }
 
 const uint8_t *looks_zone_loaddef(const char *image_name, const uint8_t **image)
@@ -97,7 +130,12 @@ void looks_zone_capture_reset(void)
 void looks_zone_install(void)
 {
 	int ok = hook_call(img() + RVA_ZONE_DIR_CALL, (void *)zone_dir, (void **)&zone_dir_original);
+#ifdef _WIN64
 	ok &= hook_call(img() + RVA_LOAD_TEXTURE_CALL, (void *)load_texture, (void **)&load_texture_original);
+#else
+	static const uint8_t head[] = {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8}; // push ebp; mov ebp, esp; and esp, -8
+	ok &= hook_function(img() + RVA_LOAD_TEXTURE, head, sizeof(head), (void *)load_texture, (void **)&load_texture_original);
+#endif
 	log_printf("looks: own zones %s (folder " CACHE_DIR ")", ok ? "can be loaded" : "could not be hooked");
 }
 
@@ -142,9 +180,10 @@ void zw_bytes(zw_t *z, const void *p, size_t n)
 		z->top[z->block] = z->pos[z->block];
 }
 
-void zw_u64(zw_t *z, uint64_t v)
+void zw_ptr(zw_t *z, int follows)
 {
-	zw_bytes(z, &v, 8);
+	const uintptr_t v = follows ? (uintptr_t)-1 : 0;
+	zw_bytes(z, &v, sizeof(v));
 }
 
 void zw_align(zw_t *z, unsigned a)
@@ -261,7 +300,11 @@ long long zw_save(zw_t *z, const char *path)
 }
 
 // ---- the build: a model and every asset it needs, read from memory (the source zone loaded), written as the game's loader reads them.
+#ifdef _WIN64
 #define RVA_SL_BUFFER XR(0x1466008) // char *: the script strings' memory, 16 bytes a string, its text at +4 (SL_GetStringOfSize, rva 0x21af60)
+#else
+#define RVA_SL_BUFFER XRA(0x128bd80)
+#endif
 #define T_PHYSPRESET 0
 #define T_PHYSCOLLMAP 1
 #define T_XMODELSURFS 3
@@ -394,28 +437,24 @@ long long looks_zone_build(int type, const char *name, const char *prefix, char 
 	looks_asset_deps(b, type, h);
 	zw_t *z = &b->z;
 	zw_push(z, 0); // XAssetList in TEMP
-	zw_align(z, 8);
-	struct {
-		int32_t strings, pad;
-		uint64_t string_list;
-		int32_t assets, pad2;
-		uint64_t asset_list;
-	} list = {b->nstr > 1 ? b->nstr : 0, 0, b->nstr > 1 ? (uint64_t)-1 : 0, b->ndep, 0, (uint64_t)-1};
+	zw_align(z, sizeof(void *));
+	struct { // (each count and type takes a pointer's size: zeros fill the 64-bit game's up)
+		uintptr_t strings, string_list, assets, asset_list;
+	} list = {b->nstr > 1 ? (uintptr_t)b->nstr : 0, b->nstr > 1 ? (uintptr_t)-1 : 0, (uintptr_t)b->ndep, (uintptr_t)-1};
 	zw_bytes(z, &list, sizeof(list));
 	zw_push(z, 3);
 	if (b->nstr > 1) {
-		zw_align(z, 8);
+		zw_align(z, sizeof(void *));
 		for (int i = 0; i < b->nstr; i++)
-			zw_u64(z, i ? (uint64_t)-1 : 0);
+			zw_ptr(z, i != 0);
 		for (int i = 1; i < b->nstr; i++)
 			zw_string(z, b->str[i]);
 	}
-	zw_align(z, 8);
+	zw_align(z, sizeof(void *));
 	for (int i = 0; i < b->ndep; i++) {
 		const struct {
-			int32_t type, pad;
-			uint64_t header;
-		} a = {b->dep[i].type, 0, (uint64_t)-1};
+			uintptr_t type, header;
+		} a = {(uintptr_t)b->dep[i].type, (uintptr_t)-1};
 		zw_bytes(z, &a, sizeof(a));
 	}
 	for (int i = 0; i < b->ndep && !b->error[0]; i++)
@@ -474,4 +513,3 @@ int looks_zone_same(const char *prefix_a, const char *prefix_b, const char *name
 		fclose(fb);
 	return same;
 }
-#endif

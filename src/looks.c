@@ -1,7 +1,7 @@
 // The character looks add-on: other levels' models in the running level (owner, 2026-12-14: a head, a body and a starting weapon from every character of the
 // game, as in Cheato's video, as a separate add-on like DLSS; "the code in the mod, the add-on only data"). This file is its base.
 //
-// Without the add-on (no mw2coop\looks\catalog.txt) nothing here does anything. With it (the 64-bit game for now):
+// Without the add-on (no mw2coop\looks\catalog.txt) nothing here does anything. With it (both games; not in the iw4x-sp client):
 // - catalog.txt lists every head and body of the game (331 models) with the zone each is built from (16 zones, "ending" the museum of the last mission
 //   with most of them). The first level that loads with the add-on builds each model's own zone (looks_zone.c, looks_assets.c): it loads the source zones
 //   one at a time after the level's own zones, writes their models into mw2coop\looks\cache\looks_<model>.ff and unloads them (build_catalog); an index
@@ -14,7 +14,7 @@
 //   The museum over Trainer (QA 2026-12-15, local report 2026-12-14-character-looks.md section 6): 254 MB more zone memory than the game's 300 MB, about 12,600
 //   more entries where Trainer leaves 11,100 of the 36,999, 17,263 registrations of which 9,500 new.
 // - Each level's load waits for the add-on's zones before the level starts, so both lockstep PCs begin it with the same assets.
-// - A network game: both PCs need the add-on working (the 64-bit game: the 32-bit build has none), or their level scripts would differ: the join check's
+// - A network game: both PCs need the add-on working, or their level scripts would differ: the join check's
 //   fingerprint has its files and "-looks" when it works here (modver.c), and a pair with it on one PC only is refused with a text that says so (access.c).
 // QA: MW2COOP_QA_EXTRAZONE="<zone> ..." loads those zones with every level (looks_<model> for own zones); MW2COOP_QA_LOOKUP="<xmodel>|<type>:<name> ..." logs
 // where those models are found after the zones are in; MW2COOP_QA_VERIFY=1 loads every own zone again and checks the round trip; MW2COOP_QA_BUILD below.
@@ -139,6 +139,42 @@ static void read_list(void)
 #define RVA_ZONE_NAMES       XR(0xb67528) // the zones, 0xf0 bytes each, the name first
 #define RVA_RELEASE_TABLE    XR(0x3c0220) // void (*[43])(XAssetHeader): a duplicate's resources given back (shaders, vertex declarations, images, loaded sounds)
 #define RVA_SYS_ERROR        XR(0x2906b0) // Sys_Error(format, ...): the fatal error box, then the game ends
+#define RVA_POOLS            XR(0x3bfe00) // void *[43]: each type's pool, its free list head first
+// an entry of the asset table: {type, header, zone index, in use, the next in its bucket, the next override}
+#define ENTRY_SIZE 24
+#define E_HEADER 8
+#define E_ZONE 0x10
+#define E_INUSE 0x11
+#define E_NEXT 0x12
+#define ZONE_STRIDE 0xf0
+#else
+// The same of the official 32-bit build (all cdecl; looks_early refuses another exe by its bytes). The exe checks parts of its own code while it runs
+// (0x400ffc-0x408000, 0x417ffc-0x428000, 0x42fffc-0x440000) and ends the game when they changed: nothing is patched there, only called.
+#define RVA_DB_ADD_XASSET    XRA(0x17f2e0)
+#define RVA_DB_LOAD_XASSETS  XRA(0x09edb0)
+#define RVA_DB_LOAD_FIRST    XRA(0x03b4e0) // the function it calls first (no arguments)
+#define RVA_DB_READY         XRA(0x0d3e70)
+#define RVA_REMOTE_BEGIN     XRA(0x10f250)
+#define RVA_DB_DONE_EVENT    XRA(0x1151b88)
+#define RVA_REMOTE_END       XRA(0x10f280)
+#define RVA_DB_POST_LOAD     XRA(0x180220)
+#define RVA_DB_ASSET_NAME    XRA(0x00b6d0)
+#define RVA_DB_TYPE_SIZE     XRA(0x048010)
+#define RVA_NAME_CMP         XRA(0x0a72b0)
+#define RVA_HASH_TABLE       XRA(0x61c5b8)
+#define RVA_ENTRY_BASE_IMM   XRA(0x17f347) // add edi, entries: DB_AddXAsset's own reference to the entry pool (moved by looks_early)
+#define RVA_ENTRY_FREE       XRA(0x5da55c)
+#define RVA_ZONE_INDEX       XRA(0x63e19c)
+#define RVA_ZONE_NAMES       XRA(0x89c28c) // (the zones, 0x9c bytes each, the name at +4)
+#define RVA_RELEASE_TABLE    XRA(0x330a08)
+#define RVA_POOLS            XRA(0x3307f8)
+#define ENTRY_SIZE 16
+#define E_HEADER 4
+#define E_ZONE 8
+#define E_INUSE 9
+#define E_NEXT 0xc
+#define ZONE_STRIDE 0x9c
+#endif
 
 typedef struct {
 	const char *name;
@@ -170,6 +206,7 @@ static int patch_u32(uint8_t *at, uint32_t v)
 	DWORD old;
 	if (!VirtualProtect(at, 4, PAGE_EXECUTE_READWRITE, &old))
 		return 0;
+	addr_note_own_patch(at, at, 4); // (the 32-bit build is known by its code's hash, taken after this)
 	memcpy(at, &v, 4);
 	VirtualProtect(at, 4, old, &old);
 	FlushInstructionCache(GetCurrentProcess(), at, 4);
@@ -181,6 +218,7 @@ static int patch_u32(uint8_t *at, uint32_t v)
 // Zone memory: every zone is read into one block the game reserves at its start, PMem_Init (rva 0x271370: VirtualAlloc(0, 0x12c00000, MEM_RESERVE), the size
 // stored beside the pointer at rva 0x2713c1). Without more the museum ended the game with the engine's out of memory box (physicalmemory.cpp). 1 GB is
 // reserved instead: address space only, pages are committed as zones fill them.
+#ifdef _WIN64
 #define PMEM_MB 1024
 static const uint32_t pmem_reserve = 0x271376, pmem_store = 0x2713c1; // raw-ok: DllMain, before the address table; the bytes are checked
 
@@ -191,12 +229,27 @@ static int pmem_ok(uint8_t *base)
 	return !memcmp(base + pmem_reserve, want_reserve, 5) && !memcmp(base + pmem_store, want_store, 2) && !memcmp(base + pmem_store + 6, want_size, 4);
 }
 
+#else
+// The 32-bit game (PMem_Init 0x4b66c0: push 0x12c00000; mov [0x19dcc50], 0x12c00000) has 4 GB of addresses in all, so it gets what the add-on needs and no
+// more: the largest source zone takes 169 MB beside the level, which fits the game's own 300 with its Spec Ops zone.
+#define PMEM_MB 512
+static const uint32_t pmem_reserve = 0xb66c8, pmem_store = 0xb66f1; // raw-ok: DllMain, before the address table; the bytes are checked
+
+static int pmem_ok(uint8_t *base)
+{
+	static const uint8_t want_reserve[5] = {0x68, 0x00, 0x00, 0xc0, 0x12};
+	static const uint8_t want_store[2] = {0xc7, 0x05}, want_size[4] = {0x00, 0x00, 0xc0, 0x12};
+	return !memcmp(base + pmem_reserve, want_reserve, 5) && !memcmp(base + pmem_store, want_store, 2) && !memcmp(base + pmem_store + 6, want_size, 4);
+}
+#endif
+
 // The asset table: every asset a zone registers takes an entry of one pool of 36,999 (a 37,000 x 24-byte array at rva 0xa8e860, entry 0 unused; the museum
 // over Trainer: "Could not allocate asset - increase XASSET_ENTRY_POOL_SIZE"). 13 lea instructions take its base (index <-> pointer: the index is
 // (pointer - base) / 24), 17 more address it from the exe's base (lea rbx,[r14+0xa8e860]; movzx eax,byte [r15+rcx*8+0xa8e871]), and DB_Init (rva 0xeff10)
 // links entries 1.. from two more lea and a count (mov edx, 0x9086). The hash chains link entries by 16-bit index, so at most 65,535; the hash table (37,000
 // buckets) is sized apart and stays. A larger array is reserved within 2 GB above the exe's base and all 32 places are pointed at it.
 #define ENTRIES 65000u
+#ifdef _WIN64
 static const uint32_t entry_base = 0xa8e860; // raw-ok: DllMain, before the address table; every site is checked
 static const uint32_t base_lea[] = {0xef173, 0xef33e, 0xef384, 0xef3b5, 0xefb24, 0xf0179, 0xf02ea, 0xf038c, 0xf05fb, 0xf0645, 0xf0784, 0xf0895, 0xf13e0,
 				    0xeff64 /* DB_Init: entry 1 */, 0xeff77 /* entry 2 */};
@@ -225,6 +278,29 @@ static int entries_ok(uint8_t *base)
 	static const uint8_t want_count[5] = {0xba, 0x86, 0x90, 0x00, 0x00};
 	return !memcmp(base + entry_count, want_count, 5);
 }
+#else
+// 32 bits: the array (16 bytes an entry) at 0xb27de0, its address in the code as it is: 22 places in the database's functions, and DB_Init (0x57eaf0), which
+// links entries 1.. (entry 1 as the free list's head and as the next of the one before, their end 0x90870 = 36,999 * 16, the last one's link).
+static const uint32_t entry_va = 0xb27de0; // raw-ok: DllMain, before the address table; every site is checked
+static const uint32_t abs_at[] = {0x11874, 0xbe8b4, 0xc3304, 0x17ed54, 0x17ed85, 0x17ee64, 0x17eec5, 0x17ef08, 0x17efdc, 0x17f114, 0x17f200, 0x17f347, 0x17f4d4,
+				  0x17f61d, 0x17f6f6, 0x17f81d, 0x17f941, 0x17fa2b, 0x17fadc, 0x17fba4, 0x17fbe4, 0x17fc48, 0x17eb38 /* DB_Init from here */,
+				  0x17eb21, 0x17eb32, 0x17eb48};
+static const uint32_t abs_off[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10, 0x10, 0x90870};
+static const uint32_t entry_end = 0x17eb3f; // cmp eax, 0x90870
+#define N_ABS ((int)(sizeof(abs_at) / sizeof(abs_at[0])))
+
+static int entries_ok(uint8_t *base)
+{
+	for (int i = 0; i < N_ABS; i++) {
+		uint32_t was;
+		memcpy(&was, base + abs_at[i], 4);
+		if (was != entry_va + abs_off[i])
+			return 0;
+	}
+	static const uint8_t want_end[5] = {0x3d, 0x70, 0x08, 0x09, 0x00};
+	return !memcmp(base + entry_end, want_end, 5);
+}
+#endif
 
 // The asset pools. A pool is {free list head; entries[n]}, entries of the type's own size (DB_GetXAssetTypeSize: 136 bytes an xanim, 2192 a weapon), reached
 // only through the pool table (rva 0x3bfe00, void *[43]) with n in the size table (rva 0x3bf930): no instruction of the game addresses these arrays itself (no
@@ -234,6 +310,7 @@ static int entries_ok(uint8_t *base)
 // pool's fixed address (rva 0xefc20, 0xefc40) and keeps the index in its draw sort keys (4096 materials); materials beside the pool crashed the render thread.
 // Nor loaded_sound: zones.c extends it beside the pool for co-op levels.
 static const struct { int type; uint32_t pool, n, more; } bigger[] = {
+#ifdef _WIN64
 	{0, 0x682b70, 64, 128},	    // physpreset
 	{1, 0x683980, 1024, 2048},  // phys_collmap
 	{2, 0x699990, 4096, 8192},  // xanim
@@ -247,14 +324,23 @@ static const struct { int type; uint32_t pool, n, more; } bigger[] = {
 	{27, 0x9bd830, 8200, 12288},  // localize
 	{28, 0x9dd8c0, 200, 600},     // weapon
 	{30, 0xa48950, 600, 1200},    // fx
+#else // (the same on the 32-bit exe: no instruction has an address inside these arrays, only the pool table)
+	{0, 0x5d8c50, 64, 128},	      {1, 0x83e860, 1024, 2048},  {2, 0x63e1a0, 4096, 8192},	{3, 0x5f7c48, 4096, 8192},  {4, 0x6961a8, 1536, 3072},
+	{6, 0x7081b0, 8096, 12288},   {7, 0x7b8660, 2048, 3072},  {9, 0x8fead0, 768, 1536},	{10, 0x7c27f0, 3584, 7168}, {11, 0x855370, 16000, 24000},
+	{27, 0x8eedd0, 7000, 12288},  {28, 0x89d6a8, 200, 600},	  {30, 0x850868, 600, 1200},
+#endif
 };
+#ifdef _WIN64
 static const uint32_t pool_table = 0x3bfe00, size_table = 0x3bf930, type_size_fn = 0xdb6f0; // raw-ok: DllMain, before the address table; every pool is checked
+#else
+static const uint32_t pool_table = 0x3307f8, size_table = 0x330510, type_size_fn = 0x48010; // raw-ok: DllMain, before the address table; every pool is checked
+#endif
 #define N_BIGGER ((int)(sizeof(bigger) / sizeof(bigger[0])))
 
 static int pools_ok(uint8_t *base)
 {
 	for (int i = 0; i < N_BIGGER; i++)
-		if (((uint64_t *)(base + pool_table))[bigger[i].type] != (uint64_t)(uintptr_t)(base + bigger[i].pool) ||
+		if (((uintptr_t *)(base + pool_table))[bigger[i].type] != (uintptr_t)(base + bigger[i].pool) ||
 		    ((uint32_t *)(base + size_table))[bigger[i].type] != bigger[i].n)
 			return 0;
 	return 1;
@@ -264,10 +350,10 @@ static void pools_grow(uint8_t *base)
 {
 	int (*type_size)(int) = (int (*)(int))(base + type_size_fn); // (a jump table of "mov eax, size; ret")
 	DWORD old;
-	VirtualProtect(base + size_table, 0x4f0 + 43 * 8, PAGE_READWRITE, &old); // (both tables, .data)
+	VirtualProtect(base + size_table, pool_table - size_table + 43 * sizeof(void *), PAGE_READWRITE, &old); // (both tables, .data)
 	for (int i = 0; i < N_BIGGER; i++) {
 		const int size = type_size(bigger[i].type);
-		uint8_t *block = size >= 8 && size <= 4096 ? VirtualAlloc(NULL, 8 + (size_t)bigger[i].more * (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+		uint8_t *block = size >= 8 && size <= 4096 ? VirtualAlloc(NULL, sizeof(void *) + (size_t)bigger[i].more * (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
 		if (!block)
 			continue; // that pool stays as it is
 		((void **)(base + pool_table))[bigger[i].type] = block;
@@ -275,6 +361,7 @@ static void pools_grow(uint8_t *base)
 	}
 }
 
+#ifdef _WIN64
 static int entries_move(uint8_t *base)
 {
 	const size_t bytes = (size_t)(ENTRIES + 1) * 24;
@@ -297,6 +384,17 @@ static int entries_move(uint8_t *base)
 	patch_u32(base + entry_count + 1, ENTRIES - 1);
 	return 1;
 }
+#else
+static int entries_move(uint8_t *base)
+{
+	uint8_t *arr = VirtualAlloc(NULL, (size_t)(ENTRIES + 1) * ENTRY_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+	if (!arr)
+		return 0;
+	for (int i = 0; i < N_ABS; i++)
+		patch_u32(base + abs_at[i], (uint32_t)(uintptr_t)arr + (abs_off[i] > 0x10 ? ENTRIES * ENTRY_SIZE : abs_off[i]));
+	patch_u32(base + entry_end + 1, ENTRIES * ENTRY_SIZE);
+	return 1;
+}
 #endif
 
 void looks_early(void)
@@ -304,10 +402,18 @@ void looks_early(void)
 	read_list();
 	if (!zone_count && !catalog_count)
 		return;
-#ifdef _WIN64
+	if (game_is_iw4x()) { // (its game is another build, 1.0.159, and the client has an asset table and pools of its own making)
+		log_printf("looks: the add-on is for the game itself, not for the iw4x-sp client: off");
+		return;
+	}
 	uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
 	MEMORY_BASIC_INFORMATION mbi;
-	if (!VirtualQuery(base + 0xf13e0, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || base + pmem_store + 10 > (uint8_t *)mbi.BaseAddress + mbi.RegionSize ||
+#ifdef _WIN64
+	uint8_t *first = base + 0xf13e0, *last = base + pmem_store + 10; // raw-ok: DllMain, before the address table; only looked at
+#else
+	uint8_t *first = base + abs_at[0], *last = base + 0x17fc4c; // raw-ok: DllMain, before the address table; only looked at
+#endif
+	if (!VirtualQuery(first, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || last > (uint8_t *)mbi.BaseAddress + mbi.RegionSize ||
 	    !pmem_ok(base) || !entries_ok(base) || !pools_ok(base)) { // (.text holds both: one region)
 		log_printf("looks: this game build is not the one the add-on knows (the zone memory or the asset table is elsewhere): the add-on is off");
 		return;
@@ -322,12 +428,8 @@ void looks_early(void)
 	active = 1;
 	log_printf("looks: zone memory %d MB instead of 300, asset table %u entries instead of 36999, 13 asset pools larger (xmodel 3072, image 7168, weapon 600, fx 1200, ...)",
 		   PMEM_MB, ENTRIES);
-#else
-	log_printf("looks: the add-on is for the 64-bit game for now: off");
-#endif
 }
 
-#ifdef _WIN64
 // --- While the game runs ---
 
 typedef void *(*db_add_xasset_t)(int type, void **header);
@@ -344,16 +446,22 @@ static const char *asset_name(const void *xasset)
 	return ((const char *(*)(const void *))(img() + RVA_DB_ASSET_NAME))(xasset);
 }
 
-static uint8_t *entry_pool(void)
+static uint8_t *entry_pool(void) // wherever looks_early put it
 {
+#ifdef _WIN64
 	uint8_t *lea = img() + RVA_ENTRY_BASE_LEA;
 	int32_t disp;
 	memcpy(&disp, lea + 3, 4);
-	return lea + 7 + disp; // wherever looks_early put it
+	return lea + 7 + disp;
+#else
+	uint8_t *at;
+	memcpy(&at, img() + RVA_ENTRY_BASE_IMM, 4);
+	return at;
+#endif
 }
 
 // The database's own lookup, as DB_AddXAsset does it: per character tolower, '\' as '/', h = h * 31 + c from h = type; 37,000 buckets of 16-bit entry
-// indices, chained by the entry's +0x12; an entry is {type, header, zone index +0x10, ...}.
+// indices, chained by the entry's E_NEXT.
 static uint8_t *find_entry(int type, const char *name)
 {
 	uint8_t *base = entry_pool();
@@ -367,10 +475,10 @@ static uint8_t *find_entry(int type, const char *name)
 	int (*same)(const char *, const char *) = (int (*)(const char *, const char *))(img() + RVA_NAME_CMP);
 	uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)(h % 37000) * 2);
 	for (int n = 0; idx && n < 65536; n++) {
-		uint8_t *e = base + (size_t)idx * 24;
+		uint8_t *e = base + (size_t)idx * ENTRY_SIZE;
 		if (*(int *)e == type && same(asset_name(e), name) == 0)
 			return e;
-		idx = *(uint16_t *)(e + 0x12);
+		idx = *(uint16_t *)(e + E_NEXT);
 	}
 	return NULL;
 }
@@ -378,12 +486,12 @@ static uint8_t *find_entry(int type, const char *name)
 const uint8_t *looks_find_header(int type, const char *name)
 {
 	uint8_t *e = find_entry(type, name);
-	return e ? *(uint8_t **)(e + 8) : NULL;
+	return e ? *(uint8_t **)(e + E_HEADER) : NULL;
 }
 
 static const char *zone_name(unsigned index)
 {
-	return index < 64 ? (const char *)(img() + RVA_ZONE_NAMES + (size_t)index * 0xf0) : "?";
+	return index < 64 ? (const char *)(img() + RVA_ZONE_NAMES + (size_t)index * ZONE_STRIDE) : "?";
 }
 
 // The zones whose registration is filtered: the catalog's source zone loading now, the add-on's own zones, the QA's zones.
@@ -403,7 +511,7 @@ static void *filter_add(int type, void **header)
 {
 	if (!filtering || (unsigned)type >= 43 || !header || !*header || !is_source_zone(zone_name(*(uint32_t *)(img() + RVA_ZONE_INDEX))))
 		return add_original(type, header);
-	struct { int type; int pad; void *header; } asset = {type, 0, *header};
+	struct { int type; void *header; } asset = {type, *header};
 	const char *name = asset_name(&asset);
 	if (!name || name[0] == ',') // a reference to an asset of another zone: the database's own way
 		return add_original(type, header);
@@ -414,16 +522,16 @@ static void *filter_add(int type, void **header)
 		uint8_t *f = fake[InterlockedIncrement(&fake_next) & 63];
 		memset(f, 0, 16);
 		*(int *)f = type;
-		*(void **)(f + 8) = *header;
+		*(void **)(f + E_HEADER) = *header;
 		return f;
 	}
 	uint8_t *e = find_entry(type, name);
-	if (e && e[0x10]) { // the level's own (zone 0 is a default asset standing in for a missing one: that one the new asset fills, the database's own way)
+	if (e && e[E_ZONE]) { // the level's own (zone 0 is a default asset standing in for a missing one: that one the new asset fills, the database's own way)
 		InterlockedIncrement(&kept[type]);
 		void (*release)(void *) = ((void (**)(void *))(img() + RVA_RELEASE_TABLE))[type];
 		if (release)
 			release(*header); // what DB_AddXAsset does with a duplicate of the same zone priority
-		*header = *(void **)(e + 8);
+		*header = *(void **)(e + E_HEADER);
 		return e;
 	}
 	if (e && type == T_XMODEL_SURFS) { // zone 0: the stub an unload leaves (a copy of the type's default under the asset's name: DB_UnloadXZone with
@@ -441,7 +549,7 @@ static void *filter_add(int type, void **header)
 			uint8_t *f = fake[InterlockedIncrement(&fake_next) & 63];
 			memset(f, 0, 16);
 			*(int *)f = type;
-			*(void **)(f + 8) = mine;
+			*(void **)(f + E_HEADER) = mine;
 			return f;
 		}
 	}
@@ -451,7 +559,8 @@ static void *filter_add(int type, void **header)
 	return add_original(type, header);
 }
 
-// The fatal error box's text goes into the log too (a full pool or table ends the game through it, not through Com_Error, and the log had only "process exit").
+#ifdef _WIN64
+// The fatal error box's text goes into the log too (64 bits: the 32-bit function lies in the code the exe checks) (a full pool or table ends the game through it, not through Com_Error, and the log had only "process exit").
 static void (*sys_error_original)(const char *, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 static void sys_error_logged(const char *fmt, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d, uintptr_t e, uintptr_t f)
 {
@@ -462,6 +571,7 @@ static void sys_error_logged(const char *fmt, uintptr_t a, uintptr_t b, uintptr_
 	}
 	sys_error_original(fmt, a, b, c, d, e, f);
 }
+#endif
 
 // Whether <game>\zone\<any language>\<zone>.ff is there, or for the add-on's own zones <game>\mw2coop\looks\cache\<zone>.ff (a zone the game cannot
 // find would end the level's load).
@@ -525,34 +635,63 @@ static int free_entries(void)
 	}
 	return n;
 }
-#endif
 
-#ifdef _WIN64
 static void room_step_f(void); // the fitting room (below)
 static void hold_install(void);
 static DWORD WINAPI room_watch(LPVOID unused);
 static cmd_function_t room_commands[] = {
 	{NULL, "mw2coop_looks_step", NULL, NULL, room_step_f CMD_NODE_FLAG},
 };
+
+// DB_LoadXAssets hooked: db_load_hooked first, the game's own through db_load_original.
+static int load_hook(void)
+{
+#ifdef _WIN64
+	static const uint8_t load_head[] = {0x48, 0x8b, 0xc4, 0x44, 0x89, 0x40, 0x18}; // mov rax, rsp; mov [rax+18h], r8d
+	return hook_function_near(img() + RVA_DB_LOAD_XASSETS, load_head, sizeof(load_head), (void *)db_load_hooked, (void **)&db_load_original);
+#else
+	// sub esp, 10h; call 0x43b4e0: the call is relative to its place, so the way back is written here: sub esp, 10h; mov eax, 0x43b4e0; call eax; push the
+	// next instruction's address; ret
+	uint8_t *at = img() + RVA_DB_LOAD_XASSETS;
+	static const uint8_t head[] = {0x83, 0xec, 0x10, 0xe8};
+	int32_t rel;
+	memcpy(&rel, at + 4, 4);
+	if (memcmp(at, head, sizeof(head)) || at + 8 + rel != img() + RVA_DB_LOAD_FIRST)
+		return 0;
+	uint8_t back[] = {0x83, 0xec, 0x10, 0xb8, 0, 0, 0, 0, 0xff, 0xd0, 0x68, 0, 0, 0, 0, 0xc3};
+	const uint32_t first = (uint32_t)(uintptr_t)(img() + RVA_DB_LOAD_FIRST), next = (uint32_t)(uintptr_t)(at + 8);
+	memcpy(back + 4, &first, 4);
+	memcpy(back + 11, &next, 4);
+	uint8_t *page = hook_code(back, sizeof(back));
+	if (!page)
+		return 0;
+	*(void **)&db_load_original = page;
+	hook_jump(at, 8, (void *)db_load_hooked, 0x90);
+	return 1;
 #endif
+}
 
 void looks_install(void)
 {
-#ifdef _WIN64
 	if (!active)
 		return;
+#ifdef _WIN64
 	static const uint8_t add_head[] = {0x48, 0x89, 0x54, 0x24, 0x10, 0x53, 0x55, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57};
+#else
+	static const uint8_t add_head[] = {0x83, 0xec, 0x14, 0x8b, 0x44, 0x24, 0x1c}; // sub esp, 14h; mov eax, [esp+1ch]
+#endif
 	if (!hook_function(img() + RVA_DB_ADD_XASSET, add_head, sizeof(add_head), (void *)filter_add, (void **)&add_original)) {
 		active = 0; // a second level's world in the database ends the game: no source zone is loaded without the filter
 		log_printf("looks: the asset registration could not be hooked: the add-on is off");
 		return;
 	}
+#ifdef _WIN64
 	static const uint8_t err_head[] = {0x48, 0x89, 0x4c, 0x24, 0x08, 0x48, 0x89, 0x54, 0x24, 0x10, 0x4c, 0x89, 0x44, 0x24, 0x18};
 	hook_function(img() + RVA_SYS_ERROR, err_head, sizeof(err_head), (void *)sys_error_logged, (void **)&sys_error_original);
+#endif
 	log_printf("looks: the source zones' registration is filtered (their world and scripts left out, the level's assets kept)");
 	looks_zone_install();
-	static const uint8_t load_head[] = {0x48, 0x8b, 0xc4, 0x44, 0x89, 0x40, 0x18}; // mov rax, rsp; mov [rax+18h], r8d
-	if (!hook_function_near(img() + RVA_DB_LOAD_XASSETS, load_head, sizeof(load_head), (void *)db_load_hooked, (void **)&db_load_original))
+	if (!load_hook())
 		log_printf("looks: the zone loader could not be hooked: the room's zones go only at the next level's start");
 	for (size_t i = 0; i < sizeof(room_commands) / sizeof(room_commands[0]); i++)
 		game_add_command(&room_commands[i]);
@@ -560,14 +699,11 @@ void looks_install(void)
 		hold_install();
 		CloseHandle(CreateThread(NULL, 0, room_watch, NULL, 0, NULL));
 	}
-#endif
 }
 
-#ifdef _WIN64
 // loaded_sound is extended beside its pool (as zones.c does for a co-op level: its 650 more, and 512 here); the larger pools are made in looks_early. No other
 // pool may be extended beside its array: the renderer sorts materials by their index in the material pool (the comparison at rva 0x49540 takes each material
 // by index, rva 0xefc20), and materials beside the pool crashed the render thread (QA 2026-12-15). What the source zones leave of each pool is logged.
-#define RVA_POOLS XR(0x3bfe00) // void *[43]: each type's pool, its free list head first
 static int pool_free(int type)
 {
 	void **head = ((void ***)(img() + RVA_POOLS))[type];
@@ -584,9 +720,7 @@ static void extend_pools(void)
 {
 	zones_pool_extend_once(13, 512); // loaded_sound (1350, + 650 in a co-op level): the museum alone adds 207
 }
-#endif
 
-#ifdef _WIN64
 // Whether the level is that zone, or a Spec Ops map on it (so_<op>_<zone>): then its assets are loaded already.
 static int level_is(const char *map, const char *zone)
 {
@@ -725,7 +859,7 @@ static void answer_windows(void)
 // (Com_Restart: DB_ReleaseXAssets). Wolverines! (invasion) loads its scripts right after the build and needs nearly the whole script string table: a fresh
 // install's first level there ran out of it, "exceeded maximum number of script strings", both games of a network pair down (the release check of 1.8.0,
 // 2026-12-18). The build runs while the level is held, before its scripts: nothing of the level holds an entry that came after the source zone's load,
-// so before the unload those entries lose their marks, and the free pass takes them with their names (after the build 6,816 strings, 6,929 before it). An entry: {type, header +8, zone index +0x10, in use +0x11, the next in its bucket +0x12}, 24 bytes.
+// so before the unload those entries lose their marks, and the free pass takes them with their names (after the build 6,816 strings, 6,929 before it).
 static uint8_t entries_before[65536 / 8];
 static void mark_entries(void)
 {
@@ -735,7 +869,7 @@ static void mark_entries(void)
 		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
 		for (int k = 0; idx && k < 65536; k++) {
 			entries_before[idx >> 3] |= (uint8_t)(1 << (idx & 7));
-			idx = *(uint16_t *)(base + (size_t)idx * 24 + 0x12);
+			idx = *(uint16_t *)(base + (size_t)idx * ENTRY_SIZE + E_NEXT);
 		}
 	}
 }
@@ -746,16 +880,39 @@ static int release_new_entries(void)
 	for (int bucket = 0; bucket < 37000; bucket++) {
 		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
 		for (int k = 0; idx && k < 65536; k++) {
-			uint8_t *e = base + (size_t)idx * 24;
-			if (!(entries_before[idx >> 3] & (1 << (idx & 7))) && e[0x11]) {
-				e[0x11] = 0;
+			uint8_t *e = base + (size_t)idx * ENTRY_SIZE;
+			if (!(entries_before[idx >> 3] & (1 << (idx & 7))) && e[E_INUSE]) {
+				e[E_INUSE] = 0;
 				n++;
 			}
-			idx = *(uint16_t *)(e + 0x12);
+			idx = *(uint16_t *)(e + E_NEXT);
 		}
 	}
 	return n;
 }
+
+#ifndef _WIN64
+// The 32-bit game has 4 GB of addresses for everything, the driver's and Steam's included: what is left, and the largest piece, for the log.
+static void log_addresses(const char *when)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	size_t all = 0, largest = 0;
+	for (uint8_t *at = NULL; VirtualQuery(at, &mi, sizeof(mi)); ) {
+		if (mi.State == MEM_FREE) {
+			all += mi.RegionSize;
+			if (mi.RegionSize > largest)
+				largest = mi.RegionSize;
+		}
+		uint8_t *next = (uint8_t *)mi.BaseAddress + mi.RegionSize;
+		if (next <= at)
+			break;
+		at = next;
+	}
+	log_printf("looks: free addresses %s: %u MB, the largest piece %u MB", when, (unsigned)(all >> 20), (unsigned)(largest >> 20));
+}
+#else
+#define log_addresses(when) ((void)0)
+#endif
 
 // The models of one source zone that are not done yet, written from it (it is loaded: the level itself, or loaded here with BUILD_FLAG and unloaded after).
 static void build_from(const char *zone, int here, int *ok, int *bad)
@@ -781,11 +938,14 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 		looks_zone_capture(1);
 		lstrcpynA(build_zone, zone, sizeof(build_zone));
 		XZoneInfo_looks load = {build_zone, BUILD_FLAG, 0};
+		looks_zone_textures(0);
 		InterlockedExchange(&filtering, 1);
 		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&load, 1, 0);
 		wait_for_zones();
 		InterlockedExchange(&filtering, 0);
+		looks_zone_textures(1);
 	}
+	log_addresses("with that zone in");
 	const DWORD t1 = GetTickCount();
 	for (int i = 0; i < catalog_count; i++) {
 		if (_stricmp(catalog[i].zone, zone) || model_done(catalog[i].model))
@@ -846,7 +1006,11 @@ static void drop_old_zones(void)
 
 // The script string table's use, for the log: SL_GetStringOfSize (rva 0x21af60) keeps a hash table at rva 0x1568280, 65536 entries {status_next, prev},
 // a used one with a status bit of 0x30000.
+#ifdef _WIN64
 #define RVA_SL_HASH XR(0x1568280)
+#else
+#define RVA_SL_HASH XRA(0x128be00)
+#endif
 static int strings_used(void)
 {
 	const uint32_t *t = (const uint32_t *)(img() + RVA_SL_HASH);
@@ -937,7 +1101,7 @@ static void qa_verify(void)
 				pass++;
 			else {
 				fail++;
-				log_printf("looks: QA: verify %s (in zone %s): FAIL: %s", model, zone_name(e[0x10]), msg);
+				log_printf("looks: QA: verify %s (in zone %s): FAIL: %s", model, zone_name(e[E_ZONE]), msg);
 			}
 			snprintf(file, sizeof(file), "rt_%s.ff", model);
 			if (cache_file(path, sizeof(path), file))
@@ -951,9 +1115,7 @@ static void qa_verify(void)
 	log_printf("looks: QA: verify: %d own zones loaded and written again the same, %d different, %d not loaded, in %lu ms", pass, fail, absent,
 		   (unsigned long)(GetTickCount() - t0));
 }
-#endif
 
-#ifdef _WIN64
 // ---- The fitting room (maps\_mw2coop_looks.gsc): the players try models on in the running level. What they wear is "<target> <donor> ..." pairs (a target:
 // a player's own copy of his co-op body or head, mw2coop_look_b0 ... (src/transplant.c); a donor: a catalog model), made from the level script's choice
 // (mw2coop_looks_p1 / p2), or for QA from the dvar mw2coop_looks_wear. A thread of this file (room_watch, every 40 ms) compares it with what is worn and
@@ -1001,30 +1163,37 @@ static int room_pairs(const char *list, char target[ROOM_PAIRS][64], char donor[
 // over (QA 2026-12-15: 4 surfaces, 1 a LOD, unseen).
 // A copy of the default (from the unload, or one a zone has not filled yet: DB_DelayedCloneXAsset) has the default model's surfaces: its first LOD's
 // surface pointer (XModel lodInfo[0] +0x60, its surfaces +0x28) is the one of "void", the default model.
+#ifdef _WIN64
+#define M_LOD0 0x60
+#define M_LOD_SURFS 0x28
+#else
+#define M_LOD0 0x40
+#define M_LOD_SURFS 0x24
+#endif
 static int default_copy(const uint8_t *header)
 {
 	const uint8_t *e = find_entry(4, "void");
-	const uint8_t *def = e ? *(const uint8_t *const *)(e + 8) : NULL;
-	return def && header != def && *(void *const *)(header + 0x60 + 0x28) == *(void *const *)(def + 0x60 + 0x28);
+	const uint8_t *def = e ? *(const uint8_t *const *)(e + E_HEADER) : NULL;
+	return def && header != def && *(void *const *)(header + M_LOD0 + M_LOD_SURFS) == *(void *const *)(def + M_LOD0 + M_LOD_SURFS);
 }
 
 static int model_in(const char *name)
 {
 	const uint8_t *e = find_entry(4, name);
-	const uint8_t *header = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	const uint8_t *header = e ? *(const uint8_t *const *)(e + E_HEADER) : NULL;
 	const char *own = header ? *(const char *const *)header : NULL;
-	return own && !_stricmp(own, name) && e[0x10] != 0 && !default_copy(header);
+	return own && !_stricmp(own, name) && e[E_ZONE] != 0 && !default_copy(header);
 }
 
 // (log) a model's entry: its zone, and whether it holds the default's surfaces
 static void entry_state(const char *name, char *out, size_t n)
 {
 	const uint8_t *e = find_entry(4, name);
-	const uint8_t *header = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	const uint8_t *header = e ? *(const uint8_t *const *)(e + E_HEADER) : NULL;
 	if (!header)
 		snprintf(out, n, "%s none", name);
 	else
-		snprintf(out, n, "%s zone %d%s, %d surfaces in LOD0", name, e[0x10], default_copy(header) ? " the default's" : "", *(const uint16_t *)(header + 0x60 + 4));
+		snprintf(out, n, "%s zone %d%s, %d surfaces in LOD0", name, e[E_ZONE], default_copy(header) ? " the default's" : "", *(const uint16_t *)(header + M_LOD0 + 4));
 }
 
 static int room_has(const char *donor)
@@ -1082,7 +1251,6 @@ static void name_scan(const char *when)
 	char qa[4] = "";
 	if (!GetEnvironmentVariableA("MW2COOP_QA_NAMESCAN", qa, sizeof(qa)))
 		return;
-	const char *(*get_name)(const void *) = (const char *(*)(const void *))(img() + XR(0xdb6d0)); // DB_GetXAssetName(const XAsset *)
 	uint8_t *base = entry_pool();
 	int all = 0, bad = 0, shown = 0;
 	char line[600] = "";
@@ -1090,20 +1258,20 @@ static void name_scan(const char *when)
 	for (int bucket = 0; bucket < 37000; bucket++) {
 		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
 		for (int k = 0; idx && k < 65536; k++) {
-			uint8_t *e = base + (size_t)idx * 24;
+			uint8_t *e = base + (size_t)idx * ENTRY_SIZE;
 			const uint16_t at = idx;
-			idx = *(uint16_t *)(e + 0x12);
+			idx = *(uint16_t *)(e + E_NEXT);
 			all++;
 			struct {
 				int type;
 				void *header;
-			} xa = {*(int *)e, *(void **)(e + 8)};
-			const char *name = readable(xa.header, 16) ? get_name(&xa) : NULL;
+			} xa = {*(int *)e, *(void **)(e + E_HEADER)};
+			const char *name = readable(xa.header, 16) ? asset_name(&xa) : NULL;
 			if (name && readable(name, 1))
 				continue;
 			bad++;
 			if (shown++ < 8 && len < (int)sizeof(line) - 80)
-				len += snprintf(line + len, sizeof(line) - (size_t)len, " [entry %u type %d zone %d header %p name %p]", at, xa.type, e[0x10], xa.header, (const void *)name);
+				len += snprintf(line + len, sizeof(line) - (size_t)len, " [entry %u type %d zone %d header %p name %p]", at, xa.type, e[E_ZONE], xa.header, (const void *)name);
 		}
 	}
 	log_printf("looks: QA: name scan %s: %d entries, %d with a name that cannot be read%s", when, all, bad, line);
@@ -1275,8 +1443,31 @@ static void room_step_f(void)
 // WeaponCompleteDef: +0 the name, +8 the WeaponDef, +0x10 the display name's localize reference. WeaponDef: +0x08 the view models (XModel *[16]), +0x10 the
 // hands, +0x54 weapType, +0x58 weapClass, +0x60 inventoryType (the builtins weapontype / weaponclass / weaponinventorytype, rva 0x18b260 / 0x18b2c0 /
 // 0x18b310, read them there).
+#ifndef _WIN64
+#define RVA_DVAR_SET_FROM_SOURCE XRA(0x3e8a0)
+#else
 #define RVA_DVAR_SET_FROM_SOURCE XR(0x26dee0) // void Dvar_SetFromStringByNameFromSource(const char *name, const char *value, int source) (the setdvar builtin's, source 2)
+#endif
 #define T_WEAPON 28
+#ifdef _WIN64
+#define WEAPON_DEF 8	    // the weapon (WeaponCompleteDef): its WeaponDef,
+#define WEAPON_DISPLAY 0x10 // its display name,
+#define WEAPON_HIDE_TAGS 0x18 // uint16_t *hideTags, 32 script strings, 0 ends them (GetWeaponHideTags, rva 0x185a20)
+#define WEAPONDEF_VIEWS 8   // WeaponDef
+#define WEAPONDEF_TYPE 0x54
+#define WEAPONDEF_CLASS 0x58 // (5 a pistol, 7 a launcher)
+#define WEAPONDEF_INV 0x60
+#define WEAPONDEF_WORLD_MODELS 0x2e0 // XModel *worldModel[] (GetWeaponModel, rva 0x185960)
+#else
+#define WEAPON_DEF 4
+#define WEAPON_DISPLAY 8
+#define WEAPON_HIDE_TAGS 0xc
+#define WEAPONDEF_VIEWS 4
+#define WEAPONDEF_TYPE 0x2c
+#define WEAPONDEF_CLASS 0x30
+#define WEAPONDEF_INV 0x38
+#define WEAPONDEF_WORLD_MODELS 0x1d8
+#endif
 #define MAX_ROOM_WEAPONS 72
 static char weapon_name[MAX_ROOM_WEAPONS][48];
 static char weapon_shown[MAX_ROOM_WEAPONS][96]; // (the game's code page)
@@ -1346,22 +1537,22 @@ static void weapons_publish(void)
 	for (int bucket = 0; bucket < 37000; bucket++) {
 		uint16_t idx = *(uint16_t *)(img() + RVA_HASH_TABLE + (size_t)bucket * 2);
 		for (int k = 0; idx && k < 65536; k++) {
-			uint8_t *e = base + (size_t)idx * 24;
-			idx = *(uint16_t *)(e + 0x12);
+			uint8_t *e = base + (size_t)idx * ENTRY_SIZE;
+			idx = *(uint16_t *)(e + E_NEXT);
 			if (*(int *)e != T_WEAPON)
 				continue;
 			all++;
-			const uint8_t *h = *(uint8_t *const *)(e + 8);
+			const uint8_t *h = *(uint8_t *const *)(e + E_HEADER);
 			const char *name = readable(h, 0x18) ? *(const char *const *)h : NULL;
-			const uint8_t *def = name ? *(const uint8_t *const *)(h + 8) : NULL;
-			const char *display = name ? *(const char *const *)(h + 0x10) : NULL;
+			const uint8_t *def = name ? *(const uint8_t *const *)(h + WEAPON_DEF) : NULL;
+			const char *display = name ? *(const char *const *)(h + WEAPON_DISPLAY) : NULL;
 			if (!readable(name, 1) || !readable(def, 0x68) || !readable(display, 8) || strnlen(name, sizeof(found[0].name)) >= sizeof(found[0].name) || !display[0]) {
 				other++;
 				continue;
 			}
-			const int type = *(const int *)(def + 0x54), cls = *(const int *)(def + 0x58), inv = *(const int *)(def + 0x60);
-			const uint8_t *const *views = *(const uint8_t *const *const *)(def + 0x08);
-			const void *view = readable(views, 8) ? views[0] : NULL;
+			const int type = *(const int *)(def + WEAPONDEF_TYPE), cls = *(const int *)(def + WEAPONDEF_CLASS), inv = *(const int *)(def + WEAPONDEF_INV);
+			const uint8_t *const *views = *(const uint8_t *const *const *)(def + WEAPONDEF_VIEWS);
+			const void *view = readable(views, sizeof(void *)) ? views[0] : NULL;
 			const int player = inv == 0 && (type == 0 || type == 2) && cls >= 0 && cls <= 7 && cls != 6 && view && _stricmp(name, "none") && _stricmp(name, "defaultweapon") &&
 					   !script_weapon(name);
 			if (qa_log)
@@ -1622,6 +1813,7 @@ static void choice_save(const seat_t seats[2], int net)
 // PCs run it), the choice is made here from the commands of the lockstep frame (the same on both PCs), and the script does not wait for a dvar set
 // through the console's buffer (run at the next frame on one PC and two frames on on the other after a frame of catching up): its wait from the frame it
 // asked for the hold ends in the first frame after it.
+#ifdef _WIN64
 #define RVA_SCR_INC_TIME XR(0x223600)	  // void Scr_IncTime(void)
 #define RVA_SCR_RUN_THREADS XR(0x223ac0)  // void Scr_RunCurrentThreads(void): the threads of the script time
 #define RVA_SCR_FREE_ENTITIES XR(0x220ee0) // void Scr_FreeEntityList(void)
@@ -1631,11 +1823,24 @@ static void choice_save(const seat_t seats[2], int net)
 #define RVA_ANIM_TIME_CALL_B XR(0x1744e7)
 #define RVA_GENTITIES XR(0xd9e070)	  // gentity[], 0x2a0 bytes each; +0x108: the gclient of a player (UseButtonPressed, rva 0x160ed0)
 #define GENTITY_SIZE 0x2a0
+#define RVA_SV_CLIENTS_ROOM XR(0x19ada98) // client_t[] (native.c RVA_SV_CLIENTS), +0x1630 the last command: +0x1a forward, +0x1b right (signed bytes)
+#define SV_CLIENT_SIZE_ROOM 0x1678
+#else
+#define RVA_SCR_INC_TIME_CALL XRA(0x10224a) // G_RunFrame's (0x501e40) call of Scr_IncTime (0x425d10, in the code the exe checks: its call is hooked)
+#define RVA_SCR_RUN_THREADS XRA(0x0c75a0)
+#define RVA_SCR_FREE_ENTITIES XRA(0x09e5f0)
+#define RVA_SCR_TIME XRA(0x14e3f98)
+#define RVA_RUN_ENTITY XRA(0x1bfdb0)
+#define RVA_ANIM_TIME_CALL_A XRA(0x10213b) // (G_DObjUpdateServerTime 0x47b140)
+#define RVA_ANIM_TIME_CALL_B XRA(0x1021d5)
+#define RVA_GENTITIES XRA(0xaa76b8)
+#define GENTITY_SIZE 0x270
+#define RVA_SV_CLIENTS_ROOM XRA(0x1723988)
+#define SV_CLIENT_SIZE_ROOM 0x1674
+#endif
 #define GENTITY_CLIENT 0x108
 #define GCLIENT_BUTTONS 0xad64		 // the buttons held; +0xad58 the buttons pressed since the last frame (0x28: Use, as UseButtonPressed reads them)
 #define GCLIENT_BUTTONS_NEW 0xad58
-#define RVA_SV_CLIENTS_ROOM XR(0x19ada98) // client_t[] (native.c RVA_SV_CLIENTS), +0x1630 the last command: +0x1a forward, +0x1b right (signed bytes)
-#define SV_CLIENT_SIZE_ROOM 0x1678
 
 static volatile LONG hold_on; // the level is held (the main thread sets it; read by the hooks on it and by the QA thread)
 static int hold_ended;	      // (main thread) the hold ended, and mw2coop_looks_hold may still read 1 until the console has set it
@@ -1655,6 +1860,7 @@ static chooser_t chooser[2];
 // Detach; it shows the character whose hands fit the weapon's class (as the script's Hide / Show: the entity flags 0x30) and hides the parts of the
 // weapon's model its variant has not (a weapon's model carries every scope and grip it can have; its hideTags say which go: as GetWeaponHideTags and
 // HidePart do). An Attach makes the entity's model anew, which shows every part again: the parts are hidden after each.
+#ifdef _WIN64
 #define RVA_G_ENT_ATTACH XR(0x19f0c0) // int G_EntAttach(gentity *, const char *model, unsigned tag (a script string), int ignoreCollision)
 #define RVA_G_ENT_DETACH XR(0x19f290) // int G_EntDetach(gentity *, const char *model, unsigned tag)
 #define RVA_SL_FIND_STRING XR(0x21a3d0) // unsigned SL_FindLowercaseString(const char *): 0 if the string is not there
@@ -1662,9 +1868,15 @@ static chooser_t chooser[2];
 #define RVA_DOBJ_MODEL_BONE XR(0x296720) // uint8_t DObjGetModelBoneIndex(DObj *, const char *model, unsigned tag): 0xff when the model has no such part
 #define RVA_DOBJ_HIDDEN_GET XR(0x2997a0) // void DObjGetHidePartBits(DObj *, uint32_t bits[6]) (DObj +0x8c, 192 parts, the highest bit the first part)
 #define RVA_DOBJ_HIDDEN_SET XR(0x296bd0) // void DObjSetHidePartBits(DObj *, const uint32_t bits[6])
-#define WEAPONDEF_WORLD_MODELS 0x2e0	 // WeaponDef: XModel *worldModel[] (GetWeaponModel, rva 0x185960)
-#define WEAPONDEF_CLASS 0x58		 // WeaponDef: weapClass (5 a pistol, 7 a launcher)
-#define WEAPON_HIDE_TAGS 0x18		 // the weapon (WeaponCompleteDef): uint16_t *hideTags, 32 script strings, 0 ends them (GetWeaponHideTags, rva 0x185a20)
+#else
+#define RVA_G_ENT_ATTACH XRA(0x0e1950)
+#define RVA_G_ENT_DETACH XRA(0x03a660)
+#define RVA_SL_FIND_STRING XRA(0x0e28a0)
+#define RVA_ENT_DOBJ XRA(0x01dbc0)
+#define RVA_DOBJ_MODEL_BONE XRA(0x008c50)
+#define RVA_DOBJ_HIDDEN_GET XRA(0x0d7590) // (DObj +0x80)
+#define RVA_DOBJ_HIDDEN_SET XRA(0x0a9130)
+#endif
 #define ENT_FLAGS 0xc			 // gentity: the flags the script's Hide sets (0x30) and Show clears (rva 0x192860, 0x192830)
 static int gun_ent[2][3] = {{-1, -1, -1}, {-1, -1, -1}};
 static int gun_pose[2];
@@ -1680,9 +1892,17 @@ static int gun_calls_ok(void)
 	static const struct {
 		unsigned rva;
 		uint8_t n, head[5];
-	} code[] = {{0x19f0c0, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x19f290, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x21a3d0, 5, {0x40, 0x56, 0x57, 0xb8, 0x28}},
+	} code[] = {
+#ifdef _WIN64
+		    {0x19f0c0, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x19f290, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x21a3d0, 5, {0x40, 0x56, 0x57, 0xb8, 0x28}},
 		    {0x1fede0, 3, {0x48, 0x8d, 0x05}}, {0x296720, 5, {0x48, 0x89, 0x5c, 0x24, 0x10}}, {0x2997a0, 5, {0x0f, 0x10, 0x81, 0x8c, 0x00}},
-		    {0x296bd0, 5, {0x0f, 0x10, 0x02, 0x0f, 0x11}}};
+		    {0x296bd0, 5, {0x0f, 0x10, 0x02, 0x0f, 0x11}}
+#else
+		    {0x0e1950, 5, {0x83, 0xec, 0x18, 0x56, 0x57}}, {0x03a660, 5, {0x8b, 0x44, 0x24, 0x08, 0x83}}, {0x0e28a0, 5, {0xb8, 0x00, 0x20, 0x00, 0x00}},
+		    {0x01dbc0, 5, {0x8b, 0x4c, 0x24, 0x04, 0x81}}, {0x008c50, 5, {0x8b, 0x44, 0x24, 0x04, 0x53}}, {0x0d7590, 5, {0x8b, 0x44, 0x24, 0x04, 0x8b}},
+		    {0x0a9130, 5, {0x8b, 0x4c, 0x24, 0x08, 0x8b}}
+#endif
+	};
 	ok = 1;
 	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
 		const uint8_t *at = img() + XR(code[i].rva);
@@ -1697,23 +1917,23 @@ static int gun_calls_ok(void)
 static const uint8_t *weapon_full(const char *weapon)
 {
 	const uint8_t *e = weapon && *weapon ? find_entry(T_WEAPON, weapon) : NULL;
-	const uint8_t *full = e ? *(const uint8_t *const *)(e + 8) : NULL;
+	const uint8_t *full = e ? *(const uint8_t *const *)(e + E_HEADER) : NULL;
 	return full && readable(full, 0x20) ? full : NULL;
 }
 
 static const uint8_t *weapon_def(const char *weapon)
 {
 	const uint8_t *full = weapon_full(weapon);
-	const uint8_t *def = full ? *(const uint8_t *const *)(full + 8) : NULL;
-	return def && readable(def, WEAPONDEF_WORLD_MODELS + 8) ? def : NULL;
+	const uint8_t *def = full ? *(const uint8_t *const *)(full + WEAPON_DEF) : NULL;
+	return def && readable(def, WEAPONDEF_WORLD_MODELS + sizeof(void *)) ? def : NULL;
 }
 
 static const char *weapon_world_model(const char *weapon)
 {
 	const uint8_t *def = weapon_def(weapon);
 	const uint8_t *const *models = def ? *(const uint8_t *const *const *)(def + WEAPONDEF_WORLD_MODELS) : NULL;
-	const uint8_t *model = models && readable(models, 8) ? models[0] : NULL;
-	const char *name = model && readable(model, 8) ? *(const char *const *)model : NULL;
+	const uint8_t *model = models && readable(models, sizeof(void *)) ? models[0] : NULL;
+	const char *name = model && readable(model, sizeof(void *)) ? *(const char *const *)model : NULL;
 	return name && readable(name, 1) && *name ? name : NULL;
 }
 
@@ -1830,13 +2050,24 @@ static int flag_code_ok(void)
 	static const struct {
 		unsigned rva;
 		uint8_t n, bytes[10];
-	} code[] = {{0x161933, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00}}, // DisableWeapons: or dword [rax+0x2bc], 0x80
+	} code[] = {
+#ifdef _WIN64
+		    {0x161933, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00}}, // DisableWeapons: or dword [rax+0x2bc], 0x80
 		    {0x164251, 7, {0x0f, 0xba, 0xf1, 0x1c, 0x89, 0x4a, 0x0c}},			   // AllowFire: btr ecx, 28; mov [rdx+0xc], ecx
 		    {0x1641e1, 7, {0x0f, 0xba, 0xf1, 0x1b, 0x89, 0x4a, 0x0c}},			   // AllowMelee: btr ecx, 27; mov [rdx+0xc], ecx
 		    {0x162a4e, 6, {0x8b, 0x8a, 0xbc, 0x02, 0x00, 0x00}},				   // AllowAds: mov ecx, [rdx+0x2bc] ...
 		    {0x162a58, 3, {0x83, 0xe1, 0xdf}},							   // ... and ecx, ~0x20
 		    {0x1619f3, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00}}, // DisableOffhandWeapons: or [rax+0x2bc], 0x1000
-		    {0x161ab3, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00}}}; // DisableWeaponSwitch: or [rax+0x2bc], 0x800
+		    {0x161ab3, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00}}  // DisableWeaponSwitch: or [rax+0x2bc], 0x800
+#else // (the same flags at the same offsets)
+		    {0x1b63e0, 10, {0x81, 0x8e, 0xbc, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00}}, // DisableWeapons: or dword [esi+0x2bc], 0x80
+		    {0x06b7cf, 7, {0x81, 0x66, 0x0c, 0xff, 0xff, 0xff, 0xef}},			   // AllowFire: and dword [esi+0xc], ~0x10000000
+		    {0x0880ff, 7, {0x81, 0x66, 0x0c, 0xff, 0xff, 0xff, 0xf7}},			   // AllowMelee: and dword [esi+0xc], ~0x08000000
+		    {0x1b7577, 7, {0x83, 0xa6, 0xbc, 0x02, 0x00, 0x00, 0xdf}},			   // AllowAds: and dword [esi+0x2bc], ~0x20
+		    {0x1b64c0, 10, {0x81, 0x8e, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00}}, // DisableOffhandWeapons: or [esi+0x2bc], 0x1000
+		    {0x1b65a0, 10, {0x81, 0x8e, 0xbc, 0x02, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00}}  // DisableWeaponSwitch: or [esi+0x2bc], 0x800
+#endif
+	};
 	ok = 1;
 	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
 		const uint8_t *at = img() + XR(code[i].rva);
@@ -1926,11 +2157,19 @@ static void gun_lift(int on)
 // model, rva 0xc5970, for the weapon's hide tags), checked each frame (a view model made anew is hidden again), and the parts this hid are shown again
 // after. Drawing only, this PC's view (lockstep-safe). The parts of a DObj go model after model: the models after the first take the last parts (as
 // DObjGetModelBoneIndex counts them, rva 0x296720).
+#ifdef _WIN64
 #define RVA_CLIENT_DOBJ XR(0x1fece0) // DObj *(int handle): the client's DObjs (the view models' from 0x800)
 #define DOBJ_NUM_MODELS 0xd
 #define DOBJ_NUM_PARTS 0xe
 #define DOBJ_MODELS 0xa8	   // XModel **
 #define XMODEL_NUM_PARTS 8	   // XModel: numBones
+#else
+#define RVA_CLIENT_DOBJ XRA(0x0f3c70)
+#define DOBJ_NUM_MODELS 9
+#define DOBJ_NUM_PARTS 0xa
+#define DOBJ_MODELS 0x98
+#define XMODEL_NUM_PARTS 4
+#endif
 #define VIEW_HANDLE 0x800
 static uint8_t *view_dobj[4];	   // per handle 0x800 + n: the DObj whose parts this hid
 static uint32_t view_hid[4][6];	   // the parts this hid in it
@@ -1940,12 +2179,16 @@ static int view_hands_parts[4];	   // (QA) the hands' parts left shown
 static int view_code_ok(void)
 {
 	static int ok = -1;
-	static const uint8_t head[6] = {0x48, 0x63, 0xc1, 0x48, 0x8d, 0x0d}; // movsxd rax, ecx; lea rcx, [the handles' table]
+#ifdef _WIN64
+	static const uint8_t head[] = {0x48, 0x63, 0xc1, 0x48, 0x8d, 0x0d}; // movsxd rax, ecx; lea rcx, [the handles' table]
+#else
+	static const uint8_t head[] = {0x8b, 0x44, 0x24, 0x04, 0x0f, 0xb7, 0x04, 0x45}; // mov eax, [esp+4]; movzx eax, word [eax*2+the handles' table]
+#endif
 	if (ok < 0) {
 		const uint8_t *at = img() + RVA_CLIENT_DOBJ;
 		ok = readable(at, sizeof(head)) && !memcmp(at, head, sizeof(head)) && gun_calls_ok();
 		if (!ok)
-			log_printf("looks: room: the game's code at rva 0x1fece0 is not the expected: the view keeps the weapon on the hands row");
+			log_printf("looks: room: the game's code of the client's models is not the expected: the view keeps the weapon on the hands row");
 	}
 	return ok;
 }
@@ -1973,7 +2216,7 @@ static void view_gun_hide(int h, int on)
 	}
 	const int models = d[DOBJ_NUM_MODELS], parts = d[DOBJ_NUM_PARTS];
 	uint8_t *const *list = *(uint8_t *const *const *)(d + DOBJ_MODELS);
-	if (models < 2 || !list || !readable(list, (size_t)models * 8))
+	if (models < 2 || !list || !readable(list, (size_t)models * sizeof(void *)))
 		return;
 	int first = parts; // the first part of the models after the hands
 	for (int m = models - 1; m >= 1; m--) {
@@ -2379,14 +2622,24 @@ static void inc_time_held(void)
 
 static void hold_install(void)
 {
+#ifdef _WIN64
 	static const uint8_t inc_head[] = {0x48, 0x89, 0x5c, 0x24, 0x08, 0x48, 0x89, 0x6c, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18};
 	static const uint8_t run_head[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x60};
+#define RUN_HOOK hook_function_near
+#else
+	static const uint8_t run_head[] = {0xa1, 0x40, 0x3c, 0x0a, 0x01, 0x83, 0xec, 0x18}; // mov eax, [0x10a3c40]; sub esp, 18h
+#define RUN_HOOK hook_function
+#endif
 	uint8_t *b = img();
 	const int anim_a = b[RVA_ANIM_TIME_CALL_A] == 0xe8 && hook_call(b + RVA_ANIM_TIME_CALL_A, (void *)anim_time_held_a, (void **)&anim_time_original_a);
 	const int anim_b = b[RVA_ANIM_TIME_CALL_B] == 0xe8 && hook_call(b + RVA_ANIM_TIME_CALL_B, (void *)anim_time_held_b, (void **)&anim_time_original_b);
-	const int run = hook_function_near(b + RVA_RUN_ENTITY, run_head, sizeof(run_head), (void *)run_entity_held, (void **)&run_entity_original);
+	const int run = RUN_HOOK(b + RVA_RUN_ENTITY, run_head, sizeof(run_head), (void *)run_entity_held, (void **)&run_entity_original);
 	// the time's hook last: without the others the level is not held
+#ifdef _WIN64
 	const int inc = anim_a && anim_b && run && hook_function(b + RVA_SCR_INC_TIME, inc_head, sizeof(inc_head), (void *)inc_time_held, (void **)&inc_time_original);
+#else
+	const int inc = anim_a && anim_b && run && b[RVA_SCR_INC_TIME_CALL] == 0xe8 && hook_call(b + RVA_SCR_INC_TIME_CALL, (void *)inc_time_held, (void **)&inc_time_original);
+#endif
 	log_printf("looks: room: the level's hold %s (script time %d, entities %d, animations %d %d)", inc ? "is ready" : "could not be hooked: the room opens with the level going on",
 		   inc, run, anim_a, anim_b);
 }
@@ -2429,7 +2682,11 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 	{ // the camera's glide to the head (from CAM_DELAY frames into the room, CAM_FRAMES long) as this PC's view shows it: the cgame's view origin (rva
 	  // 0x42d310) sampled every 4 ms; smooth when it moves in every drawn frame by a little, not once a game frame by a lot (in the split screen the two
 	  // players' views take turns there: only a pair's numbers mean anything)
+#ifdef _WIN64
 		const float *view = (const float *)(img() + XR(0x42d310));
+#else
+		const float *view = (const float *)(img() + XRA(0x37fae8));
+#endif
 		float last[3] = {0, 0, 0}, first[3] = {0, 0, 0}, biggest = 0.0f;
 		int changes = 0, moving_ms = 0;
 		const DWORD t0 = GetTickCount();
@@ -2704,17 +2961,12 @@ static DWORD WINAPI room_watch(LPVOID unused)
 	}
 	return 0;
 }
-#endif
 
 // Before a level's own zones: the fitting room's zones go (the level change unloads only the level's), and the images' loadDefs are kept while the level's
 // zones load (a source zone that is the level itself is built from them).
 int looks_room_held(void)
 {
-#ifdef _WIN64
 	return hold_on;
-#else
-	return 0;
-#endif
 }
 
 // The lobby's Change of looks row (access.c; owner, 2026-12-15): 0 off, 1 once a session, 2 before each mission (the default). The host's pick, kept in
@@ -2722,7 +2974,6 @@ int looks_room_held(void)
 static volatile LONG mode_value = -1;
 int looks_mode(void)
 {
-#ifdef _WIN64
 	if (mode_value < 0) {
 		char path[MAX_PATH], line[16] = "";
 		int m = 2;
@@ -2735,9 +2986,6 @@ int looks_mode(void)
 		InterlockedExchange(&mode_value, m);
 	}
 	return (int)mode_value;
-#else
-	return 2;
-#endif
 }
 
 void looks_mode_set(int mode)
@@ -2745,7 +2993,6 @@ void looks_mode_set(int mode)
 	if (mode < 0 || mode > 2)
 		return;
 	InterlockedExchange(&mode_value, mode);
-#ifdef _WIN64
 	char path[MAX_PATH];
 	if (cache_file(path, sizeof(path), ""))
 		CreateDirectoryA(path, NULL); // (made by the first level's zones otherwise)
@@ -2754,7 +3001,6 @@ void looks_mode_set(int mode)
 		fprintf(f, "%d\n", mode);
 		fclose(f);
 	}
-#endif
 }
 
 // A session continued from a checkpoint (src/saves.c, after the load of its snapshot): a new process, whose players' choice is not published
@@ -2763,7 +3009,6 @@ void looks_mode_set(int mode)
 // keeps what they wear, and a checkpoint taken before the level's room comes back to the room itself, which opens again.
 void looks_after_continue(void)
 {
-#ifdef _WIN64
 	if (!active || !catalog_count)
 		return;
 	const int net = !native_split_active();
@@ -2779,12 +3024,10 @@ void looks_after_continue(void)
 	game_cbuf_addtext(cmd);
 	log_printf("looks: a continued session: the players wear the %s kept choice (%d %d %d, %d %d %d)", net ? "network game's" : "split screen's", c[0], c[1], c[4], c[2],
 		   c[3], c[5]);
-#endif
 }
 
 void looks_level_begin(void)
 {
-#ifdef _WIN64
 	if (!active)
 		return;
 	view_fov_kept = view_mask_kept = 0; // (a level that ended while held: the next sets its own view)
@@ -2809,12 +3052,10 @@ void looks_level_begin(void)
 	InterlockedExchange(&filtering, 0);
 	looks_zone_capture_reset();
 	looks_zone_capture(1);
-#endif
 }
 
 void looks_level_zones(const char *map)
 {
-#ifdef _WIN64
 	if (!active || !map || !map[0])
 		return;
 	extend_pools();
@@ -2842,6 +3083,7 @@ void looks_level_zones(const char *map)
 			return;
 		}
 		wait_for_zones();
+		log_addresses("with the level in");
 		weapons_publish();
 		return;
 	}
@@ -2888,13 +3130,13 @@ void looks_level_zones(const char *map)
 			uint8_t *e = type >= 0 && type < 43 ? find_entry(type, tok) : NULL;
 			const char *text = ""; // a string's text, the start of a raw file
 			if (e && (type == 27 || type == 36)) {
-				uint8_t *h = *(uint8_t **)(e + 8);
+				uint8_t *h = *(uint8_t **)(e + E_HEADER);
 				if (type == 27)
 					text = *(const char **)h;
-				else if (*(int *)(h + 8) == 0) // (not compressed)
-					text = *(const char **)(h + 16);
+				else if (*(int *)(h + sizeof(void *)) == 0) // (not compressed)
+					text = *(const char **)(h + sizeof(void *) + 8);
 			}
-			log_printf("looks: QA: %s %s %s%.40s%s%.60s%s", type_names[type < 0 || type >= 43 ? 0 : type], tok, e ? "found in zone " : "not found", e ? zone_name(e[0x10]) : "",
+			log_printf("looks: QA: %s %s %s%.40s%s%.60s%s", type_names[type < 0 || type >= 43 ? 0 : type], tok, e ? "found in zone " : "not found", e ? zone_name(e[E_ZONE]) : "",
 				   *text ? ": \"" : "", text, *text ? "\"" : "");
 		}
 	// QA of the own zones (looks_zone.c): MW2COOP_QA_BUILD="<xmodel>|<type>:<name> ..." writes each (loaded now) with what it needs into
@@ -2914,8 +3156,8 @@ void looks_level_zones(const char *map)
 			char msg[400];
 			if (type == 100) { // "100:<xmodel>": a zone for each of the model's materials (the writer's material part on its own)
 				const uint8_t *model = looks_find_header(4, tok);
-				for (int i = 0; model && i < model[0xa]; i++) {
-					const uint8_t *m = (*(const uint8_t *const **)(model + 0x58))[i];
+				for (int i = 0; model && i < model[sizeof(void *) == 8 ? 0xa : 6]; i++) {
+					const uint8_t *m = (*(const uint8_t *const **)(model + (sizeof(void *) == 8 ? 0x58 : 0x3c)))[i];
 					const char *mname = looks_asset_name(5, m);
 					const long long size = mname ? looks_zone_build(5, mname, LOOKS_ZONE_PREFIX, msg, sizeof(msg)) : 0;
 					log_printf("looks: QA: zone of %s's material %d %s: %s%lld bytes: %s", tok, i, mname ? mname : "?", size ? "" : "FAILED, ", size, size || mname ? msg : "");
@@ -2932,7 +3174,4 @@ void looks_level_zones(const char *map)
 			}
 		}
 	}
-#else
-	(void)map;
-#endif
 }

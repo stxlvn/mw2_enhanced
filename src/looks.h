@@ -1,6 +1,6 @@
 #pragma once
 // The character looks add-on (src/looks.c): other levels' models in the running level. Nothing without mw2coop\looks\catalog.txt.
-void looks_early(void);                  // DllMain, after settings_load: the add-on's list; a larger zone memory and asset table (64-bit)
+void looks_early(void);                  // DllMain, after settings_load: the add-on's list; a larger zone memory and asset table
 void looks_install(void);                // with the other hooks: the source zones' registration filter
 void looks_level_begin(void);            // before a level's own zones (zones.c)
 void looks_level_zones(const char *map); // after them: the catalog's own zones built once, the chosen ones loaded, waited for
@@ -22,5 +22,5 @@ typedef struct {
 	char value[LOOKS_MENU_ROWS][200]; // each row's value (the game's code page)
 } looks_menu_t;
 int looks_menu_get(int seat, looks_menu_t *m); // seat 0 player 1, 1 player 2; 0 when his room is not open (main thread)
-void looks_menu_draw(void);                    // native.c, after every cgame draw: the menu over this view (looks_menu.c, 64-bit)
+void looks_menu_draw(void);                    // native.c, after every cgame draw: the menu over this view (looks_menu.c)
 void looks_menu_draw_view(int seat);           // native.c, the split screen: player 1's menu in his own frame, before player 2's begins

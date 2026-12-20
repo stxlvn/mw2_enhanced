@@ -116,19 +116,19 @@ void zones_pools_reset(void)
 }
 
 // For the looks add-on's source zones (looks.c): a pool extended once per database; its entries the type's own size (DB_GetXAssetTypeSize, 64-bit rva 0xdb6f0,
-// the size DB_AddXAsset copies into a pool entry), rounded up to 16. 64-bit only (the add-on is).
+// 32-bit 0x448010; the size DB_AddXAsset copies into a pool entry), rounded up to 16.
+#ifdef _WIN64
+#define RVA_TYPE_SIZE XR(0xdb6f0)
+#else
+#define RVA_TYPE_SIZE XRA(0x48010)
+#endif
 void zones_pool_extend_once(int type, int extra)
 {
-#ifdef _WIN64
 	if (type < 0 || type >= 43 || pool_once[type]++)
 		return;
-	const int size = ((int (*)(int))((uint8_t *)GetModuleHandleA(NULL) + XR(0xdb6f0)))(type);
+	const int size = ((int (*)(int))((uint8_t *)GetModuleHandleA(NULL) + RVA_TYPE_SIZE))(type);
 	if (size > 0 && size <= 4096)
 		pool_extend(type, extra, ((size_t)size + 15) & ~(size_t)15);
-#else
-	(void)type;
-	(void)extra;
-#endif
 }
 
 

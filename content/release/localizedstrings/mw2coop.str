@@ -178,8 +178,8 @@ LANG_ENGLISH        "Your mod's files are not the host's (MW2 Enhanced %s): inst
 LANG_RUSSIAN        "Файлы мода у вас не такие, как у хоста (MW2 Enhanced %s): установите ту же версию заново, целиком"
 
 REFERENCE           MW2COOP_VER_LOOKS_HOST
-LANG_ENGLISH        "The host plays with the looks add-on: both players need it (the 64-bit game). Install it too, or the host takes it out"
-LANG_RUSSIAN        "Хост играет с дополнением внешности: оно нужно обоим (64-битная игра). Поставьте его тоже, или пусть хост его уберёт"
+LANG_ENGLISH        "The host plays with the looks add-on: both players need it (not for the iw4x-sp client). Install it too, or the host takes it out"
+LANG_RUSSIAN        "Хост играет с дополнением внешности: оно нужно обоим (клиенту iw4x-sp не подходит). Поставьте его тоже, или пусть хост его уберёт"
 
 REFERENCE           MW2COOP_VER_LOOKS_HERE
 LANG_ENGLISH        "You have the looks add-on and the host does not: both players need it. The host installs it too, or you take it out"

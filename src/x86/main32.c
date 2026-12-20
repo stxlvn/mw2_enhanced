@@ -13,6 +13,7 @@
 #include "addr.h"
 #include "lockstep.h"
 #include "log.h"
+#include "looks.h"
 #include "scripts.h"
 #include "zones.h"
 #include "control.h"
@@ -285,6 +286,8 @@ static void install_all(void)
 	addr_scratch_check("after localize_install");
 	zones_install();
 	addr_scratch_check("after zones_install");
+	looks_install(); // (not in the iw4x-sp profile: looks_early)
+	addr_scratch_check("after looks_install");
 	scrdebug_install();
 	addr_scratch_check("after scrdebug_install");
 	net_install();
@@ -470,6 +473,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 		   GetCurrentProcessId());
 	detect_iw4x_process();
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
+	looks_early(); // the looks add-on (mw2coop\looks\): a larger zone memory and asset table, before the game makes them (src/looks.c)
 	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)
 	d3dcap_install(); // the exe's imports are loaded and its code has not run: the game has not created its device yet
 	menus_iw4x_mp_early(0); // (iw4x-sp: the game's own Multiplayer starts IW4x before the mod has its menus, src/menus.c)

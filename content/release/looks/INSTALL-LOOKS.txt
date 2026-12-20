@@ -1,11 +1,11 @@
-Character looks add-on for Modern Warfare 2 Enhanced {VERSION} (64-bit game)
+Character looks add-on for Modern Warfare 2 Enhanced {VERSION} (the 64-bit and the 32-bit game)
 https://github.com/stxlvn/mw2_enhanced
 
 === По-русски ===
 
 Примерочная в начале миссии: каждый игрок выбирает голову и тело из всех персонажей игры, руки от первого
 лица из снаряжения кампании, а в режиме «каждая миссия» ещё основное и второе оружие. Пока оба не нажали «Готово», миссия стоит. Работает в
-разделённом экране и в сетевой игре. Нужна 64-битная игра с модом той же версии (32-битной игре и
+разделённом экране и в сетевой игре. Подходит 64-битной и 32-битной игре с модом той же версии (клиенту
 iw4x-sp этот аддон не подходит).
 
 1. Распакуйте этот архив в папку игры (рядом с iw4sp.exe): появится mw2coop\looks\catalog.txt.
@@ -21,8 +21,8 @@ mw2coop\mw2coop.log, начинающиеся с "looks:", говорят поч
 
 A fitting room at a mission's start: each player picks a head and a body from every character of the game,
 first-person hands from the campaign's loadouts, and with "each mission" also the primary and secondary weapons. The mission waits until both press Done. It
-works in the split screen and in a network game. Needs the 64-bit game with the same version of the mod (the
-32-bit game and iw4x-sp cannot use this add-on).
+works in the split screen and in a network game. For the 64-bit and the 32-bit game with the same version of
+the mod (the iw4x-sp client cannot use this add-on).
 
 1. Unzip this archive into the game folder (next to iw4sp.exe): it adds mw2coop\looks\catalog.txt.
 2. In a network game both PCs need the add-on, or the join is refused (the mod says which PC lacks it).

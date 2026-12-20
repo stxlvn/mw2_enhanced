@@ -5,11 +5,20 @@
 // The looks add-on's own zones (looks_zone.c): written once from a source zone in memory, loaded from mw2coop\looks\cache.
 #define LOOKS_ZONE_PREFIX "looks_"
 
+// A GfxImage: its size, and where its name is.
 #ifdef _WIN64
+#define IMAGE_SIZE 0x28
+#define IMAGE_NAME 0x20
+#else
+#define IMAGE_SIZE 0x20
+#define IMAGE_NAME 0x1c
+#endif
+
 void looks_zone_install(void);                            // the zone folder for looks_* zones, and the images' loadDefs kept while source zones load
 void looks_zone_capture(int on);                          // keep the loadDefs (while the source zones load)
 void looks_zone_capture_reset(void);                      // forget the kept loadDefs
-const uint8_t *looks_zone_loaddef(const char *image_name, const uint8_t **image); // an image's 16-byte loadDef and 0x28-byte struct as its zone had them, or NULL
+void looks_zone_textures(int on);                         // 0: the images of the zones loading now get no texture (a source zone nothing is drawn from; 32-bit)
+const uint8_t *looks_zone_loaddef(const char *image_name, const uint8_t **image); // an image's 16-byte loadDef and IMAGE_SIZE-byte struct as its zone had them, or NULL
 
 // The stream writer: the eight blocks' positions follow the game's loader (TEMP is given back at each POP from it).
 typedef struct {
@@ -25,7 +34,7 @@ typedef struct {
 void zw_init(zw_t *z);
 void zw_free(zw_t *z);
 void zw_bytes(zw_t *z, const void *p, size_t n); // p NULL: zeros
-void zw_u64(zw_t *z, uint64_t v);
+void zw_ptr(zw_t *z, int follows); // a pointer in the stream: -1 (its data follows) or 0
 void zw_align(zw_t *z, unsigned a);
 void zw_push(zw_t *z, int block);
 void zw_pop(zw_t *z);
@@ -52,4 +61,3 @@ void looks_asset_stub(build_t *b, int type, const uint8_t *h);
 
 // looks.c
 const uint8_t *looks_find_header(int type, const char *name); // a loaded asset's header, or NULL
-#endif

@@ -4994,11 +4994,13 @@ static void brief_install(void)
 // none of them: a 28 s wait passed the ring's 128 (EXE_ERR_CLIENT_CMD_OVERFLOW on the client), and after a 10 s wait the client's first messages carried about 50
 // (1.8 KB each), more than the host's input buffer of one game frame (4096 bytes, VA 0x431300) holds when three land in one frame: "Packet is 3290 bytes, unable to add
 // 1649 more" (VA 0x65b397). iw4x-sp sessions broke so right after the briefing, most often after a rejoin (QA rj10/rj11, 2026-11-24). The mod's commands are left out too.
+// And "wait", with which the fitting room's steps wait their frames (src/looks.c room_next): up to 200 of them a second while its models load, and a client whose host
+// was still loading the mission had 129 waiting after 0.7 s (QA 2026-12-20, the room of a session's second mission). No script listens for it.
 #define REF_CMD_NOTIFY_TEST 0x4b6e0
 static const uint8_t cmd_notify_test_bytes[] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x6a, 0x08, 0x68}; // push esi; mov esi, [esp+8]; push 8; push "profile_"
 static unsigned char cmd_notify_test(const char *name)
 {
-	if (!name || !_strnicmp(name, "profile_", 8) || !_stricmp(name, "updategamerprofile") || !_stricmp(name, "UpdateDvarsFromProfile"))
+	if (!name || !_strnicmp(name, "profile_", 8) || !_stricmp(name, "updategamerprofile") || !_stricmp(name, "UpdateDvarsFromProfile") || !_stricmp(name, "wait"))
 		return 0;
 	if (*name == '+' || *name == '-') // (a held key's pair: +mw2coop_talk, -mw2coop_ping)
 		name++;
@@ -5014,7 +5016,7 @@ static void cmd_notify_install(void)
 	}
 	// (the one caller pushes the name, tests AL and keeps nothing in ECX or EDX across the call: the original calls two string compares)
 	hook_jump(p, 16, (void *)cmd_notify_test, 0xcc);
-	log_printf("menus: a co-op client keeps the mod's own commands from its host");
+	log_printf("menus: a co-op client keeps the mod's own commands and the console's waits from its host");
 }
 #endif
 
