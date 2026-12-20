@@ -43,3 +43,20 @@ mw2coop patch for maps/_slowmo_breach.gsc (Modern Warfare 2, 64-bit Steam build)
 @@@ with
 				if ( !isdefined( trigger ) || !isdefined( trigger.breach_origin ) || distance( ent.origin, trigger.breach_origin ) > 80 )
 @@@ end
+
+4. The one who only goes in (the other one plants the charge) kept his "weapon before the breach" for good: at a later breach where he planted the charge, the game put
+   that old weapon back into his hands instead of the one he held (found 2026-12-20 with a player's report about breaches).
+@@@ replace
+enable_passive_weapons()
+{
+	wait 2.2;
+	self EnableWeapons();
+}
+@@@ with
+enable_passive_weapons()
+{
+	wait 2.2;
+	self EnableWeapons();
+	self.prebreachCurrentWeapon = undefined;
+}
+@@@ end

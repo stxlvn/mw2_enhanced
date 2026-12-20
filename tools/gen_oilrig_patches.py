@@ -88,11 +88,13 @@ p.subst('friendly_should_speed_up', 'within_fov( level.player.origin, level.play
         'maps\\_mw2coop::any_player_sees( self, level.cosine[ "60" ] )')
 
 p.note('''10. The prisoner walk-off before the C4 ambush: the two hostages in the upper room are hidden and posed only while no player
-   looks at them (it waited for player 1's view alone: with him looking their way, and the client elsewhere, it never went on),
-   and the friendly plants his C4 once no player stands in the blast zone (it looked at player 1 alone).''')
+   looks at them (it waited for player 1's view alone: with him looking their way, and the client elsewhere, it never went on):
+   two players who plant and stand guard there nearly always have them in view, so the hostages stayed until the blast (a player's
+   report, 2026-12-20). With two, only a player who really sees one counts, and after 8 s they go anyway (hostages_seen).
+   And the friendly plants his C4 once no player stands in the blast zone (it looked at player 1 alone).''')
 p.subst('hostage_manhandle_sequence',
         'while ( within_fov( level.player getEye(), level.player getPlayerAngles(), aHostagesForSequence[ 0 ].origin, level.cosine[ "45" ] ) )',
-        'while ( maps\\_mw2coop::any_player_sees( aHostagesForSequence[ 0 ], level.cosine[ "45" ] ) )')
+        'while ( ' + M + 'hostages_seen( aHostagesForSequence ) )')
 p.subst('friendly_plant_c4', 'while( level.player isTouching( safeVolume ) )', 'while( maps\\_mw2coop::any_player_touching( safeVolume ) )')
 
 p.note('''11. The deck-2 helicopter's damage ramp (heli_ramp_up_damage, Recruit and Regular: a short invulnerability after each

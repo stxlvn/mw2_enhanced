@@ -372,3 +372,31 @@ railing_grace()
 		wait 0.25;
 	}
 }
+
+// hostage_manhandle_sequence(), once a player has begun to plant the C4 on the bodies: do the two hostages of the upper room have to stay where they are (they are
+// hidden and posed outside, to be walked off by the SEALs, behind the players' backs)? In single player while they are in the player's view cone. Two players are in
+// that small room, one plants, one stands guard: one of them nearly always had a hostage within 45 degrees, through a wall too, and the hostages stayed until the
+// blast (a player's report, 2026-12-20). With two players only one who really sees a hostage counts, and after 8 s they go anyway.
+hostages_seen( hostages )
+{
+	if ( !coop() )
+		return within_fov( level.player GetEye(), level.player GetPlayerAngles(), hostages[ 0 ].origin, level.cosine[ "45" ] );
+	if ( !isdefined( level.mw2coop_hostages_since ) )
+		level.mw2coop_hostages_since = GetTime();
+	if ( GetTime() - level.mw2coop_hostages_since > 8000 )
+	{
+		maps\_mw2coop::state( "oilrig: the hostages go although a player looks at them (8 s)" );
+		return false;
+	}
+	foreach ( hostage in hostages )
+	{
+		if ( !isdefined( hostage ) )
+			continue;
+		at = hostage.origin + ( 0, 0, 24 );
+		foreach ( player in level.players )
+			if ( IsAlive( player ) && within_fov( player GetEye(), player GetPlayerAngles(), at, level.cosine[ "45" ] ) && SightTracePassed( player GetEye(), at, false, hostage ) )
+				return true;
+	}
+	maps\_mw2coop::state( "oilrig: nobody sees the hostages, they are led out" );
+	return false;
+}

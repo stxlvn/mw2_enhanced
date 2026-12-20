@@ -4479,6 +4479,26 @@ static volatile LONG campaign_lobby_return_pending;
 static volatile LONG campaign_mission_seen;
 static volatile LONG campaign_lobby_seen;
 static volatile LONG campaign_main_return_pending;
+static volatile LONG join_began;    // GetTickCount of a join (a Steam invite's, or by address) whose host has not let the player into the lobby yet, 0: none
+static volatile LONG join_answered; // a packet came from that host (the lobby's menu opens at once, before he answers)
+static uint32_t join_ip[2];	    // his addresses, as the game has them
+void menus_join_begins(const uint8_t *ip, const uint8_t *ip2)
+{
+	memcpy(&join_ip[0], ip, 4);
+	memcpy(&join_ip[1], ip2 ? ip2 : ip, 4);
+	InterlockedExchange(&join_answered, 0);
+	InterlockedExchange(&join_began, (LONG)(GetTickCount() | 1));
+}
+
+void menus_join_packet(const uint8_t *ip) // (net.c: any packet given to the game; ip: whom it is from)
+{
+	uint32_t from;
+	if (!join_began || join_answered)
+		return;
+	memcpy(&from, ip, 4);
+	if (from == join_ip[0] || from == join_ip[1])
+		InterlockedExchange(&join_answered, 1);
+}
 static volatile LONG campaign_main_route_tick; // when main_selection was last asked for, 0 when not waiting for it
 static volatile LONG campaign_main_route_tries;
 static void campaign_loading_begin(void)
@@ -5159,6 +5179,25 @@ void menus_poll(void)
 			InterlockedExchange(&campaign_lobby_return_queued, 0);
 			InterlockedExchange(&campaign_lobby_return_pending, 0);
 		}
+		// A join whose host never answered leaves the player in the Special Ops menu, as the game's own co-op does, whatever he was invited
+		// to: the mission is not known then, so the checks below, which ask for a campaign one, never saw it (a player, 2026-12-20: "accepted the invite, does not
+		// connect, and throws me into the Special Ops menu"). To the main menu, where the campaign's lobby list is too.
+		{
+			static int polls; // (one poll more: the game opens its message with that menu)
+			const LONG began = InterlockedCompareExchange(&join_began, 0, 0);
+			const DWORD since = GetTickCount() - (DWORD)began;
+			const int ended = began && since > 1500 && !base[RVA_PARTY_ACTIVE] && ui == 0x0e;
+			if (!ended)
+				polls = 0;
+			if (began && ((join_answered && ui == 0x0b) || v[0] == '1' || since > 180000))
+				InterlockedExchange(&join_began, 0);
+			else if (ended && ++polls >= 2) {
+				InterlockedExchange(&join_began, 0);
+				InterlockedExchange(&campaign_main_return_pending, 1);
+				log_printf("menus: the join ended %lu ms after it began, the host %s: back to the main menu", (unsigned long)since,
+					   join_answered ? "let nobody in" : "never answered");
+			}
+		}
 		// Leaving the campaign lobby through leave_lobby_warning takes the engine's
 		// shared Special Ops exit path. If no campaign level just ended, that path
 		// must land on the single-player main menu instead of main_specops.
@@ -5589,6 +5628,7 @@ static void tick_f(void)
 	unlock_missions_tick();
 	find_tick();
 	addr_scratch_check("in the menu tick's patches");
+	steamnet_tick(InterlockedCompareExchange(&join_began, 0, 0) != 0);
 	int campaign = campaign_lobby();
 	int spec_split = spec_split_lobby();
 	InterlockedExchange(&specops_online_set, !campaign && !spec_split && specops_online_lobby());
@@ -5638,11 +5678,21 @@ static void tick_f(void)
 		} else
 			party_gone_since = 0;
 	}
-	if (InterlockedExchange(&campaign_main_return_pending, 0)) {
-		game_cbuf_addtext("openmenu main_selection\n");
-		LONG tries = InterlockedIncrement(&campaign_main_route_tries);
-		InterlockedExchange(&campaign_main_route_tick, (LONG)GetTickCount() | 1);
-		log_printf("menus: campaign lobby exit routed to main_selection (ui state %d, try %ld)", *(volatile int *)(base + RVA_UI_STATE), (long)tries);
+	// (not over the game's own message, "no signal from the other player for 12 s": opening a menu closes it unread)
+	static int message_read;
+	if (campaign_main_return_pending && ui_error_popup_open()) {
+		if (!message_read)
+			log_printf("menus: the game shows an error message: the main menu once it is closed");
+		message_read = 1;
+	} else if (InterlockedExchange(&campaign_main_return_pending, 0)) {
+		const int at = *(volatile int *)(base + RVA_UI_STATE);
+		if (!message_read || at == 0x0e) {
+			game_cbuf_addtext("openmenu main_selection\n");
+			LONG tries = InterlockedIncrement(&campaign_main_route_tries);
+			InterlockedExchange(&campaign_main_route_tick, (LONG)GetTickCount() | 1);
+			log_printf("menus: campaign lobby exit routed to main_selection (ui state %d, try %ld)", at, (long)tries);
+		}
+		message_read = 0;
 	}
 	if (InterlockedExchange(&campaign_lobby_return_pending, 0)) {
 		if (campaign && *(volatile int *)(base + RVA_UI_STATE) == 0x0e) {

@@ -20,6 +20,12 @@
 // side is the same as steam_relay's (P2P sessions from Steam friends accepted, channel 7 read), on in both. A session that works directly is not
 // changed, and a host with an older mod is joined as before.
 //
+// A Steam session takes time: the two Steam clients look for a way past both NATs first and fall back to Valve's relays after that. It used to begin with the
+// game's first packet through Steam, 3 s into the join, and the game gives a join 23 s (coop_connectLobbyTimeout; it repeats its request for 20 s,
+// reliableTimeoutTime) and a lobby 12 s without a sign of the host (coop_lobbyTimeout). A player behind his provider's NAT could not get to a host abroad, over a VPN he did (a report, 2026-12-20; no log of it). So the
+// session is asked for at once, by a small packet the other side throws away (HELLO; an older mod gives it to the game, which ignores an unknown command), and
+// a join through a Steam invite has more time. What Steam says about the session goes into the log (steamnet_tick, P2PSessionConnectFail_t).
+//
 // QA without a second Steam account (MW2COOP_FAKESTEAM=<port>,<port>): two copies on one PC swap their "Steam" packets over 127.0.0.1 instead, each
 // with the other's made-up Steam ID, and mw2coop_join arms the fallback as a Steam invite does; MW2COOP_QA_UNREACHABLE=1 (net.c) drops every packet
 // that comes from another address straight to the game's socket, as a router that lets nothing in.
@@ -37,6 +43,7 @@
 #include "game.h"
 #include "hook.h"
 #include "log.h"
+#include "menus.h"
 #include "settings.h"
 #include "steamnet.h"
 
@@ -60,6 +67,13 @@
 #define P2P_UNRELIABLE_MAX 1200
 #define P2P_PACKET_MAX 0x4400 // the largest packet this file passes (the stand-in's and the receive buffers)
 #define CALLBACK_P2P_SESSION_REQUEST 1202
+#define CALLBACK_P2P_CONNECT_FAIL 1203
+static const char HELLO[12] = {(char)0xff, (char)0xff, (char)0xff, (char)0xff, 'm', 'w', '2', 'h', 'e', 'l', 'l', 'o'};
+#define JOIN_WAIT_S 45 // coop_connectLobbyTimeout and coop_lobbyTimeout for a join through a Steam invite, and the game's own values
+#define JOIN_WAIT_DEFAULT_S 23
+#define LOBBY_WAIT_S 30
+#define LOBBY_WAIT_DEFAULT_S 12
+#define LONG_WAIT_MS 60000 // the longer ones hold this long from the join on (or until it has failed)
 
 static int enabled; // the Steam path is there (P2P sessions accepted, channel 7 read, virtual addresses sent through Steam): steam_relay=1 or the fallback
 static int always;  // steam_relay=1: a Steam join goes through Steam from its first packet
@@ -78,7 +92,17 @@ static struct {
 	volatile LONG heard;      // a packet came from it straight: the fallback is over for this join
 	volatile LONG through;    // its packets go through Steam
 	struct sockaddr_in alias; // the address the game sends to: the host's packets from Steam are given to the game as from it
+	DWORD armed;              // GetTickCount of the join
+	volatile LONG steam_heard; // a packet of the host's came through Steam (not the HELLO)
 } fb;
+static volatile LONG lobby_wait_set; // the longer waits are set (steamnet_tick puts the game's own back)
+
+static void lobby_waits(int join_s, int lobby_s)
+{
+	char cmd[128]; // (the game stops repeating its request 3 s before it gives the join up: 20000 ms and 23 s)
+	snprintf(cmd, sizeof(cmd), "set coop_connectLobbyTimeout %d\nset reliableTimeoutTime %d\nset coop_lobbyTimeout %d\n", join_s, (join_s - 3) * 1000, lobby_s);
+	game_cbuf_addtext(cmd);
+}
 
 // QA (MW2COOP_FAKESTEAM=<port a>,<port b>): "Steam" is a UDP socket on 127.0.0.1; the copy that binds port a first is a, the other b; a copy's Steam ID
 // is FAKE_ID | its port
@@ -174,6 +198,21 @@ static void p2p_send(uint64_t id, const void *data, uint32_t size)
 		char pkt[P2P_PACKET_MAX + 8]; // (QA only)
 		const uint64_t me = FAKE_ID | fake_me;
 		if (size > P2P_PACKET_MAX)
+			return;
+		// MW2COOP_QA_STEAMDELAY=<ms>: the session takes that long from the joining copy's first packet, as a real one does; what it sends until then is lost
+		static int begun;
+		static DWORD first;
+		static int delay = -1;
+		if (delay < 0) {
+			char v[16] = "";
+			GetEnvironmentVariableA("MW2COOP_QA_STEAMDELAY", v, sizeof(v));
+			delay = atoi(v);
+		}
+		if (!begun && fb.id) {
+			begun = 1;
+			first = GetTickCount();
+		}
+		if (fb.id && GetTickCount() - first < (DWORD)delay)
 			return;
 		memcpy(pkt, &me, 8);
 		memcpy(pkt + 8, data, size);
@@ -396,8 +435,12 @@ int steamnet_receive(char *buf, int len, struct sockaddr *from, int *fromlen)
 	char packet[P2P_PACKET_MAX]; // (on the stack: the game's reads and the briefing drain thread of net.c can both be here, audit 2026-11-18)
 	uint64_t id = 0;
 	uint32_t got = 0;
-	if (!p2p_read(packet, sizeof(packet), &got, &id))
-		return 0;
+	do {
+		if (!p2p_read(packet, sizeof(packet), &got, &id))
+			return 0;
+	} while (got == sizeof(HELLO) && memcmp(packet, HELLO, sizeof(HELLO)) == 0); // (a friend's game asks for the session: Steam has it now, nothing for the game)
+	if (id && id == fb.id && InterlockedExchange(&fb.steam_heard, 1) == 0)
+		log_printf("steamnet: the host answers through Steam, %lu ms after the join", (unsigned long)(GetTickCount() - fb.armed));
 	// The watched host sends through Steam before the 3 s are over: a rejoin, whose host still has this PC at its Steam address (issue 38's QA pair,
 	// 2026-12-12: the host's packets came as from 240.10.0.1 for those 3 s, and the guard of net.c dropped them as a stranger's). His packets come the way
 	// they came before: ours go through Steam from now on too.
@@ -465,6 +508,30 @@ static void THISCALL on_session_request(void *self, void *param)
 	log_printf("steamnet: P2P session from %016llx %s", (unsigned long long)id, ok ? "accepted (Steam friend)" : "ignored");
 }
 
+// P2PSessionConnectFail_t {CSteamID remote; uint8 error}
+static void THISCALL on_connect_fail(void *self, void *param)
+{
+	(void)self;
+	static const char *const why[] = {"none", "he is not running this game", "no rights to the game", "he is not logged in to Steam", "time-out: no way to him was found"};
+	uint64_t id;
+	memcpy(&id, param, 8);
+	const uint8_t error = ((const uint8_t *)param)[8];
+	log_printf("steamnet: the Steam session with %016llx failed: error %u (%s)", (unsigned long long)id, (unsigned)error,
+		   error < sizeof(why) / sizeof(why[0]) ? why[error] : "?");
+}
+
+static void THISCALL on_connect_fail_io(void *self, void *param, char io_failure, uint64_t call)
+{
+	(void)io_failure, (void)call;
+	on_connect_fail(self, param);
+}
+
+static int THISCALL connect_fail_size(void *self)
+{
+	(void)self;
+	return 9; // (packed)
+}
+
 static void THISCALL on_session_request_io(void *self, void *param, char io_failure, uint64_t call)
 {
 	(void)io_failure, (void)call;
@@ -479,6 +546,35 @@ static int THISCALL session_request_size(void *self)
 
 static void *callback_vtable[] = {(void *)on_session_request, (void *)on_session_request_io, (void *)session_request_size};
 static CallbackBase session_request = {callback_vtable, 0, {0}, CALLBACK_P2P_SESSION_REQUEST};
+static void *fail_vtable[] = {(void *)on_connect_fail, (void *)on_connect_fail_io, (void *)connect_fail_size};
+static CallbackBase connect_fail = {fail_vtable, 0, {0}, CALLBACK_P2P_CONNECT_FAIL};
+
+// The menus' tick (the main thread): the join's longer wait ends with the join, and the log gets what Steam says about the session while its packets go there
+void steamnet_tick(int joining)
+{
+	if (!enabled || !lobby_wait_set)
+		return;
+	static DWORD said;
+	const DWORD now = GetTickCount();
+	if (fb.id && fb.through && !fb.steam_heard && joining && now - said >= 3000 && fake_sock == INVALID_SOCKET) {
+		said = now;
+		void *net = networking();
+		uint8_t st[32] = {0}; // P2PSessionState_t {uint8 active, connecting, error, using relay; int32 bytes, packets queued; uint32 ip; uint16 port}
+		if (net && ((char (THISCALL *)(void *, uint64_t, void *))VT(net, 6))(net, fb.id, st))
+			log_printf("steamnet: %lu ms into the join, the Steam session: active %u, connecting %u, error %u, through a relay %u", (unsigned long)(now - fb.armed),
+				   (unsigned)st[0], (unsigned)st[1], (unsigned)st[2], (unsigned)st[3]);
+		else
+			log_printf("steamnet: %lu ms into the join, Steam has no session with the host", (unsigned long)(now - fb.armed));
+	}
+	const DWORD since = now - fb.armed;
+	const int answered = fb.heard || fb.steam_heard;
+	if (since < 2000 || (since < LONG_WAIT_MS && (joining || answered || !fb.id)))
+		return;
+	InterlockedExchange(&lobby_wait_set, 0);
+	lobby_waits(JOIN_WAIT_DEFAULT_S, LOBBY_WAIT_DEFAULT_S);
+	if (fb.id && !answered)
+		log_printf("steamnet: the join is over after %lu ms, the host answered neither straight nor through Steam", (unsigned long)(now - fb.armed));
+}
 
 // ---------------------------------------------------------------- the client's Steam join
 
@@ -487,6 +583,12 @@ static CallbackBase session_request = {callback_vtable, 0, {0}, CALLBACK_P2P_SES
 // +0x10/+0x12 ports (see party.c). 64 bits: the original body is repeated after the rewrite.
 // 32 bits: VA 0x4090c0, cdecl (localClient, hostInfo, *ip, *port) too: it ends the co-op shutdown of an earlier session and jumps to
 // PartyClient_Join (VA 0x42fc40) with the same stack arguments, so the replacement rewrites the host info and calls the original.
+static void lobby_wait_longer(void)
+{
+	InterlockedExchange(&lobby_wait_set, 1);
+	lobby_waits(JOIN_WAIT_S, LOBBY_WAIT_S);
+}
+
 // the fallback watches this join: the host's address answers, or its packets go through Steam (see the top)
 static void fallback_arm(uint64_t host, const uint8_t *internal_ip, uint16_t internal_port, const uint8_t *external_ip, uint16_t external_port, const char *how)
 {
@@ -496,7 +598,12 @@ static void fallback_arm(uint64_t host, const uint8_t *internal_ip, uint16_t int
 	memcpy(fb.ip[1], external_ip, 4);
 	fb.port[0] = internal_port, fb.port[1] = external_port;
 	fb.id = host;
+	fb.armed = GetTickCount();
 	LeaveCriticalSection(&peers_lock);
+	if (!GetEnvironmentVariableA("MW2COOP_QA_OLDJOIN", NULL, 0)) { // (QA: 1 joins as v1.8.2 did)
+		p2p_send(host, HELLO, sizeof(HELLO)); // Steam begins the session now, not when it is needed
+		lobby_wait_longer();
+	}
 	log_printf("steamnet: %s %016llx at %u.%u.%u.%u:%u / %u.%u.%u.%u:%u; through Steam if nothing comes back from there in %d s", how, (unsigned long long)host,
 		   internal_ip[0], internal_ip[1], internal_ip[2], internal_ip[3], (unsigned)internal_port, external_ip[0], external_ip[1], external_ip[2],
 		   external_ip[3], (unsigned)external_port, FALLBACK_MS / 1000);
@@ -513,6 +620,7 @@ static void steam_host_info(uint8_t *host_info)
 	uint64_t host;
 	memcpy(&host, host_info, 8);
 	if (!always) {
+		menus_join_begins(host_info + 8, host_info + 0xc);
 		if (fallback && host) {
 			uint16_t internal_port, external_port;
 			memcpy(&internal_port, host_info + 0x10, 2);
@@ -525,11 +633,14 @@ static void steam_host_info(uint8_t *host_info)
 	if (n >= 0) {
 		uint8_t ip[4] = {VIRTUAL_A, VIRTUAL_B, 0, (uint8_t)(n + 1)};
 		uint16_t port = settings_port();
+		menus_join_begins(ip, NULL);
 		memcpy(host_info + 8, ip, 4);
 		memcpy(host_info + 0xc, ip, 4);
 		memcpy(host_info + 0x10, &port, 2);
 		memcpy(host_info + 0x12, &port, 2);
 		log_printf("steamnet: joining host %016llx through Steam (240.10.0.%d)", (unsigned long long)host, n + 1);
+		fb.armed = GetTickCount(); // (fb.id stays 0: nothing to fall back to)
+		lobby_wait_longer();
 	}
 }
 
@@ -628,8 +739,10 @@ void steamnet_install(void)
 
 	HMODULE h = GetModuleHandleA(STEAM_DLL);
 	void (*reg)(void *, int) = h ? (void (*)(void *, int))GetProcAddress(h, "SteamAPI_RegisterCallback") : NULL;
-	if (reg)
+	if (reg) {
 		reg(&session_request, CALLBACK_P2P_SESSION_REQUEST);
+		reg(&connect_fail, CALLBACK_P2P_CONNECT_FAIL);
+	}
 	void *net = fake_sock == INVALID_SOCKET && !net_from_client ? networking() : NULL; // (from the Steam client: when first used, after the game's SteamAPI_Init)
 	if (net)
 		((char (THISCALL *)(void *, char))VT(net, 7))(net, 1); // AllowP2PPacketRelay

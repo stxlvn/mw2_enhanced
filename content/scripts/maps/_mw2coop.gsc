@@ -1134,6 +1134,20 @@ own_weapon_busy( weapon )
 	return is_in_array( level.mw2coop_own_weapons, weapon ) && level.player2 IsLinked();
 }
 
+// The "weapon" of a scene one player plays by himself: the charge of a slow motion breach (maps\_slowmo_breach gives it to the one who plants it and takes it
+// back) and the knife of the rope in Just Like Old Times. Never passed on (a player's report, 2026-12-20: at one door player 1 shot as he should, and player 2,
+// who was given the charge too, planted it a second time), and never taken from player 2 because player 1's is gone.
+scene_weapon( weapon )
+{
+	return weapon == "usp_scripted" || weapon == "rappel_knife";
+}
+
+// His weapons are away by what he does himself: he slides down a hill (maps\_utility::BeginSliding) or breaches a door. They come back by themselves.
+hands_put_away( player )
+{
+	return isdefined( player.slideModel ) || isdefined( player.prebreachCurrentWeapon );
+}
+
 // Neither player sees the inside of the other one's body. Team Player's wake-up: player 2 shares player 1's view rig, both cameras on one spot; Cliffhanger: Soap
 // catches the players in turn and the second one hangs where the first did; and the players do not collide, so one can walk into the other (a player's report,
 // 2026-11-26: "at the start the players lie and see each other's textures"). One never sees his own body, so while the players are this close both bodies are
@@ -1247,14 +1261,14 @@ sync_weapons()
 		if ( level.mw2coop_weapon_sync != "own" && !swapped && !downed )
 		{
 			foreach ( weapon in now1 )
-				if ( !is_in_array( prev1, weapon ) && !level.player2 HasWeapon( weapon ) && !own_weapon_busy( weapon ) && !forced_pistol( level.player, weapon ) )
+				if ( !is_in_array( prev1, weapon ) && !level.player2 HasWeapon( weapon ) && !own_weapon_busy( weapon ) && !forced_pistol( level.player, weapon ) && !scene_weapon( weapon ) )
 					give_weapon( level.player2, weapon );
 			if ( level.mw2coop_weapon_sync == "both" )
 				foreach ( weapon in now2 )
 					if ( !is_in_array( prev2, weapon ) && !level.player HasWeapon( weapon ) )
 						give_weapon( level.player, weapon );
 			foreach ( weapon in prev1 )
-				if ( !is_in_array( now1, weapon ) && level.player2 HasWeapon( weapon ) && !is_in_array( level.mw2coop_own_weapons, weapon ) )
+				if ( !is_in_array( now1, weapon ) && level.player2 HasWeapon( weapon ) && !is_in_array( level.mw2coop_own_weapons, weapon ) && !scene_weapon( weapon ) )
 					level.player2 TakeWeapon( weapon );
 		}
 		// Player 2 does not stand with empty hands while player 1 holds a weapon (airport: after the elevator player 1 holds the saw and the machine gun, player 2 held nothing until he pressed
@@ -1279,7 +1293,7 @@ sync_weapons()
 		level.mw2coop_p1_inv = now1;
 		if ( level.mw2coop_weapon_sync != "own" && level.player2 GetCurrentWeapon() == "none" && ( !level.player2 IsLinked() || level.player IsLinked() )
 			&& ( !isdefined( level.mw2coop_p2_inv_at ) || GetTime() - level.mw2coop_p2_inv_at >= 2000 ) && !is_downed( level.player2 ) && !is_downed( level.player ) && level.player GetCurrentWeapon() != "none" && level.player2 GetWeaponsListPrimaries().size > 0
-			&& !isdefined( level.player2.is_flying_missile ) && !( isdefined( level.player2.is_controlling_UAV ) && level.player2.is_controlling_UAV ) )
+			&& !isdefined( level.player2.is_flying_missile ) && !( isdefined( level.player2.is_controlling_UAV ) && level.player2.is_controlling_UAV ) && !hands_put_away( level.player2 ) )
 		{
 			if ( !isdefined( level.mw2coop_empty_hands ) )
 				level.mw2coop_empty_hands = 0;

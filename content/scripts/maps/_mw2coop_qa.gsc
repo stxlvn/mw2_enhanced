@@ -52,6 +52,12 @@
 //              game's equalizer: bands on, the game saved, the bands off, the mission fails and the save loads (the log: "the saved game's equalizer is back").
 //              Two sessions, "Continue" from the save after the games were closed (mw2coop\sndeq.txt): the host's MW2COOP_HOST_CMDS "set mw2coop_snapkey
 //              <key>", in the second also "set mw2coop_snapload 1" and MW2COOP_QA_CMDS "set mw2coop_qa_phase loading" (as snapsave)
+//   slidehands - (any level, pair) player 1 slides as on a hill: player 2 keeps his weapon in his hands
+//   uavhands - (contingency, start "base", pair) player 1 flies a Predator missile: player 2 keeps his weapon in his hands
+//   breachhands - (af_caves, start "control", pair) both players breach one door: both players' hands through it, frames bh-charge / bh-raise / bh-slow;
+//              mw2coop_qa_breachside 1: they swap places (the other one plants the charge); mw2coop_qa_who 2: player 2 uses the door
+//   cavestealth - (af_caves, start "barracks" or "rappel", pair) both creep after Price into the cave on his own steps: who sees whom, does the stealth hold
+//              (mw2coop_qa_alone 1: player 2 stays at the entrance)
 //   rotors   - (any level with a helicopter; trainer, dcburning start "heliride2") each kind of helicopter once: how far its rotor joints turn, and frames from
 //              below, the side and above: are the blades there (64 bits: src/matfix.c)?
 //   sights   - (Estate: the TAR-21 with the red dot; boneyard, airport: the F2000; mw2coop_qa_weapons: others the level has) player 1 aims it: is the sight's mark there (64 bits: src/matfix.c)?
@@ -237,6 +243,8 @@ main()
 		return;
 	level.mw2coop_qa_n = 0;
 	maps\_mw2coop::state( "qa scenario " + GetDvar( "mw2coop_qa" ) + " started" );
+	if ( GetDvar( "mw2coop_qa" ) == "cavestealth" )
+		cavestealth_watch();	// (from the level's first frame: the guards were alert before the scenario began)
 	wait 1.5;
 	maps\_mw2coop::state( "qa running" );	// let start points, regroup and weapon sync run
 	switch ( GetDvar( "mw2coop_qa" ) )
@@ -827,6 +835,18 @@ main()
 			break;
 		case "rappel":
 			rappel();
+			break;
+		case "cavestealth":
+			cavestealth();
+			break;
+		case "slidehands":
+			slidehands();
+			break;
+		case "uavhands":
+			uavhands();
+			break;
+		case "breachhands":
+			breachhands();
 			break;
 		case "chopperjump":
 			chopperjump();
@@ -3199,6 +3219,7 @@ rappel()
 	if ( level.script == "af_caves" )
 	{
 		cave_rappel();
+		report( "done" );
 		return;
 	}
 	wait 4;
@@ -3284,7 +3305,6 @@ cave_rappel()
 	check( !level.player IsLinked() && Distance( level.player.origin, bottom1 ) < 200, "player 1 stayed at the bottom while player 2 rappelled (" + int( Distance( level.player.origin, bottom1 ) ) + " units)" );
 	report( "at the bottom: " + int( Distance( level.player.origin, level.player2.origin ) ) + " units apart" );
 	report( "player 1 holds " + level.player GetCurrentWeapon() + ", player 2 holds " + level.player2 GetCurrentWeapon() );
-	report( "done" );
 }
 
 // Just Like Old Times (start "rappel"), the rope as the partner sees it: the one who waits rides a camera beside and behind the one on the rope
@@ -11453,7 +11473,21 @@ oilrigc4()
 		foreach ( p in level.players )
 			p SetPlayerAngles( VectorToAngles( hostages[ 0 ].origin + ( 0, 0, 20 ) - p GetEye() ) );
 	flag_set( "player_has_started_planting_c4" );
-	wait 3;
+	// (a player's report, 2026-12-20: "the hostages are not taken away once the C4 is on the bodies"; both look at them all the time)
+	in_room = hostages.size;
+	for ( t = 0; t < 12 && in_room > 0; t += 0.5 )
+	{
+		wait 0.5;
+		in_room = 0;
+		foreach ( h in hostages )
+			if ( isdefined( h ) && h IsTouching( room ) )
+				in_room++;
+	}
+	report( "oilrigc4: hostages still in the room " + in_room + " after " + t + " s of planting, the players in the room " + p1 IsTouching( room ) + "/" + p2 IsTouching( room ) );
+	check( in_room == 0, "oilrigc4: the hostages are led out while both players stand and look" );
+	qa_shot( "c4-hostages" );
+	if ( t < 3 )
+		wait 3 - t;
 	// out of the room (ambush_c4_triggered kills a player in it: an invulnerable one cannot die, a script error: the run of 00:09),
 	// still looking at the first hostage (the walk-off checks the view cone only, through walls)
 	spot = undefined;
@@ -12087,4 +12121,469 @@ sndsave()
 	level thread maps\_mw2coop::mission_failed();
 	wait 30;
 	report( "sndsave: no load 30 s after the mission failed" );
+}
+
+// --------------------------------------------------------------------------------------------
+// Player 1's weapons put away and taken out again by something that is his alone (a player's report, 2026-12-20: "player 1's weapon state is doubled,
+// when he slides down a hill, or with the Predator's remote", "breaching one door, player 1 shoots and I see the charge planted"): the partner's hands
+// are watched all the time (hands_watch), each change with its time.
+hands_watch( who )
+{
+	level endon( "mw2coop_qa_hands_stop" );
+	level.mw2coop_qa_hands = "";
+	level.mw2coop_qa_hands_none = 0;
+	start = GetTime();
+	last = "";
+	for ( ;; )
+	{
+		w = who GetCurrentWeapon();
+		if ( w == "none" )
+			level.mw2coop_qa_hands_none += 50;
+		if ( w != last )
+		{
+			level.mw2coop_qa_hands += " " + ( GetTime() - start ) + ":" + w;
+			last = w;
+		}
+		wait 0.05;
+	}
+}
+
+hands_report( label )
+{
+	level notify( "mw2coop_qa_hands_stop" );
+	report( label + ": hands" + level.mw2coop_qa_hands + " (empty for " + level.mw2coop_qa_hands_none + " ms)" );
+}
+
+// slidehands (any level with ground to slide on): player 1 slides (maps\_utility::BeginSliding, as a hill's trigger makes him) for 1.5 s, player 2 stands
+slidehands()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	wait_intro();
+	wait 5;
+	p1 = level.player;
+	p2 = level.player2;
+	before = p2 GetCurrentWeapon();
+	report( "slidehands: player 1 holds " + p1 GetCurrentWeapon() + ", player 2 " + before );
+	level thread hands_watch( p2 );
+	p1 BeginSliding( ( 0, 0, -10 ) );
+	wait 0.7;
+	qa_shot( "slide" );
+	fired1 = hands_fire( p1 );
+	fired2 = hands_fire( p2 );
+	p1 EndSliding();
+	wait 2.5;
+	hands_report( "slidehands: player 2" );
+	check( !fired1, "player 1 cannot shoot while he slides: his weapon is away" );
+	check( fired2, "player 2 can shoot while player 1 slides" );
+	check( level.mw2coop_qa_hands_none == 0 && p2 GetCurrentWeapon() == before, "player 2 keeps his weapon in his hands while player 1 slides" );
+	check( p1 GetCurrentWeapon() != "none", "player 1 has his weapon back (" + p1 GetCurrentWeapon() + ")" );
+	report( "done" );
+}
+
+// Does his weapon shoot (the name of a player's weapon stays the same while it is put away)
+hands_fire( player )
+{
+	weapon = player GetCurrentWeapon();
+	before = player GetWeaponAmmoClip( weapon ) + player GetWeaponAmmoStock( weapon );
+	press( player, "attack", 150 );
+	wait 0.6;
+	after = player GetWeaponAmmoClip( weapon ) + player GetWeaponAmmoStock( weapon );
+	report( "hands: " + player_name( player ) + " pressed fire with " + weapon + ": " + before + " -> " + after );
+	return after < before;
+}
+
+// uavhands (contingency, start "base"): player 1 raises the Predator's laptop, fires a missile and comes back; player 2 keeps his weapon
+uavhands()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	p1 = level.player;
+	p2 = level.player2;
+	for ( t = 0; t < 60 && !p1 HasWeapon( "remote_missile_detonator" ); t++ )
+		wait 1;
+	check( p1 HasWeapon( "remote_missile_detonator" ), "player 1 has the laptop after " + t + " s" );
+	wait 6;
+	before = p2 GetCurrentWeapon();
+	level thread hands_watch( p2 );
+	p1 SwitchToWeapon( "remote_missile_detonator" );
+	wait 5;
+	report( "uavhands: player 1 controls the UAV: " + isdefined( p1.is_controlling_UAV ) );
+	press( p1, "attack", 300 );
+	for ( t = 0; t < 4 && !isdefined( p1.is_flying_missile ); t += 0.1 )
+		wait 0.1;
+	check( isdefined( p1.is_flying_missile ), "player 1 flies the missile" );
+	qa_shot( "missile" );
+	check( hands_fire( p2 ), "player 2 can shoot while player 1 flies the missile" );
+	for ( t = 0; t < 25 && isdefined( p1.is_controlling_UAV ); t += 0.1 )
+		wait 0.1;
+	wait 3;
+	hands_report( "uavhands: player 2" );
+	check( level.mw2coop_qa_hands_none == 0 && p2 GetCurrentWeapon() == before, "player 2 keeps his weapon in his hands while player 1 flies the Predator's missile" );
+	report( "uavhands: player 1 holds " + p1 GetCurrentWeapon() );
+	report( "done" );
+}
+
+// breachhands (af_caves, start "control"; oilrig, start "rig"): both players at one door, player 1 uses it (mw2coop_qa_who 2: player 2 does); mw2coop_qa_breachside 1:
+// they swap places, so that the other one plants the charge (the game takes the player on one side of the door as the one who plants it). Each player's hands
+// through the breach, and frames of it: after the charge both must raise their own weapon, nobody plants it twice.
+breachhands()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	p1 = level.player;
+	p2 = level.player2;
+	level.mw2coop_no_follow = true;
+	wait 3;
+	if ( level.script == "af_caves" )
+	{
+		flag_set( "player_approaching_breach" );
+		for ( t = 0; t < 15 && !flag( "breach_door_closed" ); t += 0.25 )
+			wait 0.25;
+		wait 2;
+	}
+	else if ( level.script == "oilrig" )
+	{
+		level notify( "oilrig_stealth_monitor_off" );
+		level.oilrigStealth = false;
+		flag_set( "player_alerted_railing" );
+		flag_set( "player_at_lower_breach" );
+		wait 3;
+	}
+	best = undefined;
+	bestd = 1000000;
+	foreach ( ent in level.breach_groups )
+	{
+		if ( !isdefined( ent.door_volume ) || !isdefined( ent.lookat_triggers ) || !ent.lookat_triggers.size )
+			continue;
+		d = Distance( p1.origin, ent.door_volume.origin );
+		if ( d < bestd )
+		{
+			best = ent;
+			bestd = d;
+		}
+	}
+	check( isdefined( best ), "a breach near player 1 (" + bestd + " units)" );
+	if ( !isdefined( best ) )
+		return;
+	door = best.lookat_triggers[ 0 ].breach_origin;
+	vol = best.door_volume;
+	inward = VectorNormalize( ( door[ 0 ] - vol.origin[ 0 ], door[ 1 ] - vol.origin[ 1 ], 0 ) );
+	side = ( inward[ 1 ], inward[ 0 ] * -1, 0 );
+	if ( GetDvar( "mw2coop_qa_breachside" ) == "1" )
+		side = side * -1;
+	use_at = vol.origin;
+	if ( isdefined( best.trigger ) )
+		use_at = best.trigger.origin;
+	spots = [];
+	spots[ 0 ] = use_at + side * 14;
+	spots[ 1 ] = use_at - side * 14;
+	foreach ( n, player in level.players )
+		player SetOrigin( PhysicsTrace( spots[ n ] + ( 0, 0, 40 ), spots[ n ] - ( 0, 0, 120 ) ) );
+	wait 0.5;
+	foreach ( n, player in level.players )
+		player SetPlayerAngles( VectorToAngles( door - player GetEye() ) );
+	level.mw2coop_qa_breach_done = undefined;
+	level thread breachstuck_watch();
+	wait 1;
+	user = p1;
+	if ( GetDvar( "mw2coop_qa_who" ) == "2" )
+		user = p2;
+	before1 = p1 GetCurrentWeapon();
+	before2 = p2 GetCurrentWeapon();
+	report( "breachhands: player 1 holds " + before1 + ", player 2 " + before2 + ", " + player_name( user ) + " uses the door" );
+	level.mw2coop_qa_bh = "";
+	level thread breachhands_log( p1, p2 );
+	best.trigger notify( "trigger", user );
+	wait 1.2;
+	qa_shot( "bh-charge" );
+	wait 0.6;
+	qa_shot( "bh-raise" );
+	wait 0.05;
+	qa_shot( "bh-slow" );
+	for ( t = 0; t < 30 && !isdefined( level.mw2coop_qa_breach_done ); t += 0.05 )
+		wait 0.05;
+	check( isdefined( level.mw2coop_qa_breach_done ), "the breach ran" );
+	wait 3;
+	level notify( "mw2coop_qa_bh_stop" );
+	wait 0.1;
+	toks = StrTok( level.mw2coop_qa_bh, "|" );
+	foreach ( tok in toks )
+		report( "breachhands: " + tok );
+	check( p1 GetCurrentWeapon() == before1, "player 1 holds his own weapon after the breach (" + p1 GetCurrentWeapon() + ")" );
+	check( p2 GetCurrentWeapon() == before2, "player 2 holds his own weapon after the breach (" + p2 GetCurrentWeapon() + ")" );
+	check( !p1 HasWeapon( "usp_scripted" ) && !p2 HasWeapon( "usp_scripted" ), "nobody keeps the charge" );
+	report( "done" );
+}
+
+breachhands_log( p1, p2 )
+{
+	level endon( "mw2coop_qa_bh_stop" );
+	start = GetTime();
+	last = "";
+	for ( ;; )
+	{
+		now = p1 GetCurrentWeapon() + " / " + p2 GetCurrentWeapon() + " (the charge " + p1 HasWeapon( "usp_scripted" ) + "/" + p2 HasWeapon( "usp_scripted" ) + ")";
+		if ( now != last )
+		{
+			level.mw2coop_qa_bh += ( GetTime() - start ) + " ms: " + now + "|";
+			last = now;
+		}
+		wait 0.05;
+	}
+}
+
+// cavestealth (af_caves, start "barracks" or "rappel"): both players creep after Price into the cave, on his own steps, crouched, and shoot nobody. Who sees whom: each change
+// of an enemy's alert state and of the level's stealth flags is reported (a player's report, 2026-12-20: "the stealth breaks the moment we enter the cave").
+// mw2coop_qa_alone 1: player 2 stays at the entrance.
+cavestealth()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	if ( level.start_point == "rappel" )
+		cave_rappel();
+	alone = GetDvar( "mw2coop_qa_alone" ) == "1";
+	p1 = level.player;
+	p2 = level.player2;
+	foreach ( p in level.players )
+		p SetStance( "crouch" );
+	trail = [];
+	trail[ 0 ] = level.price.origin;
+	still = 0;
+	stealth = true;
+	for ( t = 0; t < 110; t += 0.1 )
+	{
+		wait 0.1;
+		if ( flag( "_stealth_spotted" ) )
+			break;
+		if ( flag( "backdoor_hallway_biggroup" ) )	// the big patrol comes: from here the players have to hide where Price tells them, the bots do not
+			break;
+		last = trail[ trail.size - 1 ];
+		if ( Distance( last, level.price.origin ) > 12 )
+		{
+			trail[ trail.size ] = level.price.origin;
+			still = 0;
+		}
+		else
+			still += 0.1;
+		if ( still > 7 && cavestealth_go_on() )	// he waits for a player further in: through the next of the level's triggers
+			still = 0;
+		back1 = 6;
+		back2 = 11;
+		if ( still > 4 )	// he waits for the player: up to him
+		{
+			back1 = 3;
+			back2 = 7;
+		}
+		cavestealth_put( p1, trail, back1 );
+		if ( !alone )
+			cavestealth_put( p2, trail, back2 );
+		if ( int( t * 10 ) % 50 == 0 )
+			cavestealth_say( "t " + int( t ) + ": Price " + vec_int( level.price.origin ) + ", p1 " + vec_int( p1.origin ) + " " + p1 GetStance() + " seen from " + int( p1.maxvisibledist ) + ", p2 " + vec_int( p2.origin ) + " " + p2 GetStance() + " seen from " + int( p2.maxvisibledist ) );
+	}
+	broke = flag( "_stealth_spotted" );
+	wait 3;
+	level.mw2coop_qa_q_end = true;
+	while ( level.mw2coop_qa_q.size )
+		wait 0.3;
+	wait 0.5;
+	check( !broke, "nobody saw the players in " + int( t ) + " s in the cave (the big patrol reached: " + flag( "backdoor_hallway_biggroup" ) + ")" );
+	report( "done" );
+}
+
+cavestealth_watch()
+{
+	level.mw2coop_qa_q = [];
+	level thread cavestealth_reports();
+	level thread cavestealth_flags();
+	level thread cavestealth_guards();
+	level thread cavestealth_sight();
+}
+
+// from how far each player is seen, and where he is, when that changes much
+cavestealth_sight()
+{
+	dist = [];
+	at = [];
+	while ( !isdefined( level.mw2coop_qa_q_end ) )
+	{
+		foreach ( n, p in level.players )
+		{
+			if ( !isdefined( dist[ n ] ) || dist[ n ] != p.maxvisibledist || Distance( at[ n ], p.origin ) > 400 )
+			{
+				dist[ n ] = p.maxvisibledist;
+				at[ n ] = p.origin;
+				cavestealth_say( "p" + ( n + 1 ) + " seen from " + int( p.maxvisibledist ) + ", " + p GetStance() + " at " + vec_int( p.origin ) + ", stealth set up " + isdefined( p._stealth ) );
+			}
+		}
+		wait 0.05;
+	}
+}
+
+// player 1 steps into the next trigger the level waits for at the cave's entrance
+cavestealth_go_on()
+{
+	foreach ( f in StrTok( "player_entered_barracks_backdoor_hallway backdoor_hallway_midpoint backdoor_hallway_biggroup", " " ) )
+	{
+		if ( flag( f ) )
+			continue;
+		foreach ( trig in GetEntArray( "trigger_multiple_flag_set", "classname" ) )
+		{
+			if ( !isdefined( trig.script_flag ) || trig.script_flag != f )
+				continue;
+			at = trig GetOrigin();
+			level.player SetOrigin( PhysicsTrace( at + ( 0, 0, 20 ), at - ( 0, 0, 200 ) ) );
+			cavestealth_say( "player 1 goes on to " + f + " at " + vec_int( level.player.origin ) );
+			wait 0.3;
+			return true;
+		}
+		cavestealth_say( "no trigger for " + f );
+		return false;
+	}
+	return false;
+}
+
+cavestealth_put( p, trail, back )
+{
+	i = trail.size - 1 - back;
+	if ( i < 0 )
+		return;
+	if ( Distance( p.origin, trail[ i ] ) < 14 )
+		return;
+	p SetOrigin( trail[ i ] + ( 0, 0, 2 ) );
+	p SetStance( "crouch" );
+}
+
+// when a guard first knows where a player is, without or with seeing him
+cavestealth_knows( p, who )
+{
+	self endon( "death" );
+	was = 0;
+	for ( n = 0; n < 4; )
+	{
+		t = self lastKnownTime( p );
+		if ( t > 0 && ( !was || t > was + 1000 ) )
+		{
+			n++;
+			fav = "none";
+			if ( isdefined( self.favoriteenemy ) )
+				fav = "someone";
+			pos = self lastKnownPos( p );
+			cavestealth_say( "guard " + self GetEntityNumber() + " knows of " + who + " since " + t + " at " + vec_int( pos ) + " (" + int( Distance( pos, p.origin ) ) + " from him), sees him " + self CanSee( p ) + ", seen from " + int( p.maxvisibledist ) + ", own sight " + int( sqrt( self.maxsightdistsqrd ) ) + ", favourite enemy " + fav );
+		}
+		was = t;
+		wait 0.05;
+	}
+}
+
+cavestealth_say( text )
+{
+	level.mw2coop_qa_q[ level.mw2coop_qa_q.size ] = GetTime() + " " + text;
+}
+
+cavestealth_reports()
+{
+	while ( !isdefined( level.mw2coop_qa_q_end ) || level.mw2coop_qa_q.size )
+	{
+		if ( level.mw2coop_qa_q.size )
+		{
+			text = level.mw2coop_qa_q[ 0 ];
+			rest = [];
+			for ( i = 1; i < level.mw2coop_qa_q.size; i++ )
+				rest[ rest.size ] = level.mw2coop_qa_q[ i ];
+			level.mw2coop_qa_q = rest;
+			report( "cave " + text );
+		}
+		else
+			wait 0.05;
+	}
+}
+
+cavestealth_flags()
+{
+	names = StrTok( "_stealth_spotted _stealth_event _stealth_found_corpse _stealth_enabled player_entered_barracks_backdoor_hallway backdoor_hallway_midpoint backdoor_firstpatroller_idlespot_reached backdoor_firstpatroller_deathflag backdoor_hallway_biggroup barracks_biggroup_gone barracks_stealth_broken player_near_price_shuffle_start", " " );
+	was = [];
+	foreach ( n in names )
+		was[ n ] = -1;
+	while ( !isdefined( level.mw2coop_qa_q_end ) )
+	{
+		foreach ( n in names )
+		{
+			if ( !flag_exist( n ) )
+				continue;
+			v = int( flag( n ) );
+			if ( v != was[ n ] && ( v || was[ n ] != -1 ) )
+				cavestealth_say( "flag " + n + " = " + v );
+			was[ n ] = v;
+		}
+		wait 0.05;
+	}
+}
+
+// every enemy's state: his stealth flags, whom he is after
+cavestealth_guards()
+{
+	while ( !isdefined( level.mw2coop_qa_q_end ) )
+	{
+		p2 = level.player;
+		if ( isdefined( level.player2 ) )
+			p2 = level.player2;
+		foreach ( guy in GetAIArray( "axis" ) )
+		{
+			s = "";
+			if ( guy ent_flag_exist( "_stealth_normal" ) && !guy ent_flag( "_stealth_normal" ) )
+				s += "not normal ";
+			if ( isdefined( guy.enemy ) )
+			{
+				if ( guy.enemy == level.player )
+					s += "after p1 ";
+				else if ( guy.enemy == p2 )
+					s += "after p2 ";
+				else if ( isdefined( level.price ) && guy.enemy == level.price )
+					s += "after Price ";
+				else
+					s += "after another ";
+			}
+			s += guy.alertlevel;
+			if ( !isdefined( guy.mw2coop_qa_s ) || guy.mw2coop_qa_s != s )
+			{
+				who = "";
+				if ( isdefined( guy.targetname ) )
+					who += guy.targetname;
+				if ( isdefined( guy.script_noteworthy ) )
+					who += "/" + guy.script_noteworthy;
+				cavestealth_say( "guard " + guy GetEntityNumber() + " " + who + ": " + s + ", at " + vec_int( guy.origin ) + ", p1 " + int( Distance( guy.origin, level.player.origin ) ) + " sees " + guy CanSee( level.player ) + ", p2 " + int( Distance( guy.origin, p2.origin ) ) + " sees " + guy CanSee( p2 ) );
+				guy.mw2coop_qa_s = s;
+				if ( !isdefined( guy.mw2coop_qa_ev ) )
+				{
+					guy.mw2coop_qa_ev = true;
+					guy thread cavestealth_events();
+					guy thread cavestealth_knows( level.player, "p1" );
+					if ( p2 != level.player )
+						guy thread cavestealth_knows( p2, "p2" );
+				}
+			}
+		}
+		wait 0.05;
+	}
+}
+
+cavestealth_events()
+{
+	self endon( "death" );
+	foreach ( n in StrTok( "heard_scream explode doFlashBanged bulletwhizby gunshot grenade danger footstep _stealth_enemy_alert_level_change damage death event_awareness saw_corpse found_corpse projectile_impact silenced_shot", " " ) )
+		self thread cavestealth_event( n );
+}
+
+cavestealth_event( n )
+{
+	self endon( "death" );
+	for ( ;; )
+	{
+		self waittill( n, a );
+		t = "";
+		if ( isdefined( a ) && isString( a ) )
+			t = " " + a;
+		cavestealth_say( "guard " + self GetEntityNumber() + " hears/gets '" + n + "'" + t );
+		wait 0.5;
+	}
 }

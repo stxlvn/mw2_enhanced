@@ -1077,6 +1077,8 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 	}
 	if (r > 0) {
 		log_packet("recv", from, buf, r);
+		if (from && from->sa_family == AF_INET)
+			menus_join_packet((const uint8_t *)&((const struct sockaddr_in *)from)->sin_addr);
 		if (from_partner(from)) {
 			static const char chat[] = "\xff\xff\xff\xffmw2coop_t";
 			if (r > (int)sizeof(chat) - 1 && memcmp(buf, chat, sizeof(chat) - 1) == 0) { // (chat.c: a chat line)

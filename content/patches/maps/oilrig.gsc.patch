@@ -252,12 +252,14 @@ maps\_mw2coop::any_player_sees( self, level.cosine[ "60" ] )
 @@@ end
 
 10. The prisoner walk-off before the C4 ambush: the two hostages in the upper room are hidden and posed only while no player
-   looks at them (it waited for player 1's view alone: with him looking their way, and the client elsewhere, it never went on),
-   and the friendly plants his C4 once no player stands in the blast zone (it looked at player 1 alone).
+   looks at them (it waited for player 1's view alone: with him looking their way, and the client elsewhere, it never went on):
+   two players who plant and stand guard there nearly always have them in view, so the hostages stayed until the blast (a player's
+   report, 2026-12-20). With two, only a player who really sees one counts, and after 8 s they go anyway (hostages_seen).
+   And the friendly plants his C4 once no player stands in the blast zone (it looked at player 1 alone).
 @@@ subst hostage_manhandle_sequence
 while ( within_fov( level.player getEye(), level.player getPlayerAngles(), aHostagesForSequence[ 0 ].origin, level.cosine[ "45" ] ) )
 @@@ to
-while ( maps\_mw2coop::any_player_sees( aHostagesForSequence[ 0 ], level.cosine[ "45" ] ) )
+while ( maps\_mw2coop_oilrig::hostages_seen( aHostagesForSequence ) )
 @@@ end
 @@@ subst friendly_plant_c4
 while( level.player isTouching( safeVolume ) )

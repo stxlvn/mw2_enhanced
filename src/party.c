@@ -28,6 +28,7 @@
 
 #include "game.h"
 #include "log.h"
+#include "menus.h"
 #include "settings.h"
 #include "party.h"
 #include "nick.h"
@@ -136,6 +137,8 @@ static void join_f(void)
 			   own[0], own[1], own[2], own[3]);
 		memcpy(addr, own, 4);
 	}
+	if (rejoin_state() != REJOIN_CLIENT_JOIN) // (a rejoin has its own way back: rejoin.c)
+		menus_join_begins(addr, NULL);
 	steamnet_qa_join(addr, port); // (QA only: MW2COOP_FAKESTEAM)
 	if (!party_join(addr, port))
 		return;
