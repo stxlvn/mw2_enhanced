@@ -15,7 +15,7 @@
 // digits of the same hash of the add-on's files after them (a hash of its own, so the mod's part is the same with the add-on and without: access.c
 // tells the player that only the add-on differs; its ver_word keeps letters, digits, '.', '_' and '-' only, and a '+' was dropped). The 64-bit, 32-bit and
 // iw4x-sp archives of one version carry the same files there, so those builds still play together. The add-on's fitting room holds the level and dresses
-// both players on both PCs: a pair needs it on both (the iw4x-sp client has it off, so it cannot join a host with it; access.c says why).
+// both players on both PCs: a pair needs it on both (access.c says which PC lacks it; the iw4x-sp client has it too since 2026-12-21).
 #include <windows.h>
 #include <bcrypt.h>
 #include <stdint.h>

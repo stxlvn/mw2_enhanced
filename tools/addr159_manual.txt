@@ -108,3 +108,7 @@
 0x75dc0 -> 0x52b90    # SL_GetString: "mov eax,[esp+4]; push 1; push eax; call; add esp,8; ret", the call after "push j_spine4" in the const init (159 VA 0x47761b)
 0x537500 -> 0x53aa88    # M11_PLACE_CLIENT, the per-client 2D placement (VA 0x937500): +0x3588 as the data around it (0x531ee0, 0x534480); found as data between 0x531ee0 and 0x537578 while the old split screen modes' placement table (0x537578, 0x5375e8) was in the source
 0x537578 = 0x537500 + 0x78    # the full screen's 2D placement (VA 0x937578, deadquote.c): the placement getter VA 0x448a30 returns it, mov eax,0x937578; the 159 getter has mov eax,0x93ab00 next to add eax,0x93aa88
+0x6cecc -> 0x4b40c    # cmp edi,[the clients' count]; jl; pop edi; pop esi; add esp,4000h: the same 16 bytes but the address; from 2026-12-21 the looks add-on's data anchors let map159 read "5e 81 c4 00" after it as an address
+0x10213b -> 0xed95a    # G_RunFrame's (159 0x4ed650) first call of G_DObjUpdateServerTime (159 0x46ebb0, found by its bytes): push ebp (1) instead of push 1
+0x1021d5 -> 0xed9e4    # its second call, the same
+0x10224a -> 0xeda5f    # G_RunFrame's call of Scr_IncTime (0x425d10 -> 159 0x4127d0, its only caller in G_RunFrame)

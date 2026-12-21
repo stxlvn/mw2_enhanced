@@ -286,7 +286,7 @@ static void install_all(void)
 	addr_scratch_check("after localize_install");
 	zones_install();
 	addr_scratch_check("after zones_install");
-	looks_install(); // (not in the iw4x-sp profile: looks_early)
+	looks_install(); // (the iw4x-sp client too: looks_early made its zone memory, pools and asset table larger)
 	addr_scratch_check("after looks_install");
 	scrdebug_install();
 	addr_scratch_check("after scrdebug_install");

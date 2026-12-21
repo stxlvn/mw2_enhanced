@@ -235,11 +235,16 @@ static int pmem_ok(uint8_t *base)
 #define PMEM_MB 512
 static const uint32_t pmem_reserve = 0xb66c8, pmem_store = 0xb66f1; // raw-ok: DllMain, before the address table; the bytes are checked
 
-static int pmem_ok(uint8_t *base)
+static int pmem_ok_at(uint8_t *base, uint32_t reserve, uint32_t store)
 {
 	static const uint8_t want_reserve[5] = {0x68, 0x00, 0x00, 0xc0, 0x12};
 	static const uint8_t want_store[2] = {0xc7, 0x05}, want_size[4] = {0x00, 0x00, 0xc0, 0x12};
-	return !memcmp(base + pmem_reserve, want_reserve, 5) && !memcmp(base + pmem_store, want_store, 2) && !memcmp(base + pmem_store + 6, want_size, 4);
+	return !memcmp(base + reserve, want_reserve, 5) && !memcmp(base + store, want_store, 2) && !memcmp(base + store + 6, want_size, 4);
+}
+
+static int pmem_ok(uint8_t *base)
+{
+	return pmem_ok_at(base, pmem_reserve, pmem_store);
 }
 #endif
 
@@ -337,27 +342,27 @@ static const uint32_t pool_table = 0x3307f8, size_table = 0x330510, type_size_fn
 #endif
 #define N_BIGGER ((int)(sizeof(bigger) / sizeof(bigger[0])))
 
-static int pools_ok(uint8_t *base)
+// (pt, st, fn: the pool table, the size table and DB_GetXAssetTypeSize; shift: how much further each pool lies than in the list above)
+static int pools_ok(uint8_t *base, uint32_t pt, uint32_t st, uint32_t shift)
 {
 	for (int i = 0; i < N_BIGGER; i++)
-		if (((uintptr_t *)(base + pool_table))[bigger[i].type] != (uintptr_t)(base + bigger[i].pool) ||
-		    ((uint32_t *)(base + size_table))[bigger[i].type] != bigger[i].n)
+		if (((uintptr_t *)(base + pt))[bigger[i].type] != (uintptr_t)(base + bigger[i].pool + shift) || ((uint32_t *)(base + st))[bigger[i].type] != bigger[i].n)
 			return 0;
 	return 1;
 }
 
-static void pools_grow(uint8_t *base)
+static void pools_grow(uint8_t *base, uint32_t pt, uint32_t st, uint32_t fn)
 {
-	int (*type_size)(int) = (int (*)(int))(base + type_size_fn); // (a jump table of "mov eax, size; ret")
+	int (*type_size)(int) = (int (*)(int))(base + fn); // (a jump table of "mov eax, size; ret")
 	DWORD old;
-	VirtualProtect(base + size_table, pool_table - size_table + 43 * sizeof(void *), PAGE_READWRITE, &old); // (both tables, .data)
+	VirtualProtect(base + st, pt - st + 43 * sizeof(void *), PAGE_READWRITE, &old); // (both tables, .data)
 	for (int i = 0; i < N_BIGGER; i++) {
 		const int size = type_size(bigger[i].type);
 		uint8_t *block = size >= 8 && size <= 4096 ? VirtualAlloc(NULL, sizeof(void *) + (size_t)bigger[i].more * (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
 		if (!block)
 			continue; // that pool stays as it is
-		((void **)(base + pool_table))[bigger[i].type] = block;
-		((uint32_t *)(base + size_table))[bigger[i].type] = bigger[i].more;
+		((void **)(base + pt))[bigger[i].type] = block;
+		((uint32_t *)(base + st))[bigger[i].type] = bigger[i].more;
 	}
 }
 
@@ -395,6 +400,70 @@ static int entries_move(uint8_t *base)
 	patch_u32(base + entry_end + 1, ENTRIES * ENTRY_SIZE);
 	return 1;
 }
+
+// The iw4x-sp client (src/x86/main32.c): the 1.0.159 exe, which the client maps and patches after DllMain, before the game runs. The same functions elsewhere:
+// PMem_Init 0x485c40 (push 0x12c00000 at rva 0x85c48, the size stored at rva 0x85c71), the pool and size tables 0x3000 further than the official exe's, the
+// 13 pools 0x3580 further, DB_GetXAssetTypeSize at rva 0xf720. The asset table is the client's own: after DllMain it points the code at an array of 789,312
+// entries (its asset_restrict.cpp), but it writes that count where DB_Init (0x5816f0) compares the byte offset of its linking loop (rva 0x18173f, cmp eax,
+// 0x90870), so 49,332 entries are linked; the room over a large level can take more (QA: 38,000 in all over Trainer). DB_Init's one call (rva 0xaec77) is
+// hooked: before each run the loop ends at 65,000 entries of the client's array, and the last one's link (which DB_Init writes into the exe's own array, an
+// address the client leaves) is cleared, as DB_Init clears it in the game's own table.
+static const uint32_t pmem_reserve159 = 0x85c48, pmem_store159 = 0x85c71;					 // raw-ok: DllMain, before the address table; the bytes are checked
+static const uint32_t pool_table159 = 0x3337f8, size_table159 = 0x333510, type_size_fn159 = 0xf720, pool_shift159 = 0x3580; // raw-ok: likewise, every pool is checked
+static const uint32_t db_init_call159 = 0xaec77, db_init159 = 0x1816f0, entry_end159 = 0x18173f, entry_head159 = 0x18171b;  // raw-ok: likewise
+#define EXE_ENTRIES159 0xb2b360u     // raw-ok: the exe's own array (VA); the client points the code elsewhere
+#define CLIENT_ENTRIES 789312u // what the client writes into the loop's end
+
+static int iw4x_entries_ok(uint8_t *base)
+{
+	static const uint8_t want_end[5] = {0x3d, 0x70, 0x08, 0x09, 0x00};				  // cmp eax, 0x90870
+	static const uint8_t want_head[10] = {0xc7, 0x05, 0xdc, 0xda, 0x9d, 0x00, 0x70, 0xb3, 0xb2, 0x00}; // mov [the free list], entry 1 // raw-ok: bytes
+	int32_t rel;
+	memcpy(&rel, base + db_init_call159 + 1, 4);
+	return !memcmp(base + entry_end159, want_end, 5) && !memcmp(base + entry_head159, want_head, 10) && base[db_init_call159] == 0xe8 &&
+	       base + db_init_call159 + 5 + rel == base + db_init159;
+}
+
+static void (*db_init_original)(void);
+static void db_init_iw4x(void)
+{
+	uint8_t *b = img();
+	uint32_t end, first;
+	memcpy(&end, b + entry_end159 + 1, 4);
+	memcpy(&first, b + entry_head159 + 6, 4);
+	const int moved = first && first != EXE_ENTRIES159 + ENTRY_SIZE; // the client's array (entry 1 of it)
+	static int logged;
+	if (moved && end == CLIENT_ENTRIES) {
+		patch_u32(b + entry_end159 + 1, ENTRIES * ENTRY_SIZE);
+		end = ENTRIES * ENTRY_SIZE;
+		if (!logged++)
+			log_printf("looks: the iw4x-sp client's asset table: %u entries linked instead of %u (its array has %u)", ENTRIES, CLIENT_ENTRIES / ENTRY_SIZE, CLIENT_ENTRIES);
+	}
+	if (moved && end == ENTRIES * ENTRY_SIZE)
+		*(uint32_t *)(uintptr_t)(first - ENTRY_SIZE + end) = 0;
+	else if (!(moved && end > ENTRIES * ENTRY_SIZE) && !logged++) { // (a table of more than 65,000 linked entries the client's own way: kept as it is)
+		active = 0;  // the museum over a level would end the game with "increase XASSET_ENTRY_POOL_SIZE"
+		log_printf("looks: the iw4x-sp client's asset table is not the known one (DB_Init's loop ends at %u, entry 1 at 0x%x): the add-on is off", end, first);
+	}
+	db_init_original();
+}
+
+static int looks_early_iw4x(uint8_t *base)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	const uint32_t at[] = {pmem_reserve159 + 5, pmem_store159 + 10, entry_head159 + 10, entry_end159 + 5, db_init_call159 + 5, size_table159 + 43 * 4, pool_table159 + 43 * 4};
+	for (size_t i = 0; i < sizeof(at) / sizeof(at[0]); i++)
+		if (!VirtualQuery(base + at[i] - 1, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+			return 0;
+	if (!pmem_ok_at(base, pmem_reserve159, pmem_store159) || !iw4x_entries_ok(base) || !pools_ok(base, pool_table159, size_table159, pool_shift159))
+		return 0;
+	if (!hook_call(base + db_init_call159, (void *)db_init_iw4x, (void **)&db_init_original))
+		return 0;
+	pools_grow(base, pool_table159, size_table159, type_size_fn159);
+	patch_u32(base + pmem_reserve159 + 1, PMEM_MB << 20);
+	patch_u32(base + pmem_store159 + 6, PMEM_MB << 20);
+	return 1;
+}
 #endif
 
 void looks_early(void)
@@ -402,11 +471,19 @@ void looks_early(void)
 	read_list();
 	if (!zone_count && !catalog_count)
 		return;
-	if (game_is_iw4x()) { // (its game is another build, 1.0.159, and the client has an asset table and pools of its own making)
-		log_printf("looks: the add-on is for the game itself, not for the iw4x-sp client: off");
+	uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
+#ifndef _WIN64
+	if (game_is_iw4x()) { // the client's 1.0.159 exe: the same in other places, and an asset table of the client's
+		if (!looks_early_iw4x(base)) {
+			log_printf("looks: the iw4x-sp client's game is not the 1.0.159 exe the add-on knows (the zone memory, the asset table or the pools are elsewhere): the add-on is off");
+			return;
+		}
+		active = 1;
+		log_printf("looks: iw4x-sp client: zone memory %d MB instead of 300, the client's asset table %u entries, 13 asset pools larger (xmodel 3072, image 7168, weapon 600, fx 1200, ...)",
+			   PMEM_MB, ENTRIES);
 		return;
 	}
-	uint8_t *base = (uint8_t *)GetModuleHandleW(NULL);
+#endif
 	MEMORY_BASIC_INFORMATION mbi;
 #ifdef _WIN64
 	uint8_t *first = base + 0xf13e0, *last = base + pmem_store + 10; // raw-ok: DllMain, before the address table; only looked at
@@ -414,7 +491,7 @@ void looks_early(void)
 	uint8_t *first = base + abs_at[0], *last = base + 0x17fc4c; // raw-ok: DllMain, before the address table; only looked at
 #endif
 	if (!VirtualQuery(first, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || last > (uint8_t *)mbi.BaseAddress + mbi.RegionSize ||
-	    !pmem_ok(base) || !entries_ok(base) || !pools_ok(base)) { // (.text holds both: one region)
+	    !pmem_ok(base) || !entries_ok(base) || !pools_ok(base, pool_table, size_table, 0)) { // (.text holds both: one region)
 		log_printf("looks: this game build is not the one the add-on knows (the zone memory or the asset table is elsewhere): the add-on is off");
 		return;
 	}
@@ -422,7 +499,7 @@ void looks_early(void)
 		log_printf("looks: no room for a larger asset table near the game: the add-on is off");
 		return;
 	}
-	pools_grow(base);
+	pools_grow(base, pool_table, size_table, type_size_fn);
 	patch_u32(base + pmem_reserve + 1, PMEM_MB << 20);
 	patch_u32(base + pmem_store + 6, PMEM_MB << 20);
 	active = 1;
@@ -680,7 +757,16 @@ void looks_install(void)
 #else
 	static const uint8_t add_head[] = {0x83, 0xec, 0x14, 0x8b, 0x44, 0x24, 0x1c}; // sub esp, 14h; mov eax, [esp+1ch]
 #endif
-	if (!hook_function(img() + RVA_DB_ADD_XASSET, add_head, sizeof(add_head), (void *)filter_add, (void **)&add_original)) {
+	int add_hooked;
+#ifndef _WIN64
+	uint8_t *add_at = img() + RVA_DB_ADD_XASSET;
+	if (game_is_iw4x() && add_at[0] == 0xe9) // the iw4x-sp client's own hook (its assets component: jmp to a function of its own, which sees each asset and goes on at
+		// +7): the filter comes first and calls the client's function as the original, entered as the game's would be
+		add_hooked = hook_call(add_at, (void *)filter_add, (void **)&add_original);
+	else
+#endif
+		add_hooked = hook_function(img() + RVA_DB_ADD_XASSET, add_head, sizeof(add_head), (void *)filter_add, (void **)&add_original);
+	if (!add_hooked) {
 		active = 0; // a second level's world in the database ends the game: no source zone is loaded without the filter
 		log_printf("looks: the asset registration could not be hooked: the add-on is off");
 		return;
@@ -1892,7 +1978,7 @@ static int gun_calls_ok(void)
 	static const struct {
 		unsigned rva;
 		uint8_t n, head[5];
-	} code[] = {
+	} gun_code[] = {
 #ifdef _WIN64
 		    {0x19f0c0, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x19f290, 5, {0x48, 0x89, 0x5c, 0x24, 0x08}}, {0x21a3d0, 5, {0x40, 0x56, 0x57, 0xb8, 0x28}},
 		    {0x1fede0, 3, {0x48, 0x8d, 0x05}}, {0x296720, 5, {0x48, 0x89, 0x5c, 0x24, 0x10}}, {0x2997a0, 5, {0x0f, 0x10, 0x81, 0x8c, 0x00}},
@@ -1904,10 +1990,10 @@ static int gun_calls_ok(void)
 #endif
 	};
 	ok = 1;
-	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
-		const uint8_t *at = img() + XR(code[i].rva);
-		if (!readable(at, code[i].n) || memcmp(at, code[i].head, code[i].n)) {
-			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the mannequin keeps the mission's gun", code[i].rva);
+	for (size_t i = 0; i < sizeof(gun_code) / sizeof(gun_code[0]) && ok; i++) {
+		const uint8_t *at = img() + XR(gun_code[i].rva);
+		if (!readable(at, gun_code[i].n) || memcmp(at, gun_code[i].head, gun_code[i].n)) {
+			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the mannequin keeps the mission's gun", gun_code[i].rva);
 			ok = 0;
 		}
 	}
@@ -2050,7 +2136,7 @@ static int flag_code_ok(void)
 	static const struct {
 		unsigned rva;
 		uint8_t n, bytes[10];
-	} code[] = {
+	} flag_code[] = {
 #ifdef _WIN64
 		    {0x161933, 10, {0x81, 0x88, 0xbc, 0x02, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00}}, // DisableWeapons: or dword [rax+0x2bc], 0x80
 		    {0x164251, 7, {0x0f, 0xba, 0xf1, 0x1c, 0x89, 0x4a, 0x0c}},			   // AllowFire: btr ecx, 28; mov [rdx+0xc], ecx
@@ -2069,10 +2155,10 @@ static int flag_code_ok(void)
 #endif
 	};
 	ok = 1;
-	for (size_t i = 0; i < sizeof(code) / sizeof(code[0]) && ok; i++) {
-		const uint8_t *at = img() + XR(code[i].rva);
-		if (!readable(at, code[i].n) || memcmp(at, code[i].bytes, code[i].n)) {
-			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the weapon stays down on the hands row", code[i].rva);
+	for (size_t i = 0; i < sizeof(flag_code) / sizeof(flag_code[0]) && ok; i++) {
+		const uint8_t *at = img() + XR(flag_code[i].rva);
+		if (!readable(at, flag_code[i].n) || memcmp(at, flag_code[i].bytes, flag_code[i].n)) {
+			log_printf("looks: room: the game's code at rva 0x%x is not the expected: the weapon stays down on the hands row", flag_code[i].rva);
 			ok = 0;
 		}
 	}
@@ -2627,7 +2713,9 @@ static void hold_install(void)
 	static const uint8_t run_head[] = {0x40, 0x53, 0x48, 0x83, 0xec, 0x60};
 #define RUN_HOOK hook_function_near
 #else
-	static const uint8_t run_head[] = {0xa1, 0x40, 0x3c, 0x0a, 0x01, 0x83, 0xec, 0x18}; // mov eax, [0x10a3c40]; sub esp, 18h
+	uint8_t run_head[] = {0xa1, 0, 0, 0, 0, 0x83, 0xec, 0x18}; // mov eax, [0x10a3c40]; sub esp, 18h (the iw4x-sp client's exe: the variable elsewhere)
+	const uint32_t run_var = XV(0x10a3c40);
+	memcpy(run_head + 1, &run_var, 4);
 #define RUN_HOOK hook_function
 #endif
 	uint8_t *b = img();

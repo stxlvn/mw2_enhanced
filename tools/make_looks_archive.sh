@@ -3,7 +3,7 @@
 # add-on's build to the actions"): dist/mw2coop-looks-<version>.zip with mw2coop\looks\catalog.txt, INSTALL-LOOKS.txt and LICENSE.txt;
 # its SHA-256 is printed (no .sha256 file beside it: owner, 2026-12-16; GitHub gives each release file's SHA-256, and the in-game updater checks the archive against it, src/update.c).
 # Usage: tools/make_looks_archive.sh <version>        e.g. tools/make_looks_archive.sh v1.8.0
-# The add-on is data only: its code is in the mod's winmm.dll (src/looks*.c, both builds; not in the iw4x-sp client) and does nothing without mw2coop\looks\catalog.txt. catalog.txt goes
+# The add-on is data only: its code is in the mod's winmm.dll (src/looks*.c, both builds and the iw4x-sp client) and does nothing without mw2coop\looks\catalog.txt. catalog.txt goes
 # into the archive byte for byte: a network game's join check compares a fingerprint of mw2coop\looks on both PCs (src/modver.c), so every copy of one
 # version must be the same. The nightly workflow makes one for each nightly.
 set -e

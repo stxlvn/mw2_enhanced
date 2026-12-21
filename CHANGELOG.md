@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The character looks add-on works in the iw4x-sp client too**: the same fitting room, in network co-op as well (both PCs with the client and the add-on).
+
 ## v1.8.3 (2026-12-20)
 
 The release notes: the changes since v1.8.2.

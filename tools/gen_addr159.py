@@ -13,7 +13,8 @@ sys.path.insert(0, HERE)
 import map159  # noqa: E402
 
 SRC = os.path.join(HERE, '..', 'src')
-FILES = ['native.c', 'rumble.c', 'padopts.c', 'padglyphs.c', 'menus.c', 'saves.c', 'guards.c', 'steamnet.c', 'netwatch.c', 'weaponfov.c', 'markers.c', 'chat.c', 'cinema.c', 'deadquote.c', 'lockstep.c']
+FILES = ['native.c', 'rumble.c', 'padopts.c', 'padglyphs.c', 'menus.c', 'saves.c', 'guards.c', 'steamnet.c', 'netwatch.c', 'weaponfov.c', 'markers.c', 'chat.c', 'cinema.c', 'deadquote.c', 'lockstep.c',
+         'zones.c', 'transplant.c', 'looks.c', 'looks_zone.c', 'looks_menu.c']  # (the looks add-on's since 2026-12-21: it runs in the iw4x-sp client too)
 HEX = r'0x[0-9a-fA-F]+'
 
 
@@ -80,14 +81,14 @@ def collect():
             continue
         text = open(path, encoding='utf-8', errors='replace').read()
         code = '\n'.join(w32_compiled_lines(text))
-        for m in re.finditer(r'\bXR\((%s)\)' % HEX, code):
+        for m in re.finditer(r'\bXRA?\((%s)\)' % HEX, code):  # (XRA: the same lookup, used by the RVA_ blocks of the looks add-on and zones.c)
             add(int(m.group(1), 16), f)
         for m in re.finditer(r'\bXV\((%s)\)' % HEX, code):
             add(int(m.group(1), 16) - 0x400000, f)
         for m in re.finditer(r'#define\s+REF_\w+\s+(%s)' % HEX, code):  # the RVA macros of menus.c (REF_x, used as XR(REF_x)): the 32-bit values
             add(int(m.group(1), 16), f)
         # any other name given to XR(): a #define of a number (P2C_SCMD_CALL), or an array the code walks (XR(movs[i])); 2026-11-18, the 64-bit signature file missed six such
-        for m in re.finditer(r'\bXR\(\s*([A-Za-z_]\w*)\s*(\[)?', code):
+        for m in re.finditer(r'\bXRA?\(\s*([A-Za-z_]\w*)\s*(\[)?', code):
             name, indexed = m.group(1), m.group(2)
             if indexed and name != 'ranges':  # (ranges: above, the first member of each entry)
                 a = re.search(r'\b%s\[[^\]]*\]\s*=\s*\{(.*?)\};' % re.escape(name), code, re.S)

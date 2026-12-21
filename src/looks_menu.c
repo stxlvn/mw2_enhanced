@@ -116,7 +116,9 @@ static int load(void)
 #ifdef _WIN64
 	static const uint8_t head[] = {0x48, 0x8b, 0x44, 0x24, 0x50, 0x48, 0x8b, 0x0d};
 #else
-	static const uint8_t head[] = {0x8b, 0x15, 0x2c, 0xbf, 0xc8, 0x01, 0x56, 0x57};
+	uint8_t head[] = {0x8b, 0x15, 0, 0, 0, 0, 0x56, 0x57}; // (the variable at 0x1c8bf2c; the iw4x-sp client's exe has it elsewhere)
+	const uint32_t var = XV(0x1c8bf2c);
+	memcpy(head + 2, &var, 4);
 #endif
 	pics = memcmp(base + XR(REF_PICDRAW), head, sizeof(head)) == 0;
 	white = pics ? find_asset(ASSET_MATERIAL, "white") : NULL;
