@@ -166,7 +166,10 @@ static const char *const synced_dvars[] = {"start", "mw2coop_god", "mw2coop_skil
 					   "mw2coop_looks_p2", "mw2coop_looks_room", "mw2coop_looks_opened", "mw2coop_looks_net", "mw2coop_looks_mode", "mw2coop_looks_w",
 					   "mw2coop_looks_hands", "mw2coop_look_v0", "mw2coop_look_v1", // (the first-person hands' copies: maps\_mw2coop_looks::hands_for)
 					   "vision_set_current", // (the vision maps\_utility::set_vision_set set: the looks add-on's room shows the level's own while open)
-					   "mw2coop_lang"}; // (the game's language for the scripts, set below in script_channel_poll)
+					   "mw2coop_lang", // (the game's language for the scripts, set below in script_channel_poll)
+					   "bc_client"}; // (the Briefing mod's client, 2026-12-21: it registers bc_client "1" with no flags, and Briefing's scripts\sp\bc_main.gsc opens its
+							 // "the mod's client is missing" popup when GetDvar does not give "1": in a network game that paused the host's level and the partner was
+							 // dropped after 10 s. "1" on both PCs: the same in the lockstep state hash)
 
 static void sync_dvar_flags(void)
 {

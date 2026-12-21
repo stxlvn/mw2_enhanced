@@ -107,6 +107,19 @@ uint8_t *ui_clone_menu(uint8_t *from, const char *name);
 int ui_register_menu(uint8_t *menu);
 // A copy of an item for another menu (or the same one), without focus.
 uint8_t *ui_clone_item(uint8_t *from, uint8_t *parent_menu);
+// Puts the item list <items> of <count> items into one of the game's menus (a list of the mod: the game's items and copies of them). In the iw4x-sp client the list the menu
+// had first is kept, for ui_menus_give_back. A smaller count is set before the list, a bigger one after it: the UI may read the menu meanwhile. Main thread.
+void ui_menu_set_items(uint8_t *menu, uint8_t **items, int count);
+// The iw4x-sp client frees the menus it read from .menu files (a mod's ui folder): their items' expressions and handlers, which the mod's copies of items share. Called
+// before it does (UI_Shutdown, CG_Shutdown: iw4xmenus.c): every menu ui_menu_set_items changed gets its own list back, so only the client's items are freed, each once;
+// the mod puts its items in again when the menus are back. Main thread.
+void ui_menus_give_back(const char *why);
+// Around CG_Shutdown in the iw4x-sp client (iw4xmenus.c): ui_menus_note takes the UI's menus and their item counts before it, ui_menus_drop_emptied takes out of the
+// UI's list the menus the client emptied in it (its .menu files' menus: item count 0 now) and any that can no longer be read. Their memory goes with the level; when the
+// partner is lost the error pop-up looks for its menu by name through the whole list before the list is made anew (2026-12-22: the Briefing mod's client crashed
+// there, in Menus_FindByName). Main thread.
+void ui_menus_note(void);
+void ui_menus_drop_emptied(const char *why);
 // A popup copied from quit_popmenu: room for a question of several lines (the text of <text_name>, else <lines>) above Yes (menus.c).
 void ui_popup_question_lines(uint8_t *menu, int question, const char *text_name, int lines);
 // A copy of a handler set with <from> replaced by <to> in its script strings; NULL if no script had <from>.

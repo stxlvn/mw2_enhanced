@@ -896,8 +896,7 @@ static void patch_options_menu(uint8_t *menu, const char *menu_name)
 		after = count - 1;
 	memmove(&list[after + 2], &list[after + 1], (size_t)(count - after - 1) * sizeof(*list));
 	list[after + 1] = it;
-	*(uint8_t ***)(menu + MENU_ITEMS) = list; // the old items stay valid, so the UI may read the new array before the new count
-	*(int *)(menu + MENU_ITEM_COUNT) = count + 1;
+	ui_menu_set_items(menu, list, count + 1); // (the old items stay valid, so the UI may read the new array before the new count)
 	log_printf("enhopts: Enhanced button added to %s at y %.0f", menu_name, y);
 }
 

@@ -536,6 +536,119 @@ uint8_t *ui_clone_item(uint8_t *from, uint8_t *parent_menu)
 	return it;
 }
 
+// The game's menus whose item lists the mod changed, with the lists they had (the iw4x-sp client only: ui_menus_give_back). 2026-12-21: the Briefing mod's client read
+// ui/pc_options_video.menu from the mod's folder; the options pages' Enhanced button (enhopts.c) is a copy of Controls and shares its `visible when(1)`, and the client's
+// menu_free_memory freed that expression twice when the first level started: heap corruption (0xc0000374) on both PCs of a network pair.
+static struct {
+	uint8_t *menu;
+	uint8_t **own; // the list the menu had before the mod changed it
+	int own_count;
+	uint8_t **mod; // the list the mod put in last
+} given[160];
+static int given_n;
+
+void ui_menu_set_items(uint8_t *menu, uint8_t **items, int count)
+{
+	uint8_t **now = *(uint8_t ***)(menu + MENU_ITEMS);
+	const int now_count = *(int *)(menu + MENU_ITEM_COUNT);
+	if (game_is_iw4x()) {
+		int k = 0;
+		while (k < given_n && given[k].menu != menu)
+			k++;
+		if (k < given_n) {
+			if (given[k].mod != now) { // the menu was made anew in the same memory since: the list it has now is its own
+				given[k].own = now;
+				given[k].own_count = now_count;
+			}
+			given[k].mod = items;
+		} else if (given_n < (int)(sizeof(given) / sizeof(given[0]))) {
+			given[k].menu = menu;
+			given[k].own = now;
+			given[k].own_count = now_count;
+			given[k].mod = items;
+			given_n++;
+		} else {
+			static int logged;
+			if (!logged++)
+				log_printf("menus: more than %d changed menus: '%s' is not given its own items back before the client frees it", given_n, *(const char **)menu ? *(const char **)menu : "");
+		}
+	}
+	if (count < now_count) // fewer: the count first, so the UI never reads past the new list; more: the old items stay valid, so the UI may read the new list before the new count
+		*(int *)(menu + MENU_ITEM_COUNT) = count;
+	*(uint8_t ***)(menu + MENU_ITEMS) = items;
+	*(int *)(menu + MENU_ITEM_COUNT) = count;
+}
+
+void ui_menus_give_back(const char *why)
+{
+	int back = 0;
+	for (int k = 0; k < given_n; k++) {
+		uint8_t *m = given[k].menu;
+		if (IsBadReadPtr(m, MENU_ITEMS + sizeof(void *)) || IsBadReadPtr(m, MENU_ITEM_COUNT + sizeof(int)) || *(uint8_t ***)(m + MENU_ITEMS) != given[k].mod)
+			continue; // made anew since (a level's zone, or a .menu file read again): the list it has is its own
+		if (given[k].own_count < *(int *)(m + MENU_ITEM_COUNT))
+			*(int *)(m + MENU_ITEM_COUNT) = given[k].own_count;
+		*(uint8_t ***)(m + MENU_ITEMS) = given[k].own;
+		*(int *)(m + MENU_ITEM_COUNT) = given[k].own_count;
+		back++;
+	}
+	if (back)
+		log_printf("menus: %s: %d of the menus the mod changed have their own items back (the client frees the menus it read from .menu files)", why, back);
+	given_n = 0;
+}
+
+// The UI's menus and their item counts before CG_Shutdown (ui_menus_note), to find the ones the iw4x-sp client emptied in it (ui_menus_drop_emptied).
+static uint8_t *noted_menu[UI_MAX_MENUS];
+static int noted_items[UI_MAX_MENUS], noted_n;
+
+void ui_menus_note(void)
+{
+	noted_n = 0;
+	if (!base)
+		return;
+	uint8_t *ui = base + RVA_UI_CONTEXT;
+	const int count = *(int *)(ui + UI_MENU_COUNT);
+	uint8_t **menus = (uint8_t **)(ui + UI_MENUS);
+	for (int i = 0; i < count && i < UI_MAX_MENUS; i++)
+		if (menus[i] && !IsBadReadPtr(menus[i], MENU_ITEM_COUNT + sizeof(int))) {
+			noted_menu[noted_n] = menus[i];
+			noted_items[noted_n++] = *(int *)(menus[i] + MENU_ITEM_COUNT);
+		}
+}
+
+void ui_menus_drop_emptied(const char *why)
+{
+	if (!base)
+		return;
+	uint8_t *ui = base + RVA_UI_CONTEXT;
+	const int count = *(int *)(ui + UI_MENU_COUNT);
+	uint8_t **menus = (uint8_t **)(ui + UI_MENUS);
+	char names[160] = "";
+	int kept = 0, dropped = 0;
+	for (int i = 0; i < count && i < UI_MAX_MENUS; i++) {
+		uint8_t *m = menus[i];
+		int drop = !m || IsBadReadPtr(m, MENU_ITEM_COUNT + sizeof(int));
+		if (!drop && *(int *)(m + MENU_ITEM_COUNT) == 0)
+			for (int k = 0; k < noted_n && !drop; k++)
+				drop = noted_menu[k] == m && noted_items[k] > 0; // (the client's menu_free_memory leaves itemCount 0)
+		if (!drop) {
+			menus[kept++] = m;
+			continue;
+		}
+		dropped++;
+		const char *name = m && !IsBadReadPtr(m, sizeof(char *)) ? *(const char **)m : NULL;
+		const size_t len = strlen(names);
+		if (len < sizeof(names) - 40)
+			snprintf(names + len, sizeof(names) - len, "%s%.30s", len ? ", " : "", name && !IsBadStringPtrA(name, 30) ? name : "?");
+	}
+	if (dropped) {
+		*(int *)(ui + UI_MENU_COUNT) = kept;
+		log_printf("menus: %s: %d menus the client emptied leave the UI's list (%s): the error pop-up of a lost partner looked them up after their memory was gone",
+			   why, dropped, names);
+	}
+	noted_n = 0;
+}
+
 uint8_t *ui_clone_menu(uint8_t *from, const char *name)
 {
 	uint8_t *menu = HeapAlloc(GetProcessHeap(), 0, MENU_SIZE);
@@ -1750,8 +1863,7 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 				}
 			}
 			if (added) {
-				*(uint8_t ***)(sel + MENU_ITEMS) = list;
-				*(int *)(sel + MENU_ITEM_COUNT) = n;
+				ui_menu_set_items(sel, list, n);
 				items = list;
 				count = n;
 			} else
@@ -1804,8 +1916,7 @@ static void patch_selection_instance(uint8_t *sel, uint8_t *main)
 				}
 			}
 			if (n > count) {
-				*(uint8_t ***)(sel + MENU_ITEMS) = list;
-				*(int *)(sel + MENU_ITEM_COUNT) = n;
+				ui_menu_set_items(sel, list, n);
 				items = list;
 				count = n;
 			} else
@@ -2033,8 +2144,7 @@ static void patch_specops_menu(void)
 	else
 		log_printf("menus: main_specops: the two players online button has no action to put the split screen check before");
 	specops_items = list;
-	*(uint8_t ***)(menu + MENU_ITEMS) = list;
-	*(int *)(menu + MENU_ITEM_COUNT) = count + 2;
+	ui_menu_set_items(menu, list, count + 2);
 	log_printf("menus: main_specops: join and split screen buttons added (%d items)%s", count + 2, online ? "; the online button ends a split screen lobby first" : "");
 }
 
@@ -2083,8 +2193,7 @@ static void patch_act1_menu(void)
 		}
 	}
 	act1_items = list;
-	*(uint8_t ***)(menu + MENU_ITEMS) = list;
-	*(int *)(menu + MENU_ITEM_COUNT) = count + 1;
+	ui_menu_set_items(menu, list, count + 1);
 	log_printf("menus: popmenu_act1: No Russian added after Cliffhanger (%d items)", count + 1);
 }
 

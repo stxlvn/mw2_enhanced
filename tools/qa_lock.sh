@@ -48,7 +48,7 @@ if [ $mine_next = 1 ]; then
 fi
 echo $$ > "$LOCK/holder" 2>/dev/null
 i=0
-while tasklist //FI "IMAGENAME eq iw4sp.exe" 2>/dev/null | grep -qi "iw4sp.exe" || tasklist //FI "IMAGENAME eq iw4x-sp.exe" 2>/dev/null | grep -qi "iw4x-sp.exe"; do
+while tasklist //FI "IMAGENAME eq iw4sp.exe" 2>/dev/null | grep -qi "iw4sp.exe" || tasklist //FI "IMAGENAME eq iw4x-sp*" 2>/dev/null | grep -qi "iw4x-sp"; do # (iw4x-sp*: also a client under a name of its own, iw4x-sp-briefing.exe)
 	[ $i -eq 0 ] && echo "qa_lock: a game copy is still running (a previous holder's?): waiting for it" >&2
 	i=$((i + 1))
 	[ $i -gt 100 ] && { echo "qa_lock: it is still running after 5 minutes, going on" >&2; break; }

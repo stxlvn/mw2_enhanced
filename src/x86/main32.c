@@ -21,6 +21,7 @@
 #include "crash.h"
 #include "fov.h"
 #include "iw4xtext.h"
+#include "iw4xmenus.h"
 #include "window.h"
 #include "access.h"
 #include "enhopts.h"
@@ -60,6 +61,7 @@
 
 int proxy_init(void);
 int proxy_host_is_game(void);
+int proxy_iw4x_client_name(const char *name);
 
 // The official exe is wrapped by Steam's DRM and Steam rewrites that wrapper for each account at the first start
 // (the file in a test copy grew from 3,497,984 to 3,503,672 bytes and its hash changed), so the file's hash
@@ -161,7 +163,12 @@ static void detect_iw4x_process(void)
 {
 	char path[MAX_PATH];
 	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-	iw4x_process = n >= 11 && lstrcmpiA(path + n - 11, "iw4x-sp.exe") == 0;
+	if (n == 0 || n >= MAX_PATH)
+		return;
+	const char *name = path + n;
+	while (name > path && name[-1] != '\\' && name[-1] != '/')
+		name--;
+	iw4x_process = proxy_iw4x_client_name(name); // (iw4x-sp.exe, or a build of the client under its own name: proxy.c)
 }
 
 // Where the 1.0.159 file is: AlterWare's current install puts it in data\iw4sp.exe (the client reads that name) and leaves the store's iw4sp.exe where it is, on
@@ -411,6 +418,7 @@ static DWORD WINAPI identify(LPVOID unused)
 			install_all();
 			iw4x_game_console_off();
 			iw4xtext_install();
+			iw4xmenus_install();
 			return 0;
 		}
 	}

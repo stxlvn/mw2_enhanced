@@ -22,6 +22,10 @@ param(
 # powershell -File passes "a,b" as one string
 # The iw4x-sp client (MW2COOP_IW4X=1 in qa_pair.sh) starts iw4x-sp.exe, which maps the 1.0.159 iw4sp.exe inside itself.
 $ExeName = $env:MW2COOP_EXE # empty: iw4x-sp.exe in a folder that has it, else iw4sp.exe
+# the game's processes by name: also a client under a name of its own (MW2COOP_EXE=iw4x-sp-briefing.exe, the Briefing mod's build of iw4x-sp)
+$ProcNames = @('iw4sp.exe', 'iw4x-sp.exe')
+if ($ExeName -and $ProcNames -notcontains $ExeName.ToLower()) { $ProcNames += $ExeName.ToLower() }
+$ProcFilter = ($ProcNames | ForEach-Object { "name='$_'" }) -join ' or '
 $Dirs = @($Dirs | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
 $env:SteamAppId = '10180'
 $env:SteamGameId = '10180'
@@ -86,7 +90,7 @@ foreach ($Dir in $Dirs) {
         $until = (Get-Date).AddSeconds($Stagger)
         while ((Get-Date) -lt $until) {
             Start-Sleep -Milliseconds 200
-            Get-CimInstance Win32_Process -Filter "name='iw4sp.exe' or name='iw4x-sp.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$root*" } |
+            Get-CimInstance Win32_Process -Filter $ProcFilter | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$root*" } |
                 ForEach-Object { Stop-Process -Id $_.ProcessId -Force; "[$Tag] WRONG INSTALL RUNNING: $($_.ExecutablePath) -> killed" }
         }
     }
@@ -144,7 +148,7 @@ $seen = @{}
 $idleSince = $null
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 200
-    $procs = @(Get-CimInstance Win32_Process -Filter "name='iw4sp.exe' or name='iw4x-sp.exe'" -ErrorAction SilentlyContinue)
+    $procs = @(Get-CimInstance Win32_Process -Filter $ProcFilter -ErrorAction SilentlyContinue)
     if ($secondary -and ((Get-Date) - $lastMove).TotalSeconds -ge 1) {
         $lastMove = Get-Date
         $b = $secondary.Bounds
@@ -171,7 +175,7 @@ while ((Get-Date) -lt $deadline) {
         elseif (((Get-Date) - $idleSince).TotalSeconds -gt 6) { break }
     } else { $idleSince = $null }
 }
-$left = Get-Process iw4sp,iw4x-sp -ErrorAction SilentlyContinue
+$left = Get-Process -Name ($ProcNames | ForEach-Object { $_ -replace '\.exe$', '' }) -ErrorAction SilentlyContinue
 # a killed copy is waited for until it is gone: the next run's first copy, started while the GPU driver was still taking the old one's device
 # down, sometimes never made its window (night tour 2026-11-18/19: the host of airport, oilrig and boneyard on iw4x-sp, airport on 64-bit)
 if ($left) { "[$Tag] timeout, killing $($left.Id -join ',')"; $left | Stop-Process -Force; $left | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue }
@@ -182,7 +186,7 @@ if (@($launched | Where-Object { $_.HasExited -and $_.ExitCode -eq 53 }).Count -
     $until = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $until) {
         Start-Sleep -Milliseconds 200
-        Get-CimInstance Win32_Process -Filter "name='iw4sp.exe' or name='iw4x-sp.exe'" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$root*" } |
+        Get-CimInstance Win32_Process -Filter $ProcFilter | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -notlike "$root*" } |
             ForEach-Object { Stop-Process -Id $_.ProcessId -Force; "[$Tag] WRONG INSTALL RUNNING: $($_.ExecutablePath) -> killed" }
     }
 }

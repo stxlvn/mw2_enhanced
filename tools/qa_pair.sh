@@ -173,7 +173,9 @@ rm -f $A/mw2coop/mw2coop.log $B/mw2coop/mw2coop.log
 ) &
 WATCHDOG=$!
 TOTAL=$(( 50 + LEVEL_S ))
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/run_test.ps1" -Tag "qa-$SCEN" -Timeout $TOTAL -TestRoot "$(cygpath -w "$ROOT")" -Dirs "$(cygpath -w "$A"),$(cygpath -w "$B")" -DoneLogs "$(cygpath -w "$A/mw2coop/mw2coop.log"),$(cygpath -w "$B/mw2coop/mw2coop.log")" | grep -E "killing|exited|untouched|TOUCHED|WRONG|closing"
+# MW2COOP_GAME_ARGS: extra arguments for both games (the Briefing mod: MW2COOP_EXE=iw4x-sp-briefing.exe MW2COOP_GAME_ARGS="+set fs_game mods/Briefing")
+GAME_ARGS=(); [ -n "$MW2COOP_GAME_ARGS" ] && GAME_ARGS=(-GameArgs "$MW2COOP_GAME_ARGS")
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/run_test.ps1" -Tag "qa-$SCEN" -Timeout $TOTAL "${GAME_ARGS[@]}" -TestRoot "$(cygpath -w "$ROOT")" -Dirs "$(cygpath -w "$A"),$(cygpath -w "$B")" -DoneLogs "$(cygpath -w "$A/mw2coop/mw2coop.log"),$(cygpath -w "$B/mw2coop/mw2coop.log")" | grep -E "killing|exited|untouched|TOUCHED|WRONG|closing"
 kill $WATCHDOG 2>/dev/null
 for side in A B; do
 	eval d=\$$side

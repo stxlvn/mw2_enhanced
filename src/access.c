@@ -478,11 +478,7 @@ static void patch_lobby_row(int campaign, int spec_split)
 	uint8_t **want = campaign ? campaign_items : spec_split ? spec_split_items : specops_items;
 	const int want_count = campaign ? native_count + lobby_rows : spec_split ? native_count + 3 : native_count + 1;
 	if (items != want) {
-		// shrink the count before the array goes back, grow it after the new one is in
-		if (want_count < *(int *)(menu + MENU_ITEM_COUNT))
-			*(int *)(menu + MENU_ITEM_COUNT) = want_count;
-		*(uint8_t ***)(menu + MENU_ITEMS) = want;
-		*(int *)(menu + MENU_ITEM_COUNT) = want_count;
+		ui_menu_set_items(menu, want, want_count); // (the count shrinks before the array goes back, grows after the new one is in)
 	}
 }
 

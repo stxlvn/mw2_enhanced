@@ -607,8 +607,7 @@ static int patch_pause_menu(uint8_t *menu)
 	*(float *)(item + ITEM_RECT_Y) = y;
 	*(float *)(item + ITEM_RECT_CLIENT_Y) = y;
 	list[count] = item; // (the old list stays allocated: the game's zone owns it)
-	*(uint8_t ***)(menu + MENU_ITEMS) = list;
-	*(int *)(menu + MENU_ITEM_COUNT) = count + 1;
+	ui_menu_set_items(menu, list, count + 1);
 	log_printf("report: the pause menu's Report a bug button added: a copy of item %d '%s' at y %.1f", last, *(const char **)src ? *(const char **)src : "", y);
 	return 1;
 }

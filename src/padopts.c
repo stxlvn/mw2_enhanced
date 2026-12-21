@@ -246,8 +246,7 @@ static void patch_controls(void)
 			list[i] = moved;
 		}
 	}
-	*(uint8_t ***)(menu + MENU_ITEMS) = list; // the old items stay valid, so the UI may read the new array before the new count
-	*(int *)(menu + MENU_ITEM_COUNT) = count + 2;
+	ui_menu_set_items(menu, list, count + 2); // (the old items stay valid, so the UI may read the new array before the new count)
 	log_printf("padopts: gamepad buttons added under Look in pc_options_controls");
 }
 

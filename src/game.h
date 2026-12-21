@@ -7,7 +7,7 @@
 // macros below goes through it; the iw4x-sp profile has its own values.
 #define XRA(r) addr_xr(r)
 
-// 1 when the 32-bit mod runs in the iw4x-sp client (iw4x-sp.exe, the known 1.0.159 iw4sp.exe): its addresses come from the table of addr159.c, and a few things work
+// 1 when the 32-bit mod runs in the iw4x-sp client (iw4x-sp.exe or a build of it named iw4x-sp-<name>.exe, such as the Briefing mod's; the known 1.0.159 iw4sp.exe): its addresses come from the table of addr159.c, and a few things work
 // another way (scripts are rawfiles there, the client brings its own watermark and its own `connect`). Never in the 64-bit build.
 #ifdef _WIN64
 #define game_is_iw4x() 0
