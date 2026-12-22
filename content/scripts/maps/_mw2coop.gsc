@@ -1025,6 +1025,17 @@ is_downed( player )
 	return player ent_flag_exist( "coop_downed" ) && player ent_flag( "coop_downed" );
 }
 
+// A level takes away the death shield it gave "the player" for a protected stretch (Team Player's ride: roadkill.gsc). In a co-op campaign that shield is
+// also what puts a player down instead of killing him: maps\_coop::player_coop_proc() switches it on once and waits for its "deathshield" event. Without
+// it a lethal hit killed him outright for the rest of the level (a player's report, 2026-12-22: no last stand after the Humvee ride). It stays on while
+// that thread runs. self: a player.
+death_shield_off()
+{
+	if ( is_campaign_coop() && self ent_flag_exist( "coop_proc_running" ) && self ent_flag( "coop_proc_running" ) )
+		return;
+	self EnableDeathShield( false );
+}
+
 // Special Ops in the native split screen: player 2 holds nothing while he has a weapon of his own (not flying, not in the AC-130 or the helicopter's gun, not linked, not
 // downed): the DLL presses his weapon key (mw2coop_p2_weapnext), then a switch to his first weapon follows, as sync_weapons does in the campaign.
 specops_p2_hands()

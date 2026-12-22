@@ -156,7 +156,10 @@ hunks.append(('''3. After the crazy ride enemies see both players again, not onl
 note = '''4. Both players ride, so the ride's protection covers both (night audit 2026-11-17): the death shield from the start of the
    ride to the crazy ride, again for the end of the ride and four seconds after the crash; random bullets missing the
    players after the enemies retreat, at the end of the ride and at the dismount start points; the near-death vision off.
-   Before, player 1 alone had them, and he may not be the gunner.'''
+   Before, player 1 alone had them, and he may not be the gunner.
+   Where the level takes its death shield away again (the second half of the ride, and four seconds after the crash), the
+   co-op's stays (maps\\_mw2coop::death_shield_off): it is the same shield that puts a player down instead of killing him, and
+   after the ride a lethal hit killed a player outright for the rest of the level (a player's report, 2026-12-22).'''
 for old, new in (
         ('\tlevel.player EnableDeathShield( true );\n\n\n\tthread player_doesnt_die_in_red_flashing();\n\tlevel.player DisableWeapons();\n'
          '\tlevel.player ent_flag_clear( "near_death_vision_enabled" );\n',
@@ -164,7 +167,7 @@ for old, new in (
          '\tthread player_doesnt_die_in_red_flashing();\n\tlevel.player DisableWeapons();\n'
          '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player ent_flag_clear( "near_death_vision_enabled" );\n'),
         ('\n\tlevel.player EnableDeathShield( false );\n\n\n\twait( 0.05 );// wait for level.lead_vehicle to get set.\n',
-         '\n\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player EnableDeathShield( false );\n\n\n\twait( 0.05 );// wait for level.lead_vehicle to get set.\n'),
+         '\n\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player maps\\_mw2coop::death_shield_off();\n\n\n\twait( 0.05 );// wait for level.lead_vehicle to get set.\n'),
         ('\tlevel.player.IgnoreRandomBulletDamage = false;\n\n\tarray_thread( level.school_ambush_spawners, ::spawn_ai );\n',
          '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player.IgnoreRandomBulletDamage = false;\n\n\tarray_thread( level.school_ambush_spawners, ::spawn_ai );\n'),
         ('\tlevel.player.IgnoreRandomBulletDamage = true;\n\tthread player_gets_max_health_for_dismount();\n',
@@ -172,7 +175,7 @@ for old, new in (
         ('\tlevel.player EnableDeathShield( true );\n\trocket = undefined;\n',
          '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player EnableDeathShield( true );\n\trocket = undefined;\n'),
         ('\tlevel.player delayCall( 4, ::EnableDeathShield, false );\n',
-         '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player delayCall( 4, ::EnableDeathShield, false );\n'),
+         '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player delayThread( 4, maps\\_mw2coop::death_shield_off );\n'),
         ('\tlevel.player.IgnoreRandomBulletDamage = true;\n\tthread player_becomes_normal_gameskill();\n',
          '\tforeach ( mw2coop_player in level.players )\n\t\tmw2coop_player.IgnoreRandomBulletDamage = true;\n\tthread player_becomes_normal_gameskill();\n')):
     hunks.append((note, unique(main, old), new))

@@ -31,6 +31,9 @@ mw2coop patch for maps/roadkill.gsc (Team Player, Modern Warfare 2, 64-bit Steam
    ride to the crazy ride, again for the end of the ride and four seconds after the crash; random bullets missing the
    players after the enemies retreat, at the end of the ride and at the dismount start points; the near-death vision off.
    Before, player 1 alone had them, and he may not be the gunner.
+   Where the level takes its death shield away again (the second half of the ride, and four seconds after the crash), the
+   co-op's stays (maps\_mw2coop::death_shield_off): it is the same shield that puts a player down instead of killing him, and
+   after the ride a lethal hit killed a player outright for the rest of the level (a player's report, 2026-12-22).
 @@@ replace
 	level.player EnableDeathShield( true );
 
@@ -59,7 +62,7 @@ mw2coop patch for maps/roadkill.gsc (Team Player, Modern Warfare 2, 64-bit Steam
 @@@ with
 
 	foreach ( mw2coop_player in level.players )
-		mw2coop_player EnableDeathShield( false );
+		mw2coop_player maps\_mw2coop::death_shield_off();
 
 
 	wait( 0.05 );// wait for level.lead_vehicle to get set.
@@ -102,7 +105,7 @@ mw2coop patch for maps/roadkill.gsc (Team Player, Modern Warfare 2, 64-bit Steam
 	level.player delayCall( 4, ::EnableDeathShield, false );
 @@@ with
 	foreach ( mw2coop_player in level.players )
-		mw2coop_player delayCall( 4, ::EnableDeathShield, false );
+		mw2coop_player delayThread( 4, maps\_mw2coop::death_shield_off );
 @@@ end
 
    (same)

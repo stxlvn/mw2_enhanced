@@ -44,6 +44,8 @@
 //   exodusrpg - (arcadia, start "checkpoint", pair) the evac helicopter's scripted RPG still hits, its attractor goes, a player's rocket past the wreck is not pulled in (fix)
 //   rkdunnq - (roadkill, start "convoy", pair) Dunn put in the convoy queue at the riverbank stairs gets no convoy seat (fix: two vehicle loads, the turret, a crash)
 //   rkschool - (roadkill, start "dismount", pair) all of the school's soldiers sent to one Humvee: every one is aboard when the convoy leaves, Shepherd too (fix)
+//   rkdown - (roadkill, start "dismount", pair; MW2COOP_PRE "set mw2coop_god 0;set mw2coop_qa rkdown") after the Humvee ride a lethal hit puts a player down, as before
+//              it (fix: the level's "death shield off" four seconds after the crash took the co-op's shield away, and he died outright)
 //   favrunner - (favela, start "chase", pair) player 2 shoots the runner in the leg: he goes down (co-op fix: only player 1's hits counted)
 //   invboard - (invasion, start "convoy", pair) the level waits for the players at the convoy Humvee, and ends once player 1 sits in it (fix)
 //   pitacc - (trainer, start "pit", pair) the Pit's accuracy counts the ammo of every player's primaries (fix)
@@ -607,6 +609,9 @@ main()
 			break;
 		case "rkschool":
 			rkschool();
+			break;
+		case "rkdown":
+			rkdown();
 			break;
 		case "favrunner":
 			favrunner();
@@ -11749,6 +11754,39 @@ rkdunnq()
 	report( "rkdunnq: Dunn in the queue's trigger " + level.dunn IsTouching( trig ) + ", starting position " + pos + " -> " + level.dunn.script_startingposition + ", queue index " + trig.index );
 	check( !isdefined( level.dunn.gets_in_vehicle ), "rkdunnq: Dunn standing in the convoy queue gets no convoy seat" );
 	check( "" + level.dunn.script_startingposition == "" + pos, "rkdunnq: Dunn keeps his own seat in the player's Humvee (" + level.dunn.script_startingposition + ")" );
+	report( "done" );
+}
+
+// rkdown: Team Player after the ride. roadkill_convoy_dismounts() waits for player 1 to stand up from the crash (up to 5.5 s) and takes the ride's death
+// shield away 4 s later; maps\_coop::player_coop_proc() downs a player on that shield's event, so from then on a lethal hit killed him. Each player takes one
+// 16 s in (player 2 is revived in between), and must be down and alive, the mission going on.
+rkdown()
+{
+	level.mw2coop_no_follow = true;
+	level.mw2coop_no_leash = true;
+	wait 16;
+	foreach ( p in level.players )
+		p DisableInvulnerability();
+	report( "rkdown: 16 s after the start: coop_proc_running " + level.player ent_flag( "coop_proc_running" ) + " " + level.player2 ent_flag( "coop_proc_running" )
+		+ ", health " + level.player.health + " / " + level.player2.health );
+	p = level.player2;
+	p DoDamage( p.health + 500, p.origin + ( 0, 0, 40 ) );
+	wait 1;
+	check( IsAlive( p ) && maps\_mw2coop::is_downed( p ) && !level.mw2coop.failing,
+		"rkdown: after the ride a lethal hit puts player 2 down (alive " + IsAlive( p ) + ", down " + maps\_mw2coop::is_downed( p ) + ", failing " + level.mw2coop.failing + ")" );
+	if ( !IsAlive( p ) || level.mw2coop.failing )
+	{
+		report( "done" );
+		return;
+	}
+	p maps\_coop::player_coop_revive_self();
+	wait 4;	// past the time after a down in which the other player cannot go down (2 s on Regular)
+	check( !maps\_mw2coop::is_downed( p ), "rkdown: player 2 is up again" );
+	p = level.player;
+	p DoDamage( p.health + 500, p.origin + ( 0, 0, 40 ) );
+	wait 1;
+	check( IsAlive( p ) && maps\_mw2coop::is_downed( p ) && !level.mw2coop.failing,
+		"rkdown: after the ride a lethal hit puts player 1 down (alive " + IsAlive( p ) + ", down " + maps\_mw2coop::is_downed( p ) + ", failing " + level.mw2coop.failing + ")" );
 	report( "done" );
 }
 

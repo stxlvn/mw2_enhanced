@@ -5,6 +5,7 @@
 - **The character looks add-on works in the iw4x-sp client too**: the same fitting room, in network co-op as well (both PCs with the client and the add-on).
 - **Runs with the Briefing mod**, in network co-op too (its client iw4x-sp-briefing.exe, a build of iw4x-sp, started with `+set fs_game mods/Briefing`): the mod knows the client as an iw4x-sp client, and Briefing's scripts now see their client in a network game (they used to pause the level with a "client missing" pop-up, and the partner was dropped after 10 seconds). Briefing's loadout screen does not apply in network games, as its choices are each PC's own: the mission's own loadout is played.
 - **Fixed: the iw4x-sp client crashed with a mod that brings its own menus as .menu files** (the Briefing mod): at the first level start, because the Enhanced button shares parts with the Controls button and the client freed them twice, and when the network partner was lost, because the error pop-up looked through menus whose memory was already gone.
+- **Team Player co-op: a player goes down wounded again after the Humvee ride** instead of dying at once (a player's report). At the end of the ride the level takes back the death shield it gave the player for the ride, and in co-op that shield is also what puts a player down for the partner to revive; for the rest of the mission a lethal hit killed the player outright and failed the mission.
 
 ## v1.8.3 (2026-12-20)
 
