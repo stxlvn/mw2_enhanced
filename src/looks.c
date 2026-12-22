@@ -140,6 +140,13 @@ static void read_list(void)
 #define RVA_RELEASE_TABLE    XR(0x3c0220) // void (*[43])(XAssetHeader): a duplicate's resources given back (shaders, vertex declarations, images, loaded sounds)
 #define RVA_SYS_ERROR        XR(0x2906b0) // Sys_Error(format, ...): the fatal error box, then the game ends
 #define RVA_POOLS            XR(0x3bfe00) // void *[43]: each type's pool, its free list head first
+// The asset list of the zone file being read (DB_LoadXFileInternal, rva 0xdb7b0: after the list it calls Load_XAsset, rva 0xe6810, for each entry in turn):
+#define RVA_XASSET_LIST      XR(0x600e08) // XAssetList g_varXAssetList: assetCount +0x10, assets +0x18 (XAsset[]: 16 bytes each, the header +8)
+#define RVA_VAR_XASSET       XR(0x682840) // XAsset *varXAsset: the entry being loaded
+#define XL_COUNT 0x10
+#define XL_ASSETS 0x18
+#define XA_SIZE 16
+#define XA_HEADER 8
 // an entry of the asset table: {type, header, zone index, in use, the next in its bucket, the next override}
 #define ENTRY_SIZE 24
 #define E_HEADER 8
@@ -168,6 +175,12 @@ static void read_list(void)
 #define RVA_ZONE_NAMES       XRA(0x89c28c) // (the zones, 0x9c bytes each, the name at +4)
 #define RVA_RELEASE_TABLE    XRA(0x330a08)
 #define RVA_POOLS            XRA(0x3307f8)
+#define RVA_XASSET_LIST      XRA(0x557708) // (Load_XAssetListCustom 0x57e4e0 reads it, the loop of Load_XAssetArrayCustom 0x57e520 goes through its entries)
+#define RVA_VAR_XASSET       XRA(0x5d7bd4)
+#define XL_COUNT 8
+#define XL_ASSETS 0xc
+#define XA_SIZE 8
+#define XA_HEADER 4
 #define ENTRY_SIZE 16
 #define E_HEADER 4
 #define E_ZONE 8
@@ -516,6 +529,7 @@ static volatile LONG added[43], kept[43], left_out[43], over_stub[43];
 static uint8_t fake[64][16];
 static volatile LONG fake_next;
 static volatile LONG filtering; // set while looks_level_zones has its zones loading
+static int model_done(const char *model);
 static char build_zone[64];      // the catalog's source zone loading now (build_catalog)
 
 static const char *asset_name(const void *xasset)
@@ -584,7 +598,7 @@ static int is_source_zone(const char *name)
 
 // DB_AddXAsset, while one of the add-on's zones loads (the zone being loaded is named at RVA_ZONE_INDEX). The 36 callers store the returned entry's header
 // (+8) where the zone keeps that asset's pointer; two (menu, xmodel) pass it on once more.
-static void *filter_add(int type, void **header)
+static void *filter_add_one(int type, void **header)
 {
 	if (!filtering || (unsigned)type >= 43 || !header || !*header || !is_source_zone(zone_name(*(uint32_t *)(img() + RVA_ZONE_INDEX))))
 		return add_original(type, header);
@@ -634,6 +648,70 @@ static void *filter_add(int type, void **header)
 		InterlockedIncrement(&over_stub[type]);
 	InterlockedIncrement(&added[type]);
 	return add_original(type, header);
+}
+
+// ---- A source zone's load ends at the last model the build wants from it. A zone file is one compressed stream, its assets in the order of its asset list
+// (DB_LoadXFileInternal: the list is read first, then each entry's asset in turn; an entry whose pointer is NULL has no data and reads nothing), and an asset
+// comes after everything it needs. The characters lie near the start of a level's file (1 to 17 percent into the stream; the level's world, sounds and
+// effects follow), so reading on to the end was most of the first build: 2.3 GB of files for 322 models (owner, 2026-12-22: a level's load with the fitting
+// room took very long on a Celeron N4020). When the last wanted model registers, the entries after the one being loaded get a NULL pointer: the loader's
+// loop goes through them reading nothing and ends the file its own way (it waits for the read in flight, as at the end of any file).
+#define T_XMODEL 4
+static int want[MAX_MODELS];    // the catalog lines the build wants from build_zone
+static uint8_t want_seen[MAX_MODELS];
+static int want_count;
+static volatile LONG want_left; // (0: nothing is cut)
+static volatile LONG cut_at, cut_of; // the entry the load stopped after, of how many (cut_at 0: read to the end, -1: the list was not where it is known)
+static int readable(const void *p, size_t n);
+
+static void want_models(const char *zone)
+{
+	want_count = 0;
+	for (int i = 0; i < catalog_count; i++)
+		if (!_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model)) {
+			want_seen[want_count] = 0;
+			want[want_count++] = i;
+		}
+	InterlockedExchange(&cut_at, 0);
+	InterlockedExchange(&cut_of, 0);
+	char qa[8];
+	const int whole = GetEnvironmentVariableA("MW2COOP_QA_FULLREAD", qa, sizeof(qa)) && qa[0] == '1'; // (QA: every source zone read to its end, as before)
+	InterlockedExchange(&want_left, whole ? 0 : want_count);
+}
+
+static void cut_rest(void)
+{
+	uint8_t *list = img() + RVA_XASSET_LIST;
+	const int count = *(const int *)(list + XL_COUNT);
+	uint8_t *assets = *(uint8_t **)(list + XL_ASSETS), *cur = *(uint8_t **)(img() + RVA_VAR_XASSET);
+	if (count <= 0 || count > 4000000 || !readable(assets, (size_t)count * XA_SIZE) || cur < assets || cur >= assets + (size_t)count * XA_SIZE ||
+	    (size_t)(cur - assets) % XA_SIZE) {
+		InterlockedExchange(&cut_at, -1);
+		return;
+	}
+	for (uint8_t *p = cur + XA_SIZE; p < assets + (size_t)count * XA_SIZE; p += XA_SIZE)
+		*(void **)(p + XA_HEADER) = NULL;
+	InterlockedExchange(&cut_of, count);
+	InterlockedExchange(&cut_at, (LONG)((size_t)(cur - assets) / XA_SIZE) + 1);
+}
+
+static void *filter_add(int type, void **header)
+{
+	int line = -1;
+	if (type == T_XMODEL && want_left > 0 && header && *header && build_zone[0] && !_stricmp(zone_name(*(uint32_t *)(img() + RVA_ZONE_INDEX)), build_zone)) {
+		struct { int type; void *header; } asset = {type, *header};
+		const char *name = asset_name(&asset);
+		for (int i = 0; name && i < want_count && line < 0; i++)
+			if (!want_seen[i] && !_stricmp(catalog[want[i]].model, name))
+				line = i;
+	}
+	void *e = filter_add_one(type, header);
+	if (line >= 0) { // registered now, with everything it needs: the last one ends the load
+		want_seen[line] = 1;
+		if (InterlockedDecrement(&want_left) == 0)
+			cut_rest();
+	}
+	return e;
 }
 
 #ifdef _WIN64
@@ -893,6 +971,10 @@ static void index_read(void)
 static void index_write(void)
 {
 	char path[MAX_PATH], line[96];
+	if (cache_file(path, sizeof(path), "")) { // (the folder is not there before the first own zone is written)
+		path[strlen(path) - 1] = 0;
+		CreateDirectoryA(path, NULL);
+	}
 	if (!cache_file(path, sizeof(path), "index.txt"))
 		return;
 	FILE *f = fopen(path, "w");
@@ -1025,10 +1107,12 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 		lstrcpynA(build_zone, zone, sizeof(build_zone));
 		XZoneInfo_looks load = {build_zone, BUILD_FLAG, 0};
 		looks_zone_textures(0);
+		want_models(zone);
 		InterlockedExchange(&filtering, 1);
 		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&load, 1, 0);
 		wait_for_zones();
 		InterlockedExchange(&filtering, 0);
+		InterlockedExchange(&want_left, 0);
 		looks_zone_textures(1);
 	}
 	log_addresses("with that zone in");
@@ -1058,8 +1142,13 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 	}
 	*ok += k;
 	*bad += n - k;
-	log_printf("looks: %s: %d of %d models built (%s %lu ms, written in %lu ms, unloaded in %lu ms, %d of its entries let go)", zone, k, n,
-		   here ? "the level itself," : "loaded in", (unsigned long)(t1 - t0), (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2), released);
+	char read[96] = "";
+	if (!here && cut_at > 0)
+		snprintf(read, sizeof(read), ", read up to asset %ld of %ld", (long)cut_at, (long)cut_of);
+	else if (!here)
+		snprintf(read, sizeof(read), cut_at < 0 ? ", read whole: the asset list was not found" : ", read whole");
+	log_printf("looks: %s: %d of %d models built (%s %lu ms%s, written in %lu ms, unloaded in %lu ms, %d of its entries let go)", zone, k, n,
+		   here ? "the level itself," : "loaded in", (unsigned long)(t1 - t0), read, (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2), released);
 }
 
 // The own zones of models the catalog no longer has (a model taken out of it, as the far crowds' low-poly characters on 2026-12-15) are deleted.
@@ -1118,17 +1207,31 @@ static void build_catalog(const char *map)
 	if (!missing)
 		return;
 	log_printf("looks: building the own zones of %d of the catalog's %d models (once)", missing, catalog_count);
+	// The index, with its stamp, is there from the build's start and after each source zone: without it index_read deletes every own zone, so a first
+	// build that was cut short (a slow PC's player closing a game that seemed stuck) began again from nothing at each start.
+	index_write();
 	wait_for_zones(); // the level's own zones first (a source zone that is the level itself is built from them)
 	const int strings_before = strings_used();
 	const DWORD t0 = GetTickCount();
 	int ok = 0, bad = 0;
+	char qa[8];
+	const int stop_after = GetEnvironmentVariableA("MW2COOP_QA_BUILD_STOP", qa, sizeof(qa)) ? atoi(qa) : 0; // (QA: the game ends after that many source zones)
+	int zones_done = 0;
 	for (int pass = 0; pass < 2; pass++) // the level's own zone first: its images were kept while it loaded (looks_level_begin)
 		for (int i = 0; i < catalog_count; i++) {
 			int first = 1;
 			for (int j = 0; j < i && first; j++)
 				first = _stricmp(catalog[j].zone, catalog[i].zone) != 0;
-			if (first && level_is(map, catalog[i].zone) == !pass)
+			if (first && level_is(map, catalog[i].zone) == !pass) {
+				const int failed_before = failed_count;
 				build_from(catalog[i].zone, !pass, &ok, &bad);
+				if (failed_count != failed_before)
+					index_write();
+				if (stop_after && ++zones_done == stop_after) { // as a player closing the game during the build: nothing is finished or cleaned up
+					log_printf("looks: QA: the game ends after %d source zones (MW2COOP_QA_BUILD_STOP)", zones_done);
+					TerminateProcess(GetCurrentProcess(), 0);
+				}
+			}
 		}
 	looks_zone_capture(0);
 	index_write();
