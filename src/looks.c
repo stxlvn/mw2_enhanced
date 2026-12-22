@@ -3036,10 +3036,16 @@ static void qa_hands_state(int n, int hands)
 	const int built = zone_built(model), in = model_in(model);
 	looks_menu_t m;
 	int note = -1;
-	if (looks_menu_get(n, &m))
-		for (int r = 0; r < m.rows; r++)
-			if (m.kind[r] == ROW_HANDS)
-				note = m.later[r];
+	// (the menu shows the rows as the game frame published them, a frame after the chooser took the key: read right after the key, the note was still
+	// the one of the hands before, release QA 2026-12-22, an iw4x-sp pair's host)
+	for (int t = 0, shown = -1; t < 100 && shown != hands; t++) {
+		if (looks_menu_get(n, &m))
+			for (int r = 0; r < m.rows; r++)
+				if (m.kind[r] == ROW_HANDS)
+					shown = m.index[r], note = m.later[r];
+		if (shown != hands)
+			Sleep(20);
+	}
 	log_printf("qa: looksmenu: player %d's hands %s: %s", n + 1, model,
 		   built ? "their own zone is built" : in ? "the level has them" : "not built on this PC yet: from the next level load");
 	qa_check(note == (!built && !in), "the menu's note says whether the chosen hands can be worn here: note", note);
