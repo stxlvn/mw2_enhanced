@@ -12,9 +12,13 @@ https://github.com/stxlvn/mw2_enhanced
 2. В сетевой игре аддон нужен на обоих компьютерах, иначе подключение не пройдёт (мод скажет, у кого его нет).
 3. В лобби кооператива (сетевого или разделённого экрана) у хоста есть строка «Смена внешности»: выкл,
    раз за сессию (примерочная только в первой миссии сессии) или каждая миссия.
-4. Первый уровень с аддоном грузится дольше, около полуминуты (на слабом компьютере дольше): мод один раз
+4. Первый уровень с аддоном грузится дольше, на 10-15 секунд (на слабом компьютере дольше): мод один раз
    собирает модели персонажей в mw2coop\looks\cache. Если закрыть игру во время сборки, при следующем
    запуске она продолжится. Следующие уровни грузятся как обычно.
+5. Семь из одиннадцати вариантов рук лежат в файлах игры глубоко и собираются позже: вместе с уровнем, в
+   котором они есть, или при первой загрузке уровня после того, как игрок их выбрал (на несколько секунд
+   дольше обычного). До этого примерочная пишет рядом с ними «со следующей загрузки уровня», и остаются
+   руки миссии.
 Клавиши примерочной показаны в её меню (клавиатура или кнопки геймпада). Если аддон не заработал, строки
 mw2coop\mw2coop.log, начинающиеся с "looks:", говорят почему. Удалить аддон: удалите папку mw2coop\looks.
 
@@ -29,8 +33,11 @@ the same version of the mod.
 2. In a network game both PCs need the add-on, or the join is refused (the mod says which PC lacks it).
 3. In the co-op lobby (network or split screen) the host has a "Change of looks" row: off, once a session
    (the room only at the session's first mission) or each mission.
-4. The first level with the add-on loads longer, about half a minute (longer on a slow PC): the mod builds
+4. The first level with the add-on loads longer, by 10 to 15 seconds (more on a slow PC): the mod builds
    the characters' models once into mw2coop\looks\cache. If the game is closed meanwhile, the build goes on
    at the next start. Later levels load as usual.
+5. Seven of the eleven first-person hands lie deep in the game's files and are built later: with a level
+   that has them, or with the first level load after a player chose them (a few seconds longer than usual).
+   Until then the room says "from the next level load" beside them, and the mission's own hands stay.
 The room's keys are shown in its menu (keyboard keys or the pad's buttons). If the add-on does not work, the
 lines of mw2coop\mw2coop.log that begin with "looks:" say why. To remove the add-on, delete mw2coop\looks.

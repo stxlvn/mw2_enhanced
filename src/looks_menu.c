@@ -352,11 +352,18 @@ static void draw_menu(int seat, const looks_menu_t *m)
 			text(&f_bold, buf, tx, top + 21.0f * u, 13.0f * u, ACC_R, ACC_G, ACC_B, 1.0f);
 		else
 			text(&f_bold, buf, tx, top + 21.0f * u, 13.0f * u, 0.62f, 0.64f, 0.66f, dim);
+		const float label_w = width(&f_bold, buf, 13.0f * u);
 		if (m->index[r] > 0)
 			snprintf(buf, sizeof(buf), "%d / %d", m->index[r], m->count[r]);
 		else
 			snprintf(buf, sizeof(buf), "- / %d", m->count[r]);
-		text(&f_norm, buf, right - width(&f_norm, buf, 13.0f * u), top + 21.0f * u, 13.0f * u, 0.6f, 0.62f, 0.64f, dim);
+		const float place_w = width(&f_norm, buf, 13.0f * u);
+		text(&f_norm, buf, right - place_w, top + 21.0f * u, 13.0f * u, 0.6f, 0.62f, 0.64f, dim);
+		if (m->later[r]) { // hands this PC has not built yet (looks.c, hands_later): the mission's own are worn until the next level load builds them
+			const float nx = tx + label_w + 10.0f * u;
+			fit(&f_norm, mod_text("MW2COOP_LOOKS_LATER", "from the next level load"), 13.0f * u, right - place_w - 10.0f * u - nx, cut, sizeof(cut));
+			text(&f_norm, cut, nx, top + 21.0f * u, 13.0f * u, 0.95f, 0.78f, 0.35f, dim);
+		}
 		fit(&f_bold, m->value[r], 20.0f * u, right - tx - 10.0f * u, cut, sizeof(cut));
 		text(&f_bold, cut, tx, top + 46.0f * u, 20.0f * u, on ? 1.0f : 0.88f, on ? 1.0f : 0.89f, on ? 1.0f : 0.9f, dim);
 		if (on) { // the arrows, the one of the last step nudged its way for 160 ms

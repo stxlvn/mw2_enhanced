@@ -530,6 +530,47 @@ static uint8_t fake[64][16];
 static volatile LONG fake_next;
 static volatile LONG filtering; // set while looks_level_zones has its zones loading
 static int model_done(const char *model);
+
+// ---- Where a model is built from, and the first-person hands built later (owner, 2026-12-22: a level's load with the fitting room took very long on a
+// Celeron N4020). A source zone is read up to the last model the build wants from it (want_models below), so what a model costs is how deep it lies in its
+// zone's file, and more than half of that reading is the game's inflate (QA 2026-12-22, the 64-bit game's first build: the database thread busy 95% of the
+// time, 53% of it in the exe's inflate, rva 0x2b0800-0x2b4000).
+// These lie far less deep in another zone than the one the catalog names (the catalog itself is part of the join check and stays as it is; the MB are
+// into the compressed file, the Russian 64-bit game's): Cliffhanger's 13 soldiers 142 -> 17, Shepherd without his gun 137 -> 12, and two first-person
+// hands that begin a Spec Ops zone, 137 and 107 -> 0.5. The last two are hands built later, from a zone where they lie less deep (145 -> 63, 134 -> 105).
+// A zone that is not in this game's zone folder, or has not the model, leaves the model its catalog zone (sources_apply, build_from).
+// Each of them gives the own zone its catalog zone gives, byte for byte, but for one number of viewhands_sas_woodland (the XModel's memory use as its
+// zone's linker counted it, 3 bytes; QA 2026-12-22, all three games). Not every model does: the divers' hands from Oil Rig instead of the Gulag come
+// with that level's own variant of their materials' shaders (a file 31 KB larger), so they stay with the catalog's zone.
+static const struct {
+	const char *model, *zone;
+} source_moved[] = {
+	{"body_sp_opforce_b", "contingency"}, {"body_sp_opforce_c", "contingency"}, {"body_sp_opforce_d", "contingency"}, {"body_sp_opforce_e", "contingency"},
+	{"body_sp_opforce_f", "contingency"}, {"head_sp_opforce_3hole_ski_mask_body_b", "contingency"}, {"head_sp_opforce_david_beanie_body_c", "contingency"},
+	{"head_sp_opforce_geoff_headset_body_c", "contingency"}, {"head_sp_opforce_collins_headset_body_d", "contingency"},
+	{"head_sp_opforce_fullwrap_body_d", "contingency"}, {"head_sp_opforce_justin_beanie_body_e", "contingency"},
+	{"head_sp_opforce_derik_body_f", "contingency"}, {"head_sp_opforce_gas_mask_body_f", "contingency"}, {"body_vil_shepherd_no_gun", "roadkill"},
+	{"viewhands_tf141", "so_killspree_favela"}, {"viewhands_sas_woodland", "so_ac130_co_hunted"},
+	{"viewhands_arctic", "contingency"}, {"viewhands_us_army_dmg", "dcemp"}};
+// Seven of the eleven first-person hands lie 63 to 143 MB into every zone that has them: with the moves above they would be 600 of the first build's
+// 860 MB. They are no part of the first build (owner, 2026-12-22: "do the hands"). Each is built
+//   - with the load of a level that has it, from the level itself (nothing more is read), and
+//   - with the first level load after a player chose it (the kept choice names it: hands_asked), from its zone.
+// Until then the hands row still lists it (the lists and a choice's numbers are the same on both PCs of a network game whatever each has built), a
+// player who chose it keeps the mission's own hands (room_step_f: its model is not in), and his menu says from when (looks_menu.c).
+// MW2COOP_QA_HANDSNOW=1: none is left for later (QA: every own zone in one build).
+static const char *const hands_later[] = {"viewhands_airport", "viewhands_udt", "viewhands_arctic", "viewhands_tf141_favela", "viewhands_usmc",
+					  "viewhands_us_army", "viewhands_us_army_dmg"};
+static char catalog_zone[MAX_MODELS][32]; // a moved model's zone in the catalog ("": not moved)
+static uint8_t later[MAX_MODELS];	  // hands built later
+static uint8_t asked[MAX_MODELS];	  // of them, the ones a kept choice names: built with this level's load
+static signed char hands_ready[MAX_MODELS]; // (the menu) 1 the hands can be worn in this level, 0 from the next level load, -1 not looked at since the level began
+
+// a model this level load's build makes
+static int build_now(int i)
+{
+	return !model_done(catalog[i].model) && (!later[i] || asked[i]);
+}
 static char build_zone[64];      // the catalog's source zone loading now (build_catalog)
 
 static const char *asset_name(const void *xasset)
@@ -668,7 +709,7 @@ static void want_models(const char *zone)
 {
 	want_count = 0;
 	for (int i = 0; i < catalog_count; i++)
-		if (!_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model)) {
+		if (!_stricmp(catalog[i].zone, zone) && build_now(i)) {
 			want_seen[want_count] = 0;
 			want[want_count++] = i;
 		}
@@ -1082,19 +1123,91 @@ static void log_addresses(const char *when)
 #define log_addresses(when) ((void)0)
 #endif
 
+static int model_in(const char *name);
+static int moved_back; // moved models whose zone had them not: built from their catalog zone in another round
+
+// Once: the moved models get their cheaper zone, the hands built later their mark.
+static void sources_apply(void)
+{
+	static int done;
+	if (done)
+		return;
+	done = 1;
+	char qa[8] = "";
+	const int all_now = GetEnvironmentVariableA("MW2COOP_QA_HANDSNOW", qa, sizeof(qa)) && qa[0] == '1';
+	int moved = 0, late = 0;
+	for (int i = 0; i < catalog_count; i++) {
+		for (size_t j = 0; j < sizeof(source_moved) / sizeof(source_moved[0]); j++)
+			if (!_stricmp(catalog[i].model, source_moved[j].model) && _stricmp(catalog[i].zone, source_moved[j].zone) && zone_file_exists(source_moved[j].zone)) {
+				lstrcpynA(catalog_zone[i], catalog[i].zone, sizeof(catalog_zone[0]));
+				lstrcpynA(catalog[i].zone, source_moved[j].zone, sizeof(catalog[0].zone));
+				moved++;
+			}
+		for (size_t j = 0; !all_now && j < sizeof(hands_later) / sizeof(hands_later[0]); j++)
+			if (!_stricmp(catalog[i].model, hands_later[j]))
+				later[i] = 1, late++;
+	}
+	log_printf("looks: %d models are built from a cheaper zone than the catalog's, %d first-person hands are built later%s", moved, late,
+		   all_now ? " (QA: none, MW2COOP_QA_HANDSNOW)" : "");
+}
+
+// The hands built later that a kept choice names: the dvars the level script takes the players' choice from at the level's start (the split screen's
+// last one, a network game's: maps\_mw2coop_looks). Both players' on both PCs of a network game, as everything else they wear is on both.
+static void hands_asked(void)
+{
+	static const char *const dvars[2] = {"mw2coop_looks_saved", "mw2coop_looks_net"};
+	memset(asked, 0, sizeof(asked));
+	char mode[8] = "";
+	if (game_dvar_raw("mw2coop_looks_mode", mode, sizeof(mode)) && mode[0] == '0' && !mode[1])
+		return; // (the lobby's Change of looks is off: the mission's own)
+	for (int d = 0; d < 2; d++) {
+		char v[96] = "";
+		int s[6] = {0, 0, 0, 0, 0, 0};
+		if (!game_dvar_raw(dvars[d], v, sizeof(v)))
+			continue;
+		for (char *c = v; *c; c++)
+			if (*c == '_')
+				*c = ' ';
+		if (sscanf(v, "%d %d %d %d %d %d", &s[0], &s[1], &s[2], &s[3], &s[4], &s[5]) < 6)
+			continue;
+		for (int n = 0; n < 2; n++)
+			if (s[4 + n] > 0 && s[4 + n] <= hands_count && later[hands_list[s[4 + n] - 1]])
+				asked[hands_list[s[4 + n] - 1]] = 1;
+	}
+}
+
+// The hands built later that the level itself has: written from it (its images were kept while it loaded: looks_level_begin). One that cannot be written
+// stays for its own zone.
+static int build_level_hands(void)
+{
+	int k = 0;
+	for (int i = 0; i < catalog_count; i++) {
+		char msg[400];
+		if (!later[i] || model_done(catalog[i].model) || !model_in(catalog[i].model))
+			continue;
+		if (looks_zone_build(4, catalog[i].model, LOOKS_ZONE_PREFIX, msg, sizeof(msg))) {
+			k++;
+			log_printf("looks: %s: built from the level itself", catalog[i].model);
+		} else
+			log_printf("looks: %s is in the level but could not be built from it: %s", catalog[i].model, msg);
+		answer_windows();
+	}
+	return k;
+}
+
 // The models of one source zone that are not done yet, written from it (it is loaded: the level itself, or loaded here with BUILD_FLAG and unloaded after).
 static void build_from(const char *zone, int here, int *ok, int *bad)
 {
 	const DWORD t0 = GetTickCount();
-	int n = 0, k = 0;
+	int n = 0, k = 0, more = 0;
 	for (int i = 0; i < catalog_count; i++)
-		n += !_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model);
+		n += !_stricmp(catalog[i].zone, zone) && build_now(i);
 	if (!n)
 		return;
 	if (!here) {
 		if (!zone_file_exists(zone)) {
 			for (int i = 0; i < catalog_count; i++)
-				if (!_stricmp(catalog[i].zone, zone) && !model_done(catalog[i].model))
+				if (!_stricmp(catalog[i].zone, zone) && build_now(i))
 					model_failed(catalog[i].model, "its zone is not in this game's zone folder");
 			*bad += n;
 			log_printf("looks: zone %s is not in this game's zone folder: its %d models are not built", zone, n);
@@ -1121,6 +1234,19 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 		if (_stricmp(catalog[i].zone, zone) || model_done(catalog[i].model))
 			continue;
 		char msg[400];
+		if (!build_now(i)) { // hands for later that this load brought in on its way to the ones asked for: written too
+			if (model_in(catalog[i].model) && looks_zone_build(4, catalog[i].model, LOOKS_ZONE_PREFIX, msg, sizeof(msg)))
+				more++;
+			continue;
+		}
+		if (catalog_zone[i][0] && !model_in(catalog[i].model)) { // this game's file of the zone has not the model: its catalog zone, in the next round
+			log_printf("looks: %s is not in %s here: built from %s, the catalog's zone", catalog[i].model, zone, catalog_zone[i]);
+			lstrcpynA(catalog[i].zone, catalog_zone[i], sizeof(catalog[0].zone));
+			catalog_zone[i][0] = 0;
+			moved_back++;
+			n--;
+			continue;
+		}
 		int bones = 0, verts = 0, tris = 0;
 		if (transplant_measure(catalog[i].model, &bones, &verts, &tris))
 			log_printf("looks: measure %s %s: %d bones, LOD0 %d vertices, %d triangles", catalog[i].model, zone, bones, verts, tris);
@@ -1140,14 +1266,17 @@ static void build_from(const char *zone, int here, int *ok, int *bad)
 		((db_load_t)(img() + RVA_DB_LOAD_XASSETS))(&unload, 1, 0);
 		build_zone[0] = 0;
 	}
-	*ok += k;
+	*ok += k + more;
 	*bad += n - k;
 	char read[96] = "";
 	if (!here && cut_at > 0)
 		snprintf(read, sizeof(read), ", read up to asset %ld of %ld", (long)cut_at, (long)cut_of);
 	else if (!here)
 		snprintf(read, sizeof(read), cut_at < 0 ? ", read whole: the asset list was not found" : ", read whole");
-	log_printf("looks: %s: %d of %d models built (%s %lu ms%s, written in %lu ms, unloaded in %lu ms, %d of its entries let go)", zone, k, n,
+	char also[64] = "";
+	if (more)
+		snprintf(also, sizeof(also), " and %d hands for later", more);
+	log_printf("looks: %s: %d of %d models built%s (%s %lu ms%s, written in %lu ms, unloaded in %lu ms, %d of its entries let go)", zone, k, n, also,
 		   here ? "the level itself," : "loaded in", (unsigned long)(t1 - t0), read, (unsigned long)(t2 - t1), (unsigned long)(GetTickCount() - t2), released);
 }
 
@@ -1199,14 +1328,27 @@ static void build_catalog(const char *map)
 {
 	if (!catalog_count)
 		return;
+	sources_apply();
 	index_read();
 	drop_old_zones();
-	int missing = 0;
-	for (int i = 0; i < catalog_count; i++)
-		missing += !model_done(catalog[i].model);
-	if (!missing)
+	hands_asked();
+	int missing = 0, waiting = 0, level_has = 0;
+	for (int i = 0; i < catalog_count; i++) {
+		missing += build_now(i);
+		waiting += later[i] && !model_done(catalog[i].model);
+	}
+	if (waiting) { // (the level's own zones in: which of them it has. The level waits for its zones a moment later anyway: looks_level_zones)
+		wait_for_zones();
+		for (int i = 0; i < catalog_count; i++)
+			level_has += later[i] && !model_done(catalog[i].model) && model_in(catalog[i].model);
+	}
+	if (!missing && !level_has) {
+		if (waiting)
+			log_printf("looks: %d first-person hands are not built yet: each with a level that has it, or when a player has chosen it", waiting);
 		return;
-	log_printf("looks: building the own zones of %d of the catalog's %d models (once)", missing, catalog_count);
+	}
+	log_printf("looks: building the own zones of %d of the catalog's %d models (once); of the %d first-person hands left for later the level has %d", missing,
+		   catalog_count, waiting, level_has);
 	// The index, with its stamp, is there from the build's start and after each source zone: without it index_read deletes every own zone, so a first
 	// build that was cut short (a slow PC's player closing a game that seemed stuck) began again from nothing at each start.
 	index_write();
@@ -1217,22 +1359,28 @@ static void build_catalog(const char *map)
 	char qa[8];
 	const int stop_after = GetEnvironmentVariableA("MW2COOP_QA_BUILD_STOP", qa, sizeof(qa)) ? atoi(qa) : 0; // (QA: the game ends after that many source zones)
 	int zones_done = 0;
-	for (int pass = 0; pass < 2; pass++) // the level's own zone first: its images were kept while it loaded (looks_level_begin)
-		for (int i = 0; i < catalog_count; i++) {
-			int first = 1;
-			for (int j = 0; j < i && first; j++)
-				first = _stricmp(catalog[j].zone, catalog[i].zone) != 0;
-			if (first && level_is(map, catalog[i].zone) == !pass) {
-				const int failed_before = failed_count;
-				build_from(catalog[i].zone, !pass, &ok, &bad);
-				if (failed_count != failed_before)
-					index_write();
-				if (stop_after && ++zones_done == stop_after) { // as a player closing the game during the build: nothing is finished or cleaned up
-					log_printf("looks: QA: the game ends after %d source zones (MW2COOP_QA_BUILD_STOP)", zones_done);
-					TerminateProcess(GetCurrentProcess(), 0);
+	if (level_has)
+		ok += build_level_hands();
+	moved_back = 0;
+	for (int round = 0; round < 2 && (!round || moved_back); round++) { // (the second round: moved models their zone had not, from their catalog zone)
+		moved_back = 0;
+		for (int pass = 0; pass < 2; pass++) // the level's own zone first: its images were kept while it loaded (looks_level_begin)
+			for (int i = 0; i < catalog_count; i++) {
+				int first = 1;
+				for (int j = 0; j < i && first; j++)
+					first = _stricmp(catalog[j].zone, catalog[i].zone) != 0;
+				if (first && level_is(map, catalog[i].zone) == !pass) {
+					const int failed_before = failed_count;
+					build_from(catalog[i].zone, !pass, &ok, &bad);
+					if (failed_count != failed_before)
+						index_write();
+					if (stop_after && ++zones_done == stop_after) { // as a player closing the game during the build: nothing is finished or cleaned up
+						log_printf("looks: QA: the game ends after %d source zones (MW2COOP_QA_BUILD_STOP)", zones_done);
+						TerminateProcess(GetCurrentProcess(), 0);
+					}
 				}
 			}
-		}
+	}
 	looks_zone_capture(0);
 	index_write();
 	MEMORYSTATUSEX ms = {sizeof(ms), 0, 0, 0, 0, 0, 0, 0, 0};
@@ -1610,7 +1758,8 @@ static void room_step_f(void)
 			worn_ok += r == 1;
 			if (r != 1) {
 				transplant_undo(target[i]);
-				log_printf("looks: room: %s could not wear %s (%s)", target[i], donor[i], r ? "failed" : "the model is not in");
+				log_printf("looks: room: %s could not wear %s (%s)", target[i], donor[i],
+					   r ? "failed" : zone_built(donor[i]) ? "the model is not in" : "its own zone is not built yet: with the next level's load");
 			}
 		}
 		lstrcpynA(room_have, room_want, sizeof(room_have)); // (a pair that failed is not tried again until the choice changes)
@@ -1887,6 +2036,15 @@ static void row_value(const seat_t *s, int row, int weapons, char *out, int size
 		game_name(row == ROW_HEAD ? head_list[idx - 1] : row == ROW_BODY ? body_list[idx - 1] : hands_list[idx - 1], out, size);
 }
 
+// Hands that cannot be worn in this level: built later (hands_later), their own zone is not there yet and the level has them not. Looked at once a level
+// (the own zones are built only while a level loads). This PC's alone, as its menu: nothing of the game's state.
+static int hands_wait(int line)
+{
+	if (hands_ready[line] < 0)
+		hands_ready[line] = zone_built(catalog[line].model) || model_in(catalog[line].model);
+	return !hands_ready[line];
+}
+
 // (looks_menu.c) a player's menu while his room is open: the rows as the level script and the DLL published them (mw2coop_looks_p1 / p2: set in the game
 // frame, the same on both PCs of a network game), the weapon rows as the room has them (none in a "once a session" game)
 int looks_menu_get(int seat, looks_menu_t *m)
@@ -1904,12 +2062,14 @@ int looks_menu_get(int seat, looks_menu_t *m)
 	m->row = 0;
 	m->state = s.state;
 	for (int r = 0; r < LOOKS_MENU_ROWS; r++) {
-		m->value[r][0] = 0, m->index[r] = m->count[r] = 0, m->kind[r] = 0;
+		m->value[r][0] = 0, m->index[r] = m->count[r] = 0, m->kind[r] = 0, m->later[r] = 0;
 		if (r < m->rows) {
 			m->kind[r] = rows[r];
 			if (rows[r] == s.row)
 				m->row = r;
 			row_value(&s, rows[r], weapons, m->value[r], sizeof(m->value[r]), &m->index[r], &m->count[r]);
+			if (rows[r] == ROW_HANDS && m->index[r] > 0)
+				m->later[r] = hands_wait(hands_list[m->index[r] - 1]);
 		}
 	}
 	const seat_t o = seat_read(1 - seat);
@@ -2867,6 +3027,24 @@ static void qa_frame(const char *name)
 	Sleep(700);
 }
 
+// (QA) a player's chosen hands: whether this PC has them (their own zone is built, or the level has the model), and that his menu's note says so
+static void qa_hands_state(int n, int hands)
+{
+	if (hands <= 0 || hands > hands_count)
+		return;
+	const char *model = catalog[hands_list[hands - 1]].model;
+	const int built = zone_built(model), in = model_in(model);
+	looks_menu_t m;
+	int note = -1;
+	if (looks_menu_get(n, &m))
+		for (int r = 0; r < m.rows; r++)
+			if (m.kind[r] == ROW_HANDS)
+				note = m.later[r];
+	log_printf("qa: looksmenu: player %d's hands %s: %s", n + 1, model,
+		   built ? "their own zone is built" : in ? "the level has them" : "not built on this PC yet: from the next level load");
+	qa_check(note == (!built && !in), "the menu's note says whether the chosen hands can be worn here: note", note);
+}
+
 static DWORD WINAPI qa_menu(LPVOID unused)
 {
 	(void)unused;
@@ -2951,6 +3129,7 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 		snprintf(pair, sizeof(pair), "mw2coop_look_v0 %s", hands2 ? catalog[hands_list[hands2 - 1]].model : "-");
 		QA_UNTIL(strstr(room_have, pair) != NULL, 8000);
 		qa_check(strstr(room_have, pair) != NULL, "player 1's hands wear the chosen ones (worn pairs)", (int)strlen(room_have));
+		qa_hands_state(0, hands2);
 		Sleep(1200); // (the weapon's raise)
 		const int mine = native_split_active() || netwatch_this_pc_hosts(); // (a pair's client: his own player 2 is not on the hands row)
 		QA_UNTIL(mine ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0, 2000);
@@ -3050,6 +3229,7 @@ static DWORD WINAPI qa_menu(LPVOID unused)
 			Sleep(400);
 			QA_UNTIL(P2_AT(ROW_HANDS) && chooser[1].hands == hands3, 6000);
 			qa_check(P2_AT(ROW_HANDS) && chooser[1].hands == hands3, "player 2's own keys: hands", chooser[1].hands);
+			qa_hands_state(1, hands3);
 			const int own = !netwatch_this_pc_hosts(); // (the client's view is his own player 2's: local client 0; the host's player 1 is off the hands row now)
 			QA_UNTIL(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0, 3000);
 			qa_check(own ? view_parts_hidden[0] > 0 : view_parts_hidden[0] == 0,
@@ -3237,6 +3417,7 @@ void looks_level_begin(void)
 	// a level loaded anew (from the menu, the next mission): its room opens again. A restart of the level without a load (the mod's restart at the start
 	// point after a checkpoint that led to the failure again: The Enemy of My Enemy, QA 2026-12-15) keeps the dvar, and the room stays shut (the choice stays)
 	game_cbuf_addtext("set mw2coop_looks_opened \"\"\n");
+	memset(hands_ready, -1, sizeof(hands_ready));
 	AcquireSRWLockExclusive(&room_lock);
 	room_target[0] = 0;
 	ReleaseSRWLockExclusive(&room_lock);

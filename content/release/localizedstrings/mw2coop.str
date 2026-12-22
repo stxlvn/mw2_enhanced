@@ -1556,6 +1556,10 @@ REFERENCE           MW2COOP_LOOKS_HANDS
 LANG_ENGLISH        "First-person hands"
 LANG_RUSSIAN        "Руки (от первого лица)"
 
+REFERENCE           MW2COOP_LOOKS_LATER
+LANG_ENGLISH        "from the next level load"
+LANG_RUSSIAN        "со следующей загрузки уровня"
+
 REFERENCE           MW2COOP_LOOKS_PRIMARY
 LANG_ENGLISH        "Primary weapon"
 LANG_RUSSIAN        "Основное оружие"

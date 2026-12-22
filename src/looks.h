@@ -19,6 +19,7 @@ typedef struct {
 	int kind[LOOKS_MENU_ROWS];        // what each row shown is: 0 head, 1 body, 2 hands, 3 primary weapon, 4 secondary
 	int index[LOOKS_MENU_ROWS];       // each row's place in its list (0: the mission's own)
 	int count[LOOKS_MENU_ROWS];       // each list's length
+	int later[LOOKS_MENU_ROWS];       // 1: the row's hands are not built on this PC yet: worn from the next level load (looks.c: hands_later)
 	char value[LOOKS_MENU_ROWS][200]; // each row's value (the game's code page)
 } looks_menu_t;
 int looks_menu_get(int seat, looks_menu_t *m); // seat 0 player 1, 1 player 2; 0 when his room is not open (main thread)
