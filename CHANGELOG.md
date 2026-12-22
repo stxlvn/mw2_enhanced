@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## v1.8.4 (2026-12-22)
+
+The release notes: the changes since v1.8.3.
+
+- **The character looks add-on works in the iw4x-sp client too**: the same fitting room, in network co-op as well.
+- **The add-on's first level start takes less than a third of the time**: 12 to 15 s on the test PC instead of 42 to 52 s. Seven of the eleven first-person hands are built later, with a level that has them or at the first level load after a player chose them. A build that was cut short goes on where it stopped. Not measured on a slow PC.
+- **Runs with the Briefing mod**, in network co-op too, and the iw4x-sp client no longer crashes with a mod that brings its own .menu files.
+- **Team Player co-op: a player goes down wounded again after the Humvee ride** instead of dying at once.
+
+Every change since v1.8.3 in detail:
+
 - **The character looks add-on works in the iw4x-sp client too**: the same fitting room, in network co-op as well (both PCs with the client and the add-on).
 - **Runs with the Briefing mod**, in network co-op too (its client iw4x-sp-briefing.exe, a build of iw4x-sp, started with `+set fs_game mods/Briefing`): the mod knows the client as an iw4x-sp client, and Briefing's scripts now see their client in a network game (they used to pause the level with a "client missing" pop-up, and the partner was dropped after 10 seconds). Briefing's loadout screen does not apply in network games, as its choices are each PC's own: the mission's own loadout is played.
 - **Fixed: the iw4x-sp client crashed with a mod that brings its own menus as .menu files** (the Briefing mod): at the first level start, because the Enhanced button shares parts with the Controls button and the client freed them twice, and when the network partner was lost, because the error pop-up looked through menus whose memory was already gone.
