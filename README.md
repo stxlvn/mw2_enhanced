@@ -135,7 +135,7 @@ WINEDLLOVERRIDES="winmm=n,b" %command%
 
 Without that line Wine uses its own `winmm.dll` and the mod does not start. The iw4x-sp client needs it too, in its own launch options.
 
-> **Not played on Linux yet.** The mod loading, its log, the updater and the script are tested under Wine and Proton without the game; the game itself with the mod on Linux is not. Tell us how it went, and attach `mw2coop/mw2coop.log`.
+> **Tested only in part.** With the iw4x-sp client the mod runs under GE-Proton 11 in WSL 2 (Linux inside Windows): the install script, the menu, the films, a level, and a network game with a Windows PC. The official 32-bit and 64-bit games, a real Linux PC and a Steam Deck are not tested. Tell us how it went, and attach `mw2coop/mw2coop.log`.
 
 ## 🌐 Playing over the internet
 
@@ -150,7 +150,7 @@ Something wrong? Open the pause menu → **Report a bug** and attach the zip to 
 
 - **Not every mission has been played to its end by people.** Two players went through the campaign, on older builds; the rest is tested by bots. Tell us how far you got.
 - Not tried for real yet: a PlayStation, Switch or 8BitDo pad, any gamepad outside the split screen, and a Steam invite that switches to Steam by itself (tested with a stand-in for Steam).
-- Linux and Steam Deck: the mod is tested to load under Wine and Proton, but nobody has reported playing with it there yet ([how to install](#linux)). The DirectX 11 and 12 renderers and the upscalers are untested there.
+- Linux and Steam Deck: tested only with the iw4x-sp client, in Linux inside Windows (WSL 2); the official games and a real Linux PC are not ([how to install](#linux)). The DirectX 11 and 12 renderers and the upscalers are untested there.
 - The older 32-bit game: a failed mission starts again at the level's section, not at the last checkpoint, because the game's own integrity check stops it when a save loads. It used to freeze on a loading screen with Discord's overlay on; 15 test loads since the fix were clean, but if it still happens, turn the overlay off and tell us. In Takedown's opening car both players have to duck: if one is shot there, the same check closes both games.
 - The 64-bit game has no Juggernaut music (the sting when a Juggernaut attacks, in Spec Ops and the museum): `sound\music\pmc_time_running_out_losing.mp3` is missing from its install, and the mod may not hand out the game's files. If you have the older 32-bit game, open its `main\iw_20.iwd` (a zip archive) and copy `sound\music\pmc_time_running_out_losing.mp3` to `<64-bit game>\main\sound\music\`: the game plays it from there.
 - Split screen: one keyboard and mouse, the rest are gamepads. Each sound is heard from the nearer player's place.
