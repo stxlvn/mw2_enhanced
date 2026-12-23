@@ -198,6 +198,8 @@
 //              the composed picture is saved as "glyphs" (src/padglyphs.c)
 //   slidesync - (favela_escape, start "solorun_chopper") player 1 steps onto the rooftop slide while player 2 is still at the start: player 2
 //              is brought next to him (maps\_mw2coop_favelaescape::slide_sync), frame "slide"
+//   ledgejump - (favela_escape, start "solorun_chopper", pair) a runner who presses jump at the last moment, or not at all, catches the rope at the chopper
+//              (maps\_mw2coop_favelaescape::over_edge); the attempts in mw2coop_qa_who, e.g. "late2 none2 late1 none1"
 //   groundpick - (native split screen, player 2 on a pad: MW2COOP_PAD=0; any level where player 2 holds a weapon) player 2 picks a weapon off the
 //              ground (Vlad 2026-11-21: "a weapon he picks up shows only after switching once or twice"): one of his weapons is taken from him and laid
 //              in front of him, his pad holds X (Use) on it; it must be in his hands without a switch of his own (frames gp-before, gp-after)
@@ -863,6 +865,9 @@ main()
 			break;
 		case "chopperjump":
 			chopperjump();
+			break;
+		case "ledgejump":
+			ledgejump();
 			break;
 		case "slidesync":
 			slidesync();
@@ -4799,6 +4804,92 @@ laserdup()
 	report( "done" );
 }
 
+// Escape from Favela (start "solorun_chopper", pair): a runner goes over the edge under the rope ladder without a clean jump (a player's clip, 2026-12-24: the one who ran
+// ahead fell past the ladder and the mission failed). He runs out of the room with real keys. mw2coop_qa_who: the attempts, "<how><player>" each ("late2 none1"):
+//   late  the jump key at the last moment, on the edge or just past it          none  no jump key at all          jump  the key well before the edge
+// A caught runner ends the scenario (both must be on the rope), a fallen one is brought back for the next attempt.
+ledgejump()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	level.mw2coop_no_follow = true;
+	wait 8;
+	vol = GetEnt( "trig_player_chopperjump", "script_noteworthy" );
+	check( isdefined( vol ) && isdefined( level.chopperladder ), "the jump volume and the ladder exist" );
+	if ( !isdefined( vol ) || !isdefined( level.chopperladder ) )
+		return;
+	kinds = GetDvar( "mw2coop_qa_who" );
+	if ( kinds == "" )
+		kinds = "late2";
+	foreach ( kind in strtok( kinds, " " ) )
+	{
+		who = level.player;
+		if ( GetSubStr( kind, kind.size - 1 ) == "2" )
+			who = level.player2;
+		ledge_run( GetSubStr( kind, 0, kind.size - 1 ), who, vol );
+		if ( flag( "chopperjump_player_jump" ) )
+			break;
+	}
+	if ( flag( "chopperjump_player_jump" ) )
+	{
+		qa_shot( "ledge-a" );
+		wait 0.6;
+		qa_shot( "ledge-b" );
+		wait 1;
+		check( level.player IsLinked() && level.player2 IsLinked(), "both players are on the rope" );
+		qa_shot( "ledge-c" );
+		wait 8;
+		check( level.player IsLinked() && level.player2 IsLinked() && isalive( level.player ) && isalive( level.player2 ), "both still on the rope while the chopper flies" );
+	}
+	report( "done" );
+}
+
+ledge_run( how, who, vol )
+{
+	bottom = vol GetPointInBounds( -1, -1, -1 )[ 2 ];
+	other = maps\_mw2coop::other_player( who );
+	other SetOrigin( PlayerPhysicsTrace( ( -9100, 2500, -110 ), ( -9100, 2500, -500 ) ) );
+	home = PlayerPhysicsTrace( ( -9330, 2800, -110 ), ( -9330, 2800, -500 ) );
+	who SetVelocity( ( 0, 0, 0 ) );
+	who SetOrigin( home );
+	at = level.chopperladder.origin - who.origin;
+	who SetPlayerAngles( ( 0, VectorToAngles( ( at[ 0 ], at[ 1 ], 0 ) )[ 1 ], 0 ) );
+	wait 0.5;
+	ask = 100000;	// where the press is asked for: his PC does it about 0.25 s later (press())
+	if ( how == "late" )
+		ask = 3105;
+	else if ( how == "jump" )
+		ask = 3030;
+	press( who, "breath_sprint", 2000 );
+	press( who, "forward", 2000 );
+	trail = "";
+	stand = who.origin;
+	start = GetTime();
+	while ( GetTime() - start < 4000 && who.origin[ 2 ] > bottom - 160 && !flag( "chopperjump_player_jump" ) )
+	{
+		if ( who.origin[ 1 ] >= ask )
+		{
+			ask = 100000;
+			level.mw2coop_qa_presses++;
+			SetDvar( "mw2coop_qa_press", ( 1 + ( who == level.player2 ) ) + " gostand 100 " + level.mw2coop_qa_presses );
+		}
+		if ( maps\_mw2coop::is_standing( who ) )
+			stand = who.origin;
+		else
+			trail += " " + int( who.origin[ 1 ] ) + "/" + int( who.origin[ 2 ] );
+		wait 0.05;
+	}
+	caught = flag( "chopperjump_player_jump" );
+	at = who.origin;
+	if ( !caught )
+	{
+		who SetVelocity( ( 0, 0, 0 ) );
+		who SetOrigin( home );
+	}
+	check( caught, how + ", " + player_name( who ) + ": caught (last stood at " + vec_int( stand ) + ", now " + vec_int( at ) + "; off the floor at y/z" + trail + ")" );
+	if ( !caught )
+		wait 2;
+}
+
 slidesync()
 {
 	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
@@ -5106,7 +5197,8 @@ bigjump()
 	wait 0.5;
 	report( "player 2 starts at " + vec_int( level.player2.origin ) );
 	press( level.player2, "forward", 3000 );
-	wait 0.5;
+	for ( t = 0; t < 2 && VectorDot( edge.origin - level.player2.origin, forward ) > 105; t += 0.05 )
+		wait 0.05;	// (his PC jumps up to 0.25 s, 50 units, after the press is asked for: asked for by the clock he was over the edge already, 2026-12-24)
 	for ( n = 0; n < 14 && !flag( "roofrun_player_bigjump_start" ); n++ )
 	{
 		press( level.player2, "gostand", 150 );

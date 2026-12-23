@@ -17,31 +17,65 @@ coop()
 	return maps\_mw2coop::is_campaign_coop() && isdefined( level.player2 );
 }
 
-// solorun_chopperjump(): the player who leaps for the ladder first. The level's own watcher reads
-// player 1's jump key; here each player's jump is seen as leaving the ground upwards (IsOnGround()
-// reads 0 for player 2, so maps\_mw2coop::is_standing() looks at the floor).
-catch_leap( volume, ladder, look_spots )
+// The two jumps of the level (the gap on the roofs, the chopper's rope ladder): which player jumps. The level's own watcher reads player 1's jump key; here each
+// player's jump is seen as leaving the floor upwards. Called once, then jump_seen() every 0.05 s. (IsOnGround() reads 0 for player 2, so maps\_mw2coop::is_standing()
+// looks at the floor.)
+watch_jumps()
 {
 	foreach ( player in level.players )
 	{
-		player.mw2coop_stood = true;
+		player.mw2coop_stood = undefined;
 		player.mw2coop_jumping = false;
 	}
+}
+
+// self: player. True while he is in a jump. The other PC's player does not move evenly here: now and then two of his steps come between two looks (28 units instead of
+// 14, measured with both games on one PC). After a longer burst his speed upwards could be gone, but he is still higher than where he stood.
+jump_seen()
+{
+	if ( maps\_mw2coop::is_standing( self ) )
+	{
+		self.mw2coop_jumping = false;
+		self.mw2coop_stood = self.origin;
+		return false;
+	}
+	if ( isdefined( self.mw2coop_stood ) && ( self GetVelocity()[ 2 ] > 100 || self.origin[ 2 ] > self.mw2coop_stood[ 2 ] + 4 ) )
+		self.mw2coop_jumping = true;
+	self.mw2coop_stood = undefined;
+	return self.mw2coop_jumping;
+}
+
+// self: player, off the floor. He is over the edge under the rope ladder: nothing but the gap's kill trigger is below, which fails the mission for both. The level's own
+// volume ends some 35 units past the edge, and only a player who is seen rising from the floor counts: one who presses jump at the last moment (measured: at the edge
+// itself), or not at all, fell without the scene (a player's clip, 2026-12-24: the one who ran ahead). So in co-op whoever goes over that edge catches the rope, jump key
+// or not. Not while the slide below the edge has him: its thread would let go of the scene's rig when the level deletes the slide.
+over_edge( volume )
+{
+	low = volume GetPointInBounds( -1, -1, -1 );
+	high = volume GetPointInBounds( 1, 1, 1 );
+	o = self.origin;
+	if ( o[ 1 ] < high[ 1 ] - 24 || o[ 0 ] < low[ 0 ] - 60 || o[ 0 ] > high[ 0 ] + 60 || o[ 2 ] < low[ 2 ] - 600 )
+		return false;
+	return !self IsSliding() && !is_player_down( self ) && !maps\_mw2coop::is_standing( self );
+}
+
+// solorun_chopperjump(): the player who leaps for the ladder first (or goes over the edge under it).
+catch_leap( volume, ladder, look_spots )
+{
+	watch_jumps();
 	for ( ;; )
 	{
 		foreach ( player in level.players )
 		{
 			if ( !isalive( player ) )
 				continue;
-			standing = maps\_mw2coop::is_standing( player );
-			vel = player GetVelocity();
-			if ( standing )
-				player.mw2coop_jumping = false;
-			else if ( player.mw2coop_stood && vel[ 2 ] > 100 )
-				player.mw2coop_jumping = true;
-			player.mw2coop_stood = standing;
-			if ( player.mw2coop_jumping && maps\favela_escape_code::player_leaps_to_chopper( volume, ladder, look_spots, true, player ) )
+			if ( player jump_seen() && maps\favela_escape_code::player_leaps_to_chopper( volume, ladder, look_spots, true, player ) )
 				return player;
+			if ( player over_edge( volume ) )
+			{
+				maps\_mw2coop::state( "favela_escape: a player went over the edge at " + int( player.origin[ 0 ] ) + " " + int( player.origin[ 1 ] ) + " " + int( player.origin[ 2 ] ) + ": he catches the rope" );
+				return player;
+			}
 		}
 		wait 0.05;
 	}
@@ -141,25 +175,14 @@ bigjump_spacing()
 // roofrun_player_bigjump(): the player who leaps over the gap first (see catch_leap).
 catch_bigjump( volume, jump_forward )
 {
-	foreach ( player in level.players )
-	{
-		player.mw2coop_stood = true;
-		player.mw2coop_jumping = false;
-	}
+	watch_jumps();
 	for ( ;; )
 	{
 		foreach ( player in level.players )
 		{
 			if ( !isalive( player ) )
 				continue;
-			standing = maps\_mw2coop::is_standing( player );
-			vel = player GetVelocity();
-			if ( standing )
-				player.mw2coop_jumping = false;
-			else if ( player.mw2coop_stood && vel[ 2 ] > 100 )
-				player.mw2coop_jumping = true;
-			player.mw2coop_stood = standing;
-			if ( player.mw2coop_jumping && maps\favela_escape_code::player_leaps( volume, jump_forward, 0.915, true, player ) )
+			if ( player jump_seen() && maps\favela_escape_code::player_leaps( volume, jump_forward, 0.915, true, player ) )
 			{
 				jump_lanes( volume, player );
 				return player;
