@@ -60,6 +60,9 @@ echo "   log:"; grep -E 'wine:|proxy:|main' "$GAME/mw2coop/mw2coop.log" | cut -c
 echo "== while a program of the prefix runs"
 ( launch "$GAME/iw4sp.exe" -hold 9000 > /dev/null 2>&1 & ) ; sleep 5
 check "the script refuses (Wine would write its registry over)" no sh content/release/mw2coop-linux.sh --game "$GAME" --setup
+mkdir -p "$T/moved/steamapps/common" "$T/moved/steamapps/compatdata/10180"
+ln -s "$GAME" "$T/moved/steamapps/common/game"; ln -s "$PFX" "$T/moved/steamapps/compatdata/10180/pfx"
+check "... also when the prefix is reached through a link" no sh content/release/mw2coop-linux.sh --game "$T/moved/steamapps/common/game" --setup
 sleep 5; settle
 
 echo "== switched off by the script, then on by the launch option"

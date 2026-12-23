@@ -11,6 +11,9 @@ https://github.com/stxlvn/mw2_enhanced
 Установка (у обоих игроков): в папку игры (рядом с iw4sp.exe) положите winmm.dll и папку mw2coop из этого архива.
 Ничего из игры не заменяется. Остальное (лобби, вход, сохранения, брандмауэр, разделённый экран) как в обычном
 архиве: см. INSTALL.txt в нём и README на GitHub. У обоих игроков должны быть ОДИНАКОВЫЕ файлы мода.
+Linux и Steam Deck (Proton): файлы те же; в параметры запуска игры (или клиента iw4x-sp) впишите
+WINEDLLOVERRIDES="winmm=n,b" %command%
+Без этого Wine берёт свою winmm.dll и мод не запускается. Сама игра с модом на Linux ещё не проверена.
 Удаление: удалите winmm.dll и папку mw2coop.
 
 Что есть: сетевой кооператив, разделённый экран на одном ПК (Кампания -> РАЗДЕЛЕНИЕ ЭКРАНА) со всем, что есть в
@@ -41,6 +44,9 @@ this archive too. On another build of the game the mod looks its addresses up by
 Install (both players): the game folder (next to iw4sp.exe) <- winmm.dll and the mw2coop folder from this archive.
 Nothing of the game is replaced. The rest (lobby, joining, saves, firewall, split screen) works as in the normal
 archive: see its INSTALL.txt and the README on GitHub. Both players need the SAME mod files.
+Linux and Steam Deck (Proton): the same files; put this into the launch options of the game (or of the iw4x-sp client):
+WINEDLLOVERRIDES="winmm=n,b" %command%
+Without it Wine takes its own winmm.dll and the mod does not start. The game itself with the mod is not tested on Linux yet.
 Uninstall: delete winmm.dll and the mw2coop folder.
 
 What it has: online co-op, the split screen on one PC (Campaign -> SPLIT SCREEN) with everything of the 64-bit build

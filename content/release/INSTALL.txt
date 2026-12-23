@@ -45,6 +45,12 @@ https://github.com/stxlvn/mw2_enhanced
 Steam сразу). Через VPN подключайтесь через ПРИСОЕДИНИТЬСЯ К ИГРЕ, а не консольной командой connect.
 
 Удаление: удалите из папки игры winmm.dll и папку mw2coop.
+
+Linux и Steam Deck (Proton): скопируйте файлы так же, затем запустите в терминале из папки игры
+sh mw2coop/mw2coop-linux.sh --setup (один раз, после первого запуска игры) или впишите в параметры запуска игры в Steam:
+WINEDLLOVERRIDES="winmm=n,b" %command%
+Без этого Wine берёт свою winmm.dll и мод не запускается. Сама игра с модом на Linux ещё не проверена.
+
 (Правило брандмауэра, если его добавлял мод: "Call of Duty MW2 co-op (mw2coop)".)
 Проблемы: приложите mw2coop\mw2coop.log обоих игроков.
 
@@ -114,6 +120,11 @@ stays at "Joining game" and ends with an error about 12 seconds without a signal
 invite; it switches to Steam by itself when the host does not answer in 3 seconds (steam_fallback=0
 under [network] in mw2coop\settings.ini turns that off; steam_relay=1 on both PCs sends the traffic
 through Steam from the start). Over a VPN join through JOIN A GAME, not with the console command connect.
+
+Linux and Steam Deck (Proton): copy the files the same way, then run in a terminal, in the game's folder,
+sh mw2coop/mw2coop-linux.sh --setup (once, after the game's first start), or put this into the game's launch options in Steam:
+WINEDLLOVERRIDES="winmm=n,b" %command%
+Without it Wine takes its own winmm.dll and the mod does not start. The game itself with the mod is not tested on Linux yet.
 
 Uninstall: delete winmm.dll and the mw2coop folder from the game folder. Problems: attach mw2coop\mw2coop.log from both players.
 

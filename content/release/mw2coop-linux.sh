@@ -82,7 +82,7 @@ case "$GAME" in */steamapps/common/*) PREFIX=${GAME%/common/*}/compatdata/$APP/p
 # would be lost. Its working folder carries the prefix's device and inode number.
 prefix_busy() {
 	[ -d "$PREFIX" ] || return 1
-	id=$(printf 'server-%x-%x' $(stat -c '%d %i' "$PREFIX"))
+	id=$(printf 'server-%x-%x' $(stat -L -c '%d %i' "$PREFIX"))
 	for p in /proc/[0-9]*; do
 		case "$(readlink "$p/cwd" 2>/dev/null || true)" in */"$id") return 0 ;; esac
 	done

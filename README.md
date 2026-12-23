@@ -115,9 +115,31 @@ Modern Warfare 2 Enhanced grows from a co-op mod into an improvement of the whol
 
 **To uninstall:** delete `winmm.dll` and the `mw2coop` folder.
 
+<a id="linux"></a>
+### 🐧 Linux and Steam Deck
+
+The mod is the same one; the game runs in Steam's Proton. Start the game once without the mod, quit, then in a terminal (Steam Deck: Desktop Mode → Konsole):
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/stxlvn/mw2_enhanced/main/content/release/mw2coop-linux.sh
+sh mw2coop-linux.sh
+```
+
+The script finds the game (also with Steam from Flatpak or Snap, or on an SD card), downloads the newest release, checks its SHA-256, copies the files and switches the mod on in the game's Proton prefix. It needs no root. Run it again to update, or with `--uninstall` to take the mod out.
+
+**By hand:** copy the files as on Windows, then Steam → the game's Properties → Launch Options:
+
+```
+WINEDLLOVERRIDES="winmm=n,b" %command%
+```
+
+Without that line Wine uses its own `winmm.dll` and the mod does not start. The iw4x-sp client needs it too, in its own launch options.
+
+> **Not played on Linux yet.** The mod loading, its log, the updater and the script are tested under Wine and Proton without the game; the game itself with the mod on Linux is not. Tell us how it went, and attach `mw2coop/mw2coop.log`.
+
 ## 🌐 Playing over the internet
 
-The host needs UDP port **28960** reachable from outside. The mod asks your router to open it (UPnP) and offers to add the rule to the Windows Firewall. If the router does not do UPnP, forward the port by hand.
+The host needs UDP port **28960** reachable from outside. The mod asks your router to open it (UPnP) and offers to add the rule to the Windows Firewall. If the router does not do UPnP, forward the port by hand. On Linux the mod does not look at the firewall: if yours is on (ufw, firewalld), let UDP 28960 in.
 
 No way to forward the port? Join through a **Steam invite**: when the host does not answer within 3 seconds, the join goes through Steam by itself, behind any router. Or use a shared VPN such as Radmin VPN: the host's game shows up in the partner's list, or the partner types the host's VPN address. The iw4x-sp client has no Steam path: use a VPN there.
 
@@ -128,6 +150,7 @@ Something wrong? Open the pause menu → **Report a bug** and attach the zip to 
 
 - **Not every mission has been played to its end by people.** Two players went through the campaign, on older builds; the rest is tested by bots. Tell us how far you got.
 - Not tried for real yet: a PlayStation, Switch or 8BitDo pad, any gamepad outside the split screen, and a Steam invite that switches to Steam by itself (tested with a stand-in for Steam).
+- Linux and Steam Deck: the mod is tested to load under Wine and Proton, but nobody has reported playing with it there yet ([how to install](#linux)). The DirectX 11 and 12 renderers and the upscalers are untested there.
 - The older 32-bit game: a failed mission starts again at the level's section, not at the last checkpoint, because the game's own integrity check stops it when a save loads. It used to freeze on a loading screen with Discord's overlay on; 15 test loads since the fix were clean, but if it still happens, turn the overlay off and tell us. In Takedown's opening car both players have to duck: if one is shot there, the same check closes both games.
 - The 64-bit game has no Juggernaut music (the sting when a Juggernaut attacks, in Spec Ops and the museum): `sound\music\pmc_time_running_out_losing.mp3` is missing from its install, and the mod may not hand out the game's files. If you have the older 32-bit game, open its `main\iw_20.iwd` (a zip archive) and copy `sound\music\pmc_time_running_out_losing.mp3` to `<64-bit game>\main\sound\music\`: the game plays it from there.
 - Split screen: one keyboard and mouse, the rest are gamepads. Each sound is heard from the nearer player's place.
