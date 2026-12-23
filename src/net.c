@@ -371,6 +371,8 @@ static const char restart_mark[] = "\x1dmw2coop:"; // saves.c: before the host's
 #define RESTART_TAIL ((int)sizeof(restart_mark)) // (the mark and the letter)
 #define TOK_LEN 9 // the mark and the eight bytes
 static uint64_t tok_mine, tok_his; // (peer_lock) mine: what his packets end with; his: what this PC's end with
+#define TOK_LEVEL 2		   // what this mod knows, said in its hello: 1 the token's packets (2026-12-22), 2 also the dvar reads' question (2026-12-23, netwatch.c)
+static int tok_level;		   // (peer_lock) the partner's
 static int tok_known;		   // (peer_lock) he has sent a packet that held mine
 static DWORD tok_said_at, tok_since;
 static volatile LONG tok_wait; // the hello goes again until he answers (tok_tick)
@@ -402,7 +404,8 @@ static void tok_hello_locked(void)
 	if (peer_socket == INVALID_SOCKET || !real_sendto || netwatch_send_paused())
 		return;
 	char pkt[80];
-	const int n = snprintf(pkt, sizeof(pkt), "\xff\xff\xff\xffmw2coop_sess %016llx %016llx", (unsigned long long)tok_mine, (unsigned long long)tok_his);
+	// (the third word is this mod's level, TOK_LEVEL: a mod that does not know it reads the two numbers and stops there)
+	const int n = snprintf(pkt, sizeof(pkt), "\xff\xff\xff\xffmw2coop_sess %016llx %016llx %d", (unsigned long long)tok_mine, (unsigned long long)tok_his, TOK_LEVEL);
 	const SOCKET use = game_socket != INVALID_SOCKET ? game_socket : peer_socket;
 	send_to(use, pkt, n, 0, (const struct sockaddr *)&peer, sizeof(peer));
 	tok_said_at = GetTickCount();
@@ -414,6 +417,7 @@ static void tok_new_partner_locked(void)
 	tok_mine = tok_random();
 	tok_his = 0;
 	tok_known = 0;
+	tok_level = 0;
 	tok_since = GetTickCount();
 	InterlockedExchange(&tok_wait, 1);
 	tok_hello_locked();
@@ -455,7 +459,9 @@ static int tok_on_hello(const char *buf, int r, const struct sockaddr *from)
 	char t[40] = "", *e = NULL;
 	const int k = r - (int)(sizeof(hello) - 1);
 	memcpy(t, buf + sizeof(hello) - 1, k < 39 ? k : 39);
-	const uint64_t his = _strtoui64(t, &e, 16), echo = e && *e == ' ' ? _strtoui64(e + 1, NULL, 16) : 0;
+	char *e2 = NULL;
+	const uint64_t his = _strtoui64(t, &e, 16), echo = e && *e == ' ' ? _strtoui64(e + 1, &e2, 16) : 0;
+	const int level = e2 && *e2 == ' ' && atoi(e2 + 1) > 0 ? atoi(e2 + 1) : 1; // (a mod of 2026-12-22 sends none: the token's packets only)
 	if (!his || !from_partner(from))
 		return 1;
 	int news = 0;
@@ -473,6 +479,8 @@ static int tok_on_hello(const char *buf, int r, const struct sockaddr *from)
 		if (now - tok_said_at >= 100)
 			tok_hello_locked();
 	}
+	if (tok_his == his)
+		tok_level = level;
 	LeaveCriticalSection(&peer_lock);
 	if (news)
 		log_printf("net: the partner holds this session's token: a packet of the mod's from his address without it is ignored from now on");
@@ -531,6 +539,15 @@ static int tok_partner_said(void)
 int net_partner_has_token(void)
 {
 	return tok_partner_said();
+}
+// What the partner's mod knows, by its hello: 0 no token (a mod before 2026-12-22), 1 the token and the packets added with it, 2 also the question about the
+// dvars the scripts read (netwatch.c: mw2coop_dvq / mw2coop_dva)
+int net_partner_level(void)
+{
+	EnterCriticalSection(&peer_lock);
+	const int level = tok_known || tok_his != 0 ? (tok_level > 0 ? tok_level : 1) : 0;
+	LeaveCriticalSection(&peer_lock);
+	return level;
 }
 
 static void hold_push(const struct sockaddr *from, int fromlen, const char *data, int len);
@@ -700,6 +717,9 @@ static int is_session_packet(const char *buf, int len)
 		return 1;
 	static const char ents[] = "\xff\xff\xff\xffmw2coop_ent"; // netwatch.c: mw2coop_ents (the client's entity values of the differing frame), mw2coop_entdiff (the host's answer)
 	if (len >= (int)sizeof(ents) - 1 && memcmp(buf, ents, sizeof(ents) - 1) == 0)
+		return 1;
+	static const char dv[] = "\xff\xff\xff\xffmw2coop_dv"; // netwatch.c: mw2coop_dvq (the dvars the client's scripts read in a step), mw2coop_dva (the host's answer)
+	if (len >= (int)sizeof(dv) - 1 && memcmp(buf, dv, sizeof(dv) - 1) == 0)
 		return 1;
 	return (len >= (int)sizeof(start_prefix) - 1 && memcmp(buf, start_prefix, sizeof(start_prefix) - 1) == 0) ||
 	       (len >= (int)sizeof(ready) - 1 && memcmp(buf, ready, sizeof(ready) - 1) == 0) ||

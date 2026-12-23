@@ -2,7 +2,8 @@
 
 The owner (2026-12-22): "compare what [the CoD4 session] sent; where CoD4's solution is better, use it; where it is not, propose to the CoD4 session what is
 better in MW2". CoD4 Enhanced is the owner's other co-op mod; its session listed 14 network features that MW2 Enhanced lacked. This page says what MW2 took,
-how each part works here, how it was checked and what was left out.
+how each part works here, how it was checked and what was left out. On 2026-12-23 the owner decided the two questions this work had left open: the
+checkpoint given to a partner stays, and the dvars the scripts read are compared and named as in CoD4.
 
 Both mods run the level on both PCs in 50 ms lockstep and send only input. MW2 rides on IW4's own Spec Ops co-op code and adds packets of its own beside it
 ("\xff\xff\xff\xffmw2coop_<name> ..."), all received in `recv_filtered` (`src/net.c`).
@@ -68,10 +69,48 @@ It is not part of the divergence decision (see "Measured" below): nothing is rel
 
 Check: the same pair as above: entity 0 must be named on both PCs with values 3 apart. Mutant `MW2COOP_QA_NOENTREC=1`.
 
+## The dvars the scripts read: named, and no reload for them alone (`src/netwatch.c`, `nw_dv_*`)
+
+The owner (2026-12-23), on the offer to name the dvar in a desync report as CoD4 Enhanced does: "do it".
+
+The game's state hash takes every dvar a script reads, the name and the value as text: `GetDvar`, `GetDvarInt`, `GetDvarFloat` and `GetDvarVector` all go
+through one function in a co-op game (64-bit rva 0x230fc0), which adds both strings. A dvar that holds another value on the two PCs therefore counted as
+the games going apart at every read. The report could not name it ("the hash's other additions"), and the checkpoint loaded for it cured nothing, since
+the dvar still differed after the load: in a session of 2026-11-25 the mod's own request counter did this 32 times. That counter and the language dvar
+were then left out of the hash by name (`nw_private_dvar`); any other dvar that differs between two PCs did the same.
+
+CoD4 Enhanced builds its own state hash and sends, beside it in each frame, a second sum of the scripts' dvar reads; a difference there names the dvar and
+never loads anything. MW2's hash and frames are the game's own, so the same split is made on the partner's side only, by arithmetic:
+
+* The hash is a sum: an int adds `v * 0xae7 + 0xae7`, a string the same of the sum of its characters (64-bit rva 0x22dee0, 0x22df10). What one read added
+  is the hash after GetDvar's two additions less the hash before them. Each PC keeps that per dvar for each of the last 320 frames (`nw_dv_read`: name,
+  the value read last, the number of reads, their sum).
+* The partner watches the difference between the host's hash and its own, as before. When it changes at a frame and scripts read dvars in the step before
+  it, the partner does not report at once: it sends the host its reads of that step (`mw2coop_dvq`). The host compares them with its own, writes the dvars
+  that differ to its log with both PCs' values, and answers with its own values of them and the sum of all its reads (`mw2coop_dva`); the partner writes
+  the same lines to its log (`netwatch: dvar read differs t <frame> "<name>": here (the host|the client) "<value>" <n> times, there "<value>" <n> times`).
+* When both PCs read the same dvars as often, and the host's sum less the partner's is exactly the amount the difference changed by, nothing but those
+  values differed. The games are not apart: no notice, no report, no checkpoint load. The host's value of the dvar is remembered, so the same reads in
+  later frames are accounted for without asking again (a dvar a script polls every frame costs one question, not twenty a second).
+* Anything else is a divergence as before: an entity differed too, a dvar was read on one PC only or more often (the scripts ran differently), the host
+  did not answer within 1.5 s, or more than eight changes waited for an answer at once. Its report now carries the dvar lines as well.
+
+Nothing has to be agreed between the two PCs for this, and nothing in the game changes: the hash, the frames and what the scripts are given stay as they
+were; only the partner's verdict on a change is new. A host with an older mod is not asked: the hello of the session token now ends with the mod's level
+(`TOK_LEVEL` 2; a mod of 2026-12-22 sends none and reads the two numbers only), and with a lower level every change is a divergence at once, as before.
+
+What it does not do: a dvar that differs and steers a script makes the games go apart for real. That shows in an entity later and is reported then; the
+load still cannot cure it, but the log of the frame where the dvar was first read differently now names it.
+
+Check: `tools/qa_pair.sh dvarpoll` (a script reads `mw2coop_qa_poll` every frame for 60 s; the client alone sets it to another value partway) with
+`tools/dvar_check.py`: both logs name the dvar for the same frame with both values, one question to the host, no divergence, no load. Mutants:
+`MW2COOP_QA_NODVSPLIT=1` (the partner takes every change as a divergence, the rule before) and `MW2COOP_QA_NODVANSWER=1` (the host answers nothing).
+With `--apart` the host also changes an entity's value while the dvar differs: that change must be reported and the checkpoint loaded.
+
 ## A checkpoint given to a partner who lacks it (`src/saveshare.c`)
 
 Before: a save that goes on from a checkpoint started only with the partner who held the same checkpoint, the one it was played with (owner, 2026-11-17);
-anyone else was offered a new game.
+anyone else was offered a new game. Giving the file changes that rule; asked whether it stays or goes, the owner kept it (2026-12-23).
 
 Now the host's ready packets are followed by `mw2coop_svoffer <key> <tag> <build>` while the partner's copy is another one or none. The partner's lobby asks
 its player ("Get the checkpoint file from <host>?") after the offer has stood for 3 s. After Yes: `mw2coop_svask`, the host's `mw2coop_svinfo` (size, SHA-256),
@@ -168,7 +207,12 @@ Every line is a pair of real game copies run by `tools/qa_pair.sh`, one at a tim
 | The host's rows told to the partner's lobby | pass (log line, and seen in a frame of the lobby) | pass (log line) | pass (log line) |
 | Steam stand-in: a friend's session taken, a stranger's refused (`MW2COOP_QA_STEAMSTRANGER`) | pass | not run | not run |
 | Launch settings with the first 7 copies lost | not run | pass: taken 3 s after the start, with the token | not run |
+| A dvar that differs, read by a script every frame (`dvar_check.py`, 14 checks) | pass, three times: named in both logs for the same frame, one or two questions, no divergence, no load; mutants `MW2COOP_QA_NODVSPLIT` (fails 8 checks: reported and the checkpoint loaded) and `MW2COOP_QA_NODVANSWER` (fails 10) | pass, twice (in one run two questions: the second change came before the first answer) | pass |
+| ... and the host changes an entity's value too (`--apart`, then `resync_check.py`) | pass: that change is reported, entity 0 named, the checkpoint loaded, the games agree after it | pass | not run |
+| ... the dvar differs for five frames and the host answers nothing | pass: the divergence is reported 1.5 s after the first change, the checkpoint loaded | not run | not run |
+| ... the host runs the mod of the commit before (token, no dvar question) | pass: the token is agreed, the partner asks nothing and reports at once, as before | not run | not run |
 | The host on a slow link (figures in "Measured") | far less waiting on three links; mutants `MW2COOP_QA_BEHIND=own` and `MW2COOP_QA_PERPACKET=3` wait 32 % and 70 % | the same on two links; mutant `own` waits 35 % | the same on two links; mutant `own` waits 68 % |
+| Again with the dvar comparison in | forged packets: pass; reload agreed: pass | reload agreed: pass (in the `--apart` run) | not run |
 | Clean link again with the slow-link rule in | forged packets: pass (the last build); checkpoint given: pass (the build before the "goes on" figure) | forged packets: pass (the last build) | reload agreed: pass (the last build); forged packets: pass (the build before the "goes on" figure) |
 
 The first iw4x-sp reload run failed as a test, not as code (see "A console launch that comes before the partner's lobby"); one iw4x-sp run was lost to a
@@ -185,6 +229,14 @@ not come again: the run shows that later copies carry the token, the fault itsel
   before the join starts the level at once, the host has not heard yet that the partner's build loads checkpoints, and the session runs without them
   (`progress: the game's checkpoints off for this session`). Only the QA's console launch does this; the menu's Start waits for the partner's Ready. The
   iw4x-sp reload test waits 24 s before its coopLaunch.
+* **A new packet has to be in the list of the mod's packets** (`is_session_packet`, `src/net.c`): the first dvar run sent eight questions and the host
+  never saw one, because a packet whose name is not in that list goes on to the game, which drops it. The run then showed the fallback instead: eight
+  changes waited, the ninth was reported as a divergence.
+* **The frame a change belongs to**: a change of the hash difference seen at frame T comes from the step of the frame before it, as the entity
+  comparison already took it. The dvar runs confirm it: the first differing read is in the frame 50 ms before the first change, on all three builds.
+* **How many dvars a frame's scripts read**: 7 to 13 reads in the frames of The Pit that the runs compared, 25 in one frame on iw4x-sp (which scripts
+  read them was not looked into). So a frame without reads is the exception there, and a change of the difference is asked about before it is reported:
+  one round trip later than before on a healthy link. 24 dvars are kept of a frame; a frame with more is not compared (the log says so the first time).
 * **The lockstep line was cut short**: with the round trip added it was longer than its buffer, and the last figure was lost. It is worded shorter now
   (215 characters with the longest figures; it must fit one packet of the mod's).
 

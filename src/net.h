@@ -24,6 +24,7 @@ int net_partner_known(void);
 int net_partner_address(uint8_t ip[4], uint16_t *port);
 // 1 once the partner's mod has said the session token's hello: it knows the packets added on 2026-12-22 (an older mod is not sent them)
 int net_partner_has_token(void);
+int net_partner_level(void);		// what the partner's mod knows: 0 no token, 1 the token's packets, 2 also the dvar reads' question (netwatch.c)
 // The link's figures (lockstep.c): the round trip measured in the last 5 s and the longest since the last call (ms; -1: none), and this PC's lockstep
 // line sent into the partner's log
 void net_link_rtt(int *last, int *most);

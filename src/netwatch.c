@@ -167,6 +167,23 @@ static int nw_private_dvar(const char *s)
 {
 	return s && (strcmp(s, "mw2coop_cmd_n") == 0 || strcmp(s, "mw2coop_lang") == 0);
 }
+static void nw_dv_read(const char *name, const char *value, uint32_t added); // "the scripts' dvar reads" below
+static char nw_dv_name[48];   // the name GetDvar added last (its value follows)
+static uint32_t nw_dv_name_c; // what that name added to the hash
+// maps\_utility::missionFailedWrapper in co-op reads the dvar mw2coop_failstack (patch _utility.gsc.patch 2) to name the script functions that failed the mission: a
+// failure whose own death quote was not set showed the last failure's (a player's log, 2026-11-26: Arcadia failed with Favela's "the runner got away")
+static void nw_failed_by(void)
+{
+	uint32_t where[4];
+	char f[4][80], line[400] = ""; // (the first callers only: further frames are not this thread's)
+	const int n = scrdebug_stack_offsets(where, 4);
+	for (int k = 1; k < n; k++) { // (0 is missionFailedWrapper itself)
+		scrdebug_stack_name(where[k], f[k], sizeof(f[k]));
+		if (f[k][0] && (k == 1 || strcmp(f[k], f[k - 1]) != 0)) // (a function that calls itself again, or a frame of the same one, once)
+			snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s%s", line[0] ? " < " : "", f[k]);
+	}
+	log_printf("netwatch: the mission is failed by %s", line[0] ? line : "a script thread of its own (no caller on its stack)");
+}
 static void (*nw_add_str_original)(const char *, const char *, int);
 static void nw_add_str(const char *s, const char *file, int line)
 {
@@ -176,25 +193,26 @@ static void nw_add_str(const char *s, const char *file, int line)
 		return;
 	}
 	nw_skip_value = 0;
-	if (ret == nw_getdvar_name_ret && nw_private_dvar(s)) {
+	const int name = ret == nw_getdvar_name_ret, value = ret == nw_getdvar_value_ret;
+	if (name && nw_private_dvar(s)) {
 		nw_skip_value = 1;
 		return;
 	}
-	if (ret == nw_getdvar_name_ret && s && strcmp(s, "mw2coop_failstack") == 0) {
-		// maps\_utility::missionFailedWrapper in co-op reads this dvar (patch _utility.gsc.patch 2) to name the script functions that failed the mission: a
-		// failure whose own death quote was not set showed the last failure's (a player's log, 2026-11-26: Arcadia failed with Favela's "the runner got away")
-		uint32_t where[4];
-		char f[4][80], line[400] = ""; // (the first callers only: further frames are not this thread's)
-		const int n = scrdebug_stack_offsets(where, 4);
-		for (int k = 1; k < n; k++) { // (0 is missionFailedWrapper itself)
-			scrdebug_stack_name(where[k], f[k], sizeof(f[k]));
-			if (f[k][0] && (k == 1 || strcmp(f[k], f[k - 1]) != 0)) // (a function that calls itself again, or a frame of the same one, once)
-				snprintf(line + strlen(line), sizeof(line) - strlen(line), "%s%s", line[0] ? " < " : "", f[k]);
-		}
-		log_printf("netwatch: the mission is failed by %s", line[0] ? line : "a script thread of its own (no caller on its stack)");
-	}
+	if (name && s && strcmp(s, "mw2coop_failstack") == 0)
+		nw_failed_by();
 	nw_record((uintptr_t)__builtin_return_address(0), NULL, 0, s);
+	// A script's dvar read: what its name and its value add to the hash is measured and kept with the frame (nw_dv_read). The hash is a sum, so an addition's
+	// part is the hash after it less the hash before it; while the hash is off (outside a level's step) that is nothing, and the read is not kept.
+	const uint32_t before = *(const uint32_t *)(base + NW_HASH);
 	nw_add_str_original(s, file, line);
+	const uint32_t added = *(const uint32_t *)(base + NW_HASH) - before;
+	if (name) {
+		lstrcpynA(nw_dv_name, s ? s : "", sizeof(nw_dv_name));
+		nw_dv_name_c = added;
+	} else if (value) {
+		nw_dv_read(nw_dv_name, s ? s : "", nw_dv_name_c + added);
+		nw_dv_name[0] = 0, nw_dv_name_c = 0;
+	}
 }
 static void nw_rng_install(void);
 static void nw_rec_install(void)
@@ -468,8 +486,8 @@ static void nw_dump(int from, int to, const char *who)
 // the same offsets in both builds) are kept in a ring of the last 320 frames (16 s). At the first differing frame the client sends the host a digest of that
 // frame (per entity its number and 32 bits of its values); the host compares it with its own values of the frame, writes which entities differ with their values
 // of that frame and of the frame before, and names them to the client, which writes its own values of them: the two logs of a bug report then hold both sides.
-// Nothing is hooked for it and the game's memory is only read. When no entity differs the cause is one of the hash's other additions (the level step's four
-// values, a script's GetDvar): the recorder above is still the tool for that.
+// Nothing is hooked for it and the game's memory is only read. When no entity differs the cause is one of the hash's other additions: a dvar a script read
+// (compared and named too: "the scripts' dvar reads" below) or the level step's four values (the recorder above is still the tool for those).
 // (each address is written out inside XR(): tools/gen_addr159.py and the signature files collect them from the source)
 #ifdef _WIN64
 #define NW_GENTS XR(0xd9e070) // gentity[] (native.c RVA_GENTITIES) and the number of them in use (RVA_LEVEL_NUM_ENT)
@@ -504,13 +522,24 @@ typedef struct {
 #define NW_ENT_MAX 256	  // entities kept of one frame (a level has far fewer players, vehicles and actors at once)
 #define NW_ENT_PART 180	  // entities in one digest packet (Steam's unreliable packets take 1200 bytes)
 #define NW_ENT_NAMED 24	  // entities named in one answer
+// a dvar the scripts read while the frame's step ran ("the scripts' dvar reads" below)
+typedef struct {
+	char name[48], value[32]; // (cut; the value read last)
+	uint32_t sum, last;	  // what its reads added to the hash together, and the last of them alone
+	uint16_t count;
+} nw_dv_t;
+#define NW_DV_MAX 24 // dvars kept of one frame (QA 2026-12-23, The Pit: 7 to 13 reads in the frames compared, 25 reads in one frame on iw4x-sp)
 typedef struct {
 	int sid, time, n, more; // more: entities of the frame that found no room
 	uint32_t seed;		// the random numbers' seed as the frame begins
+	uint32_t dv_sum;	// what the scripts' dvar reads of this frame's step added to the hash
+	int dv_reads, dv_n, dv_more; // how many reads, of how many dvars; reads of dvars that found no room
+	nw_dv_t dv[NW_DV_MAX];
 	nw_ent_t e[NW_ENT_MAX];
 } nw_tick_t;
 static nw_tick_t *nw_ticks;
 static unsigned nw_tick_n;
+static nw_tick_t *nw_tick_cur; // the frame whose step runs now (main thread)
 static CRITICAL_SECTION nw_ent_lock; // the ring: written on the main thread, read where the partner's packet is handled
 static int nw_ent_ready;
 
@@ -528,6 +557,7 @@ static uint32_t nw_ent_hash(const nw_ent_t *e)
 // main thread, each lockstep frame before its commands run
 static void nw_ents_record(int sid, int time)
 {
+	nw_tick_cur = NULL;
 	if (!nw_ent_ready || !net_partner_known())
 		return;
 	if (!nw_ticks && !(nw_ticks = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(nw_tick_t) * NW_ENT_TICKS)))
@@ -538,6 +568,8 @@ static void nw_ents_record(int sid, int time)
 	EnterCriticalSection(&nw_ent_lock);
 	nw_tick_t *k = &nw_ticks[nw_tick_n++ % NW_ENT_TICKS];
 	k->sid = sid, k->time = time, k->n = 0, k->more = 0;
+	k->dv_sum = 0, k->dv_reads = 0, k->dv_n = 0, k->dv_more = 0;
+	nw_tick_cur = k;
 	k->seed = nw_seed_ok ? *(const uint32_t *)(base + NW_SEED) : 0;
 	const uint8_t *g = base + NW_GENTS;
 	for (int i = 0; i < count; i++, g += NW_GENT_SIZE) {
@@ -632,6 +664,7 @@ static int nw_ents_send_tick(const nw_tick_t *k)
 	return parts;
 }
 
+static void nw_dv_send_query(int sid, int time, const nw_tick_t *b);
 // the client, at the first differing frame (and again with each repeat of its report): the digests of that frame and of the frame before it go to the host.
 // The hash compared at a frame sums the steps before it, and G_RunFrameForEntity takes an entity's values as its step begins: a difference seen at frame T came
 // into the hash during the step T-1 -> T, so the values kept at T-1 are the nearest to what was hashed, and those kept at T show what an earlier entity's step
@@ -651,6 +684,8 @@ static void nw_ents_send(int sid, int time)
 	if (b)
 		parts += nw_ents_send_tick(b);
 	parts += nw_ents_send_tick(k);
+	if (b && net_partner_level() >= 2) // the dvars the scripts read in that step: the host names those that differ
+		nw_dv_send_query(sid, time, b);
 	LeaveCriticalSection(&nw_ent_lock);
 	static int said;
 	if (said++ < 4)
@@ -679,6 +714,297 @@ static int nw_ents_seen(int kind, int sid, int time, int lo)
 	}
 	InterlockedExchange(&lock, 0);
 	return was;
+}
+
+// --- the scripts' dvar reads, beside the entities (2026-12-23; CoD4 Enhanced compares them beside its state hash and names the dvar: carried over) ---
+// The game's hash takes every dvar a script reads, the name and the value as text (GetDvar, GetDvarInt, GetDvarFloat and GetDvarVector go through one function:
+// 64 0x230fc0, called at 0x185712, 0x185792, 0x185812 and 0x185893). A dvar that holds another value on the two PCs therefore counted as the games going apart
+// at every read, the report had nothing to name it by ("other additions"), and the checkpoint loaded for it cured nothing: the dvar still differed after the
+// load (the request number above: 32 loads in one session).
+// Now each frame keeps what its step's reads added to the hash, per dvar (nw_dv_read). The hash is a sum (an int adds v*0xae7+0xae7, a string the same of the
+// sum of its characters: 64 0x22dee0, 0x22df10), so when the difference between the host's hash and this PC's changes at a frame by some amount, the two PCs'
+// reads of the step before it either account for that amount exactly or they do not:
+//  - the client sends the host its reads of that step ("mw2coop_dvq"); the host compares them with its own, writes the dvars that differ to its log with both
+//    PCs' values, and answers with its own values of them and the sum of all its reads ("mw2coop_dva"); the client writes the same to its log;
+//  - when both PCs read the same dvars as often, and the host's sum less the client's is exactly what the difference changed by, nothing but those values
+//    differed: the games are not apart, no notice is shown and no checkpoint is loaded. The host's value of such a dvar is remembered (nw_dv_known), so the
+//    same reads in later frames are accounted for without asking again (a dvar a script polls every frame);
+//  - anything else (an entity differed too, a dvar read on one PC only or more often, no answer within 1.5 s) is a divergence as before, 1.5 s later at
+//    most, and its report now names the dvars.
+// Only the client's verdict changes: the hash and the frames stay the game's own, so nothing has to be agreed between the PCs, and a host with an older mod
+// is not asked (the hello's level, net.c): with it every change is a divergence, as before. QA MW2COOP_QA_NODVSPLIT=1: that rule in this build (the mutant).
+#define NW_DV_PKT 1150	   // a packet's length at most (Steam sends up to 1200 bytes unreliably)
+#define NW_DV_WAIT_MS 1500 // how long the client waits for the host's answer
+#define NW_DV_HOLDS 8	   // changes of the difference whose answer is waited for at once
+#define NW_DV_KNOWN 16
+#define NW_DV_LOGGED 12 // dvars written to the log of one comparison
+typedef struct {
+	char name[48], value[32];
+	uint32_t last; // what one read of it adds to the host's hash
+} nw_dvk_t;
+typedef struct {
+	int used, sid, time, before;   // the frame the difference changed at, and the frame before it, whose step's reads are compared
+	int was, now, host_hash, ours; // (as diverged() takes them)
+	uint32_t delta, mine;	       // what the difference changed by; the sum of this PC's reads of that step
+	DWORD since, sent;
+	int answered, verdict; // the host's answer: 0 it keeps the frame no more, 1 the same reads, 2 the same dvars as often with other values, 3 other dvars or counts
+	uint32_t theirs;       // the sum of the host's reads
+	nw_dvk_t learnt[4];
+	int nlearnt;
+} nw_dv_hold_t;
+static nw_dv_hold_t nw_dv_hold[NW_DV_HOLDS]; // (nw_ent_lock)
+static nw_dvk_t nw_dv_known[NW_DV_KNOWN];    // the client: the host's value of a dvar that differs
+static unsigned nw_dv_known_n;
+static int nw_dv_off = -1;		     // QA MW2COOP_QA_NODVSPLIT=1
+static unsigned nw_dv_explained, nw_dv_asked; // the client, this level: changes the dvar reads accounted for; questions to the host
+
+// Is a comparison left out of the log? The question comes again while the client waits and with each repeat of a report, and the answer with it: the first of a
+// frame is written. A dvar whose value is another one in every frame would fill the log: the first eight comparisons of a level are written, then every 200th
+static int nw_dv_quiet(int kind, int sid, int time, int before)
+{
+	static unsigned told, told_gen;
+	if (nw_ents_seen(kind, sid, time, before))
+		return 1;
+	if (told_gen != (unsigned)level_gen)
+		told_gen = (unsigned)level_gen, told = 0;
+	told++;
+	return told > 8 && told % 200 != 0;
+}
+
+// main thread, from GetDvar's two additions (nw_add_str): a script read a dvar in the step of the frame that runs now; `added` is what the hash took of it
+static void nw_dv_read(const char *name, const char *value, uint32_t added)
+{
+	nw_tick_t *k = nw_tick_cur;
+	if (!k || !added)
+		return;
+	EnterCriticalSection(&nw_ent_lock);
+	k->dv_sum += added;
+	k->dv_reads++;
+	nw_dv_t *d = NULL;
+	for (int i = 0; i < k->dv_n && !d; i++)
+		if (strncmp(k->dv[i].name, name, sizeof(k->dv[i].name) - 1) == 0)
+			d = &k->dv[i];
+	if (!d && k->dv_n < NW_DV_MAX) {
+		d = &k->dv[k->dv_n++];
+		memset(d, 0, sizeof(*d));
+		lstrcpynA(d->name, name, sizeof(d->name));
+	}
+	if (d) {
+		d->sum += added, d->last = added, d->count++;
+		lstrcpynA(d->value, value, sizeof(d->value));
+	} else
+		k->dv_more++;
+	const int n = k->dv_n + (k->dv_more != 0), time = k->time;
+	LeaveCriticalSection(&nw_ent_lock);
+	// (how many dvars one frame's scripts read at most: said at 12, 18 and when a frame had more than are kept, for the next choice of NW_DV_MAX)
+	static int most;
+	if (n > most && (n == 12 || n == 18 || n > NW_DV_MAX)) {
+		most = n;
+		log_printf("netwatch: the scripts read %s%d dvars in the step of one frame (level time %d; %d are kept of a frame%s)", n > NW_DV_MAX ? "more than " : "",
+			   n > NW_DV_MAX ? NW_DV_MAX : n, time, NW_DV_MAX, n > NW_DV_MAX ? ": such a frame's reads are not compared" : "");
+	}
+}
+
+static const nw_dv_t *nw_dv_find(const nw_dv_t *list, int n, const char *name)
+{
+	for (int i = 0; i < n; i++)
+		if (strcmp(list[i].name, name) == 0)
+			return &list[i];
+	return NULL;
+}
+
+// one dvar into a packet: name, value (each with its length before it), the number of reads, their sum, the last read's part
+static int nw_dv_put(uint8_t *pkt, int h, const char *name, const char *value, uint16_t count, uint32_t sum, uint32_t last)
+{
+	const int nl = (int)strlen(name), vl = (int)strlen(value);
+	if (h + 2 + nl + vl + 10 > NW_DV_PKT)
+		return 0;
+	pkt[h++] = (uint8_t)nl;
+	memcpy(pkt + h, name, nl), h += nl;
+	pkt[h++] = (uint8_t)vl;
+	memcpy(pkt + h, value, vl), h += vl;
+	memcpy(pkt + h, &count, 2), memcpy(pkt + h + 2, &sum, 4), memcpy(pkt + h + 6, &last, 4);
+	return h + 10;
+}
+
+// the list of a packet (after its head): one byte (the number of dvars, +128: the list is cut), then the dvars. The number read, -1: not such a list.
+// The partner's text goes into this PC's log: anything that is not a printable character becomes '?'
+static int nw_dv_take(const uint8_t *p, const uint8_t *end, nw_dv_t *out, int *cut)
+{
+	if (p >= end)
+		return -1;
+	const int n = *p & 127;
+	*cut = *p >> 7;
+	p++;
+	if (n > NW_DV_MAX)
+		return -1;
+	for (int i = 0; i < n; i++) {
+		char *const text[2] = {out[i].name, out[i].value};
+		const int room[2] = {(int)sizeof(out[i].name), (int)sizeof(out[i].value)};
+		for (int t = 0; t < 2; t++) {
+			if (p >= end)
+				return -1;
+			const int l = *p++;
+			if (l >= room[t] || p + l > end)
+				return -1;
+			for (int c = 0; c < l; c++)
+				text[t][c] = p[c] >= 0x20 && p[c] != 0x7f ? (char)p[c] : '?';
+			text[t][l] = 0;
+			p += l;
+		}
+		if (p + 10 > end)
+			return -1;
+		memcpy(&out[i].count, p, 2), memcpy(&out[i].sum, p + 2, 4), memcpy(&out[i].last, p + 6, 4);
+		p += 10;
+	}
+	return n;
+}
+
+// (nw_ent_lock held) the client: its reads of the step of the kept frame b go to the host; `time` is the frame the difference changed at
+static void nw_dv_send_query(int sid, int time, const nw_tick_t *b)
+{
+	uint8_t pkt[NW_DV_PKT + 16];
+	int h = snprintf((char *)pkt, 96, "\xff\xff\xff\xffmw2coop_dvq %d %d %d %08x %d ", sid, time, b->time, (unsigned)b->dv_sum, b->dv_reads);
+	const int at = h++;
+	int n = 0, cut = b->dv_more != 0;
+	for (int i = 0; i < b->dv_n; i++) {
+		const nw_dv_t *d = &b->dv[i];
+		const int to = nw_dv_put(pkt, h, d->name, d->value, d->count, d->sum, d->last);
+		if (!to) {
+			cut = 1;
+			break;
+		}
+		h = to, n++;
+	}
+	pkt[at] = (uint8_t)(n | (cut ? 128 : 0));
+	net_send_mod_bin(pkt, h);
+}
+
+// the host: the client's reads of a step ("<serverId> <time> <frame before> <sum> <reads> " and the list). They are compared with this PC's of that frame, the
+// dvars that differ are written to the log with both values, and the client is told this PC's values of them
+static void nw_dv_on_query(const char *buf, int len, int skip)
+{
+	char head[96] = "";
+	memcpy(head, buf + skip, len - skip < 95 ? len - skip : 95);
+	int sid = 0, time = 0, before = 0, his_reads = 0, used = 0, his_cut = 0;
+	unsigned his_sum = 0;
+	if (!base[NW_IS_HOST] || sscanf(head, "%d %d %d %x %d%n", &sid, &time, &before, &his_sum, &his_reads, &used) < 5)
+		return;
+	nw_dv_t his[NW_DV_MAX];
+	const int his_n = nw_dv_take((const uint8_t *)buf + skip + used + 1, (const uint8_t *)buf + len, his, &his_cut);
+	if (his_n < 0)
+		return;
+	static int mute = -1; // QA MW2COOP_QA_NODVANSWER=1: the host answers nothing (as when every answer is lost): the client must report the divergence by itself
+	if (mute < 0)
+		mute = GetEnvironmentVariableA("MW2COOP_QA_NODVANSWER", NULL, 0) != 0;
+	if (mute)
+		return;
+	const int quiet = nw_dv_quiet(3, sid, time, before); // (every copy of the question is answered; the first of a frame is written to the log)
+	uint8_t list[NW_DV_PKT + 16], out[NW_DV_PKT + 16];
+	int verdict = 0, n = 0, h = 0, cut = 0, differ = 0, uneven = 0, mine_reads = 0, nlines = 0;
+	uint32_t mine_sum = 0;
+	char lines[NW_DV_LOGGED][240];
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *k = nw_tick_find(sid, before, 0);
+	if (k) {
+		mine_sum = k->dv_sum, mine_reads = k->dv_reads;
+		uneven = his_cut || k->dv_more;
+		for (int i = 0; i < his_n + k->dv_n; i++) { // his dvars, then this PC's that he does not name
+			const nw_dv_t *theirs = i < his_n ? &his[i] : nw_dv_find(his, his_n, k->dv[i - his_n].name);
+			const nw_dv_t *mine = i < his_n ? nw_dv_find(k->dv, k->dv_n, his[i].name) : &k->dv[i - his_n];
+			if ((i >= his_n && theirs) || (mine && theirs && mine->count == theirs->count && mine->sum == theirs->sum))
+				continue;
+			differ++;
+			uneven |= !mine || !theirs || mine->count != theirs->count;
+			const char *name = mine ? mine->name : theirs->name;
+			if (nlines < NW_DV_LOGGED)
+				snprintf(lines[nlines++], sizeof(lines[0]), "netwatch: dvar read differs t %d \"%s\": here (the host) %s%s%s %d times, there %s%s%s %d times", before, name,
+					 mine ? "\"" : "", mine ? mine->value : "not read", mine ? "\"" : "", mine ? mine->count : 0, theirs ? "\"" : "", theirs ? theirs->value : "not read",
+					 theirs ? "\"" : "", theirs ? theirs->count : 0);
+			// (the list is built 100 bytes into its buffer, so that the packet's length limit counts the head that will come before it)
+			const int to = n < NW_DV_MAX ? nw_dv_put(list, 100 + h, name, mine ? mine->value : "", mine ? mine->count : 0, mine ? mine->sum : 0, mine ? mine->last : 0) : 0;
+			if (to)
+				h = to - 100, n++;
+			else
+				cut = 1;
+		}
+		if (!differ && his_sum != mine_sum)
+			uneven = 1; // (two names alike in their first 47 characters)
+		verdict = uneven ? 3 : differ ? 2 : 1;
+	}
+	LeaveCriticalSection(&nw_ent_lock);
+	int o = snprintf((char *)out, 100, "\xff\xff\xff\xffmw2coop_dva %d %d %d %08x %d %d ", sid, time, before, (unsigned)mine_sum, mine_reads, verdict);
+	out[o++] = (uint8_t)(n | (cut ? 128 : 0));
+	memcpy(out + o, list + 100, h);
+	net_send_mod_bin(out, o + h);
+	if (quiet)
+		return;
+	if (!verdict)
+		log_printf("netwatch: the client sent the dvars its scripts read before level time %d to be compared, but this PC's frame %d is not kept any more", time, before);
+	else if (verdict == 1)
+		log_printf("netwatch: the dvars the scripts read in the step before level time %d (frame %d): the same on both PCs (%d reads)", time, before, mine_reads);
+	else
+		log_printf("netwatch: the dvars the scripts read in the step before level time %d (frame %d) differ between the two PCs: %d dvars (%d reads here, %d there); %s", time,
+			   before, differ, mine_reads, his_reads,
+			   verdict == 2 ? "the same dvars as often, with other values" : "not the same dvars or not as often: the scripts ran differently");
+	for (int i = 0; i < nlines; i++)
+		log_printf("%s", lines[i]);
+}
+
+// the client: the host's answer ("<serverId> <time> <frame before> <its sum> <its reads> <verdict> " and its values of the dvars that differ). Written to the
+// log beside this PC's own values; a change of the difference that waits for it gets its verdict (nw_dv_holds_run decides on the main thread)
+static void nw_dv_on_answer(const char *buf, int len, int skip)
+{
+	char head[96] = "";
+	memcpy(head, buf + skip, len - skip < 95 ? len - skip : 95);
+	int sid = 0, time = 0, before = 0, his_reads = 0, verdict = 0, used = 0, his_cut = 0;
+	unsigned his_sum = 0;
+	if (base[NW_IS_HOST] || sscanf(head, "%d %d %d %x %d %d%n", &sid, &time, &before, &his_sum, &his_reads, &verdict, &used) < 6)
+		return;
+	nw_dv_t his[NW_DV_MAX];
+	const int his_n = nw_dv_take((const uint8_t *)buf + skip + used + 1, (const uint8_t *)buf + len, his, &his_cut);
+	if (his_n < 0)
+		return;
+	const int quiet = nw_dv_quiet(4, sid, time, before);
+	char lines[NW_DV_LOGGED][240];
+	int nlines = 0, mine_reads = 0;
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *k = nw_tick_find(sid, before, 0);
+	mine_reads = k ? k->dv_reads : 0;
+	for (int i = 0; i < his_n && nlines < NW_DV_LOGGED; i++) {
+		const nw_dv_t *mine = k ? nw_dv_find(k->dv, k->dv_n, his[i].name) : NULL;
+		snprintf(lines[nlines++], sizeof(lines[0]), "netwatch: dvar read differs t %d \"%s\": here (the client) %s%s%s %d times, there %s%s%s %d times", before, his[i].name,
+			 mine ? "\"" : "", mine ? mine->value : k ? "not read" : "not kept", mine ? "\"" : "", mine ? mine->count : 0, his[i].count ? "\"" : "",
+			 his[i].count ? his[i].value : "not read", his[i].count ? "\"" : "", his[i].count);
+	}
+	for (int i = 0; i < NW_DV_HOLDS; i++) {
+		nw_dv_hold_t *w = &nw_dv_hold[i];
+		if (!w->used || w->answered || w->sid != sid || w->time != time || w->before != before)
+			continue;
+		w->answered = 1, w->verdict = verdict, w->theirs = his_sum, w->nlearnt = 0; // (a list the host had to cut: fewer values are learnt; its verdict and sum are whole)
+		for (int j = 0; j < his_n && w->nlearnt < (int)(sizeof(w->learnt) / sizeof(w->learnt[0])); j++) {
+			if (!his[j].count)
+				continue;
+			nw_dvk_t *l = &w->learnt[w->nlearnt++];
+			lstrcpynA(l->name, his[j].name, sizeof(l->name));
+			lstrcpynA(l->value, his[j].value, sizeof(l->value));
+			l->last = his[j].last;
+		}
+	}
+	LeaveCriticalSection(&nw_ent_lock);
+	if (quiet)
+		return;
+	if (!verdict)
+		log_printf("netwatch: the host does not keep the frame %d any more: the dvars its scripts read before level time %d are not compared", before, time);
+	else if (verdict == 1)
+		log_printf("netwatch: the dvars the scripts read in the step before level time %d (frame %d): the same on both PCs (the host compared; %d reads)", time, before, mine_reads);
+	else
+		log_printf("netwatch: the dvars the scripts read in the step before level time %d (frame %d) differ between the two PCs (the host compared): %d dvars (%d reads here, %d "
+			   "there); %s",
+			   time, before, his_n, mine_reads, his_reads,
+			   verdict == 2 ? "the same dvars as often, with other values" : "not the same dvars or not as often: the scripts ran differently");
+	for (int i = 0; i < nlines; i++)
+		log_printf("%s", lines[i]);
 }
 
 // The seed of the game's random numbers is not in the game's state hash: a draw too many on one PC shows only when some entity moves another way, seconds
@@ -741,6 +1067,15 @@ int netwatch_on_ents_packet(const char *buf, int len)
 			nw_seed_qa_packet(t);
 		return 1;
 	}
+	static const char dvq[] = "\xff\xff\xff\xffmw2coop_dvq ", dva[] = "\xff\xff\xff\xffmw2coop_dva ";
+	const int is_dvq = len > (int)sizeof(dvq) - 1 && memcmp(buf, dvq, sizeof(dvq) - 1) == 0;
+	if (is_dvq || (len > (int)sizeof(dva) - 1 && memcmp(buf, dva, sizeof(dva) - 1) == 0)) {
+		if (nw_ent_ready && is_dvq)
+			nw_dv_on_query(buf, len, (int)sizeof(dvq) - 1);
+		else if (nw_ent_ready)
+			nw_dv_on_answer(buf, len, (int)sizeof(dva) - 1);
+		return 1;
+	}
 	const int is_ents = len > (int)sizeof(ents) - 1 && memcmp(buf, ents, sizeof(ents) - 1) == 0;
 	const int is_diff = !is_ents && len > (int)sizeof(diff) - 1 && memcmp(buf, diff, sizeof(diff) - 1) == 0;
 	if (!is_ents && !is_diff)
@@ -764,7 +1099,8 @@ int netwatch_on_ents_packet(const char *buf, int len)
 			log_printf("netwatch: the host named the entities that differ at level time %d, but this PC's values of that frame are not kept any more", time);
 		else if (head[used] == '-')
 			log_printf("netwatch: what differed at level time %d (the host compared): none of the %d entities the hash takes (the host has %d): the difference is in the hash's "
-				   "other additions (the level step's values, a script's GetDvar); [native] netwatchrec=1 records those",
+				   "other additions: the dvars the scripts read (compared too: the lines \"dvar read differs\") or the level step's values ([native] netwatchrec=1 "
+				   "records those)",
 				   time, k->n, theirs);
 		else {
 			log_printf("netwatch: what differed at level time %d (the host compared; this PC has %d entities the hash takes, the host %d); this PC's values:", time, k->n, theirs);
@@ -784,7 +1120,8 @@ int netwatch_on_ents_packet(const char *buf, int len)
 	// the host: "<serverId> <time> <lo> <hi> <n> " and n times (number, 2 bytes; digest, 4 bytes)
 	int sid = 0, time = 0, lo = 0, hi = 0, n = 0, used = 0;
 	unsigned his_seed = 0;
-	if (!base[NW_IS_HOST] || sscanf(head, "%d %d %d %d %d %x %n", &sid, &time, &lo, &hi, &n, &his_seed, &used) < 6 || n < 0 || n > NW_ENT_PART || skip + used + n * 6 > len)
+	// (the list begins one byte after the last number: a blank at the format's end would also take the list's first bytes when they are white space, 9..13 or 32)
+	if (!base[NW_IS_HOST] || sscanf(head, "%d %d %d %d %d %x%n", &sid, &time, &lo, &hi, &n, &his_seed, &used) < 6 || n < 0 || n > NW_ENT_PART || skip + ++used + n * 6 > len)
 		return 1;
 	if (nw_ents_seen(1, sid, time, lo))
 		return 1; // (the client sends it again with each repeat of its report)
@@ -839,7 +1176,7 @@ int netwatch_on_ents_packet(const char *buf, int len)
 		ln += snprintf(list + ln, sizeof(list) - ln, "%s%d", i ? "," : "", nums[i]);
 	if (!named)
 		log_printf("netwatch: what differed at level time %d: none of the entities the hash takes (%d here, %d there, numbers %d..%d): the difference is in the hash's other "
-			   "additions (the level step's values, a script's GetDvar); [native] netwatchrec=1 records those",
+			   "additions: the dvars the scripts read (compared too: the lines \"dvar read differs\") or the level step's values ([native] netwatchrec=1 records those)",
 			   time, here, n, lo, hi);
 	else {
 		log_printf("netwatch: what differed at level time %d: %d entities of %d here and %d there (other values %d, here only %d, there only %d)%s; this PC's values:", time,
@@ -879,6 +1216,117 @@ static void diverged(int time, int was, int now, int host_hash, int ours)
 		InterlockedExchange(&desync_since, time ? time : 1); // netwatch_poll shows it and tells the host, who loads the common checkpoint (saves_resync)
 		InterlockedExchange(&desync_state, 1);
 		nw_ents_send(dv.server_id, time); // (before the report: the host compares the entities while it still holds the frame)
+	}
+}
+
+// The client, main thread: the difference between the host's hash and this PC's changed at the frame `time`, from `was` to `now` ("the scripts' dvar reads"
+// above). 0: reads of dvars known to hold another value on the host account for the change exactly: the frame counts as agreeing; 1: the host is asked what
+// its scripts read in the step before (nw_dv_holds_run gives the verdict); 2: a divergence at once (no dvar was read in that step, or the host cannot be asked)
+static int nw_dv_judge(int sid, int time, int was, int now, int host_hash, int ours)
+{
+	if (nw_dv_off < 0) {
+		nw_dv_off = GetEnvironmentVariableA("MW2COOP_QA_NODVSPLIT", NULL, 0) != 0;
+		if (nw_dv_off)
+			log_printf("netwatch: QA: every change of the hash difference is a divergence, the scripts' dvar reads are not asked about (the rule before)");
+	}
+	if (nw_dv_off || dv.said || !nw_ent_ready)
+		return 2;
+	const uint32_t delta = (uint32_t)now - (uint32_t)was;
+	int res = 2;
+	char known[160] = "";
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *b = nw_tick_find(sid, time, 1);
+	if (b && b->dv_reads && !b->dv_more) {
+		uint32_t expect = 0;
+		for (int i = 0; i < b->dv_n; i++)
+			for (int j = 0; j < NW_DV_KNOWN; j++)
+				if (nw_dv_known[j].name[0] && strcmp(nw_dv_known[j].name, b->dv[i].name) == 0) {
+					expect += (uint32_t)b->dv[i].count * nw_dv_known[j].last - b->dv[i].sum;
+					if (!known[0])
+						snprintf(known, sizeof(known), "\"%s\": here \"%s\", the host \"%s\"", b->dv[i].name, b->dv[i].value, nw_dv_known[j].value);
+					break;
+				}
+		if (known[0] && expect == delta) {
+			res = 0;
+			nw_dv_explained++;
+		} else if (net_partner_level() >= 2) {
+			for (int i = 0; i < NW_DV_HOLDS && res == 2; i++) {
+				nw_dv_hold_t *w = &nw_dv_hold[i];
+				if (w->used)
+					continue;
+				memset(w, 0, sizeof(*w));
+				w->used = 1, w->sid = sid, w->time = time, w->before = b->time;
+				w->was = was, w->now = now, w->host_hash = host_hash, w->ours = ours;
+				w->delta = delta, w->mine = b->dv_sum;
+				w->since = w->sent = GetTickCount();
+				nw_dv_send_query(sid, time, b);
+				nw_dv_asked++;
+				res = 1;
+			}
+		}
+	}
+	LeaveCriticalSection(&nw_ent_lock);
+	if (res == 0 && (nw_dv_explained <= 2 || nw_dv_explained % 1200 == 0))
+		log_printf("netwatch: the hash difference changed at level time %d by %08x: the scripts' reads of a dvar known to differ (%s) account for it exactly: not a divergence "
+			   "(%u such changes in this level)",
+			   time, (unsigned)delta, known, nw_dv_explained);
+	else if (res == 1 && (nw_dv_asked <= 8 || nw_dv_asked % 200 == 0))
+		log_printf("netwatch: the hash difference changed at level time %d by %08x (the host's state hash %08x, ours %08x); scripts read dvars in the step before: the host is "
+			   "asked what its scripts read there",
+			   time, (unsigned)delta, (unsigned)host_hash, (unsigned)ours);
+	return res;
+}
+
+// The client, main thread, each frame: the changes that wait for the host's answer. The reads account for the change exactly: forgotten, and the host's values
+// are remembered; they do not, or no answer came in time: the divergence is reported now, for the frame it was found at
+static void nw_dv_holds_run(int sid)
+{
+	const DWORD t = GetTickCount();
+	for (int i = 0; i < NW_DV_HOLDS; i++) {
+		if (!nw_dv_hold[i].used) // (set on this thread only)
+			continue;
+		EnterCriticalSection(&nw_ent_lock);
+		nw_dv_hold_t *w = &nw_dv_hold[i];
+		const nw_dv_hold_t h = *w;
+		int act = 0; // 1: accounted for, 2: a divergence
+		if (h.sid != sid || dv.said)
+			w->used = 0; // (another level, or the games are apart already)
+		else if (h.answered) {
+			act = h.verdict == 2 && h.theirs - h.mine == h.delta ? 1 : 2;
+			w->used = 0;
+			for (int j = 0; act == 1 && j < h.nlearnt; j++) {
+				int at = -1;
+				for (int x = 0; x < NW_DV_KNOWN && at < 0; x++)
+					if (strcmp(nw_dv_known[x].name, h.learnt[j].name) == 0)
+						at = x;
+				nw_dv_known[at >= 0 ? at : (int)(nw_dv_known_n++ % NW_DV_KNOWN)] = h.learnt[j];
+			}
+		} else if (t - h.since > NW_DV_WAIT_MS) {
+			act = 2;
+			w->used = 0;
+		} else if (t - h.sent > 400) { // (the question or the answer may have been lost)
+			const nw_tick_t *b = nw_tick_find(h.sid, h.before, 0);
+			if (b)
+				nw_dv_send_query(h.sid, h.time, b);
+			w->sent = t;
+		}
+		LeaveCriticalSection(&nw_ent_lock);
+		if (act == 1) {
+			nw_dv_explained++;
+			log_printf("netwatch: the change of the hash difference at level time %d (%08x) is the scripts' dvar reads alone: the host's reads added %08x to its hash and "
+				   "this PC's %08x to its own, the same dvars as often. The games are not apart: no checkpoint is loaded for it",
+				   h.time, (unsigned)h.delta, (unsigned)h.theirs, (unsigned)h.mine);
+		} else if (act == 2) {
+			if (!h.answered)
+				log_printf("netwatch: the host did not say within %d ms what its scripts read before level time %d: the change counts as a divergence", NW_DV_WAIT_MS, h.time);
+			else
+				log_printf("netwatch: the scripts' dvar reads do not account for the change of the hash difference at level time %d (%08x; the host's reads added %08x, this "
+					   "PC's %08x; %s): a divergence",
+					   h.time, (unsigned)h.delta, (unsigned)h.theirs, (unsigned)h.mine,
+					   h.verdict == 2 ? "something else differed too" : h.verdict == 1 ? "the reads were the same" : h.verdict == 3 ? "not the same dvars or not as often" :
+					   "the host keeps that frame no more");
+			diverged(h.time, h.was, h.now, h.host_hash, h.ours);
+		}
 	}
 }
 
@@ -1039,12 +1487,20 @@ static void exec_hook(int server_id, int time)
 		if (server_id != dv.server_id || time < dv.last_time) { // a new session or a new level: begin again
 			if (dv.frames)
 				log_printf("netwatch: %d frames compared in the last level (%d changes of the hash difference)", dv.frames, dv.changes);
+			if (nw_dv_explained || nw_dv_asked)
+				log_printf("netwatch: of the changes of the hash difference in the last level, %u were the scripts' dvar reads alone (the host was asked %u times)",
+					   nw_dv_explained, nw_dv_asked);
 			memset(&dv, 0, sizeof(dv));
 			dv.server_id = server_id;
 			InterlockedExchange(&desync_since, 0);
 			InterlockedExchange(&desync_sid, 0);
 			InterlockedExchange(&desync_state, 0); // (a checkpoint load for it keeps resync_wait: the comparison after it says whether it worked)
+			EnterCriticalSection(&nw_ent_lock);
+			memset(nw_dv_hold, 0, sizeof(nw_dv_hold)); // (a question about the level before the restart or the load: dropped, as a report about it is)
+			LeaveCriticalSection(&nw_ent_lock);
+			nw_dv_explained = nw_dv_asked = 0;
 		}
+		nw_dv_holds_run(server_id);
 		dv.last_frame = dv.last_time;
 		dv.last_time = time;
 		const uint8_t *e = base + NW_RING;
@@ -1056,6 +1512,7 @@ static void exec_hook(int server_id, int time)
 				break;
 			const int host_hash = *(const int *)(data + 4), ours = *(const int *)(base + NW_HASH);
 			const int d = host_hash - ours;
+			int what = 0;
 			dv.frames++;
 			static int frame_log = -1;
 			if (frame_log < 0)
@@ -1069,10 +1526,14 @@ static void exec_hook(int server_id, int time)
 				// same on both, addition for addition). Only its changes count.)
 				log_printf("netwatch: comparing the host's state hash with ours from level time %d on (difference %08x%s)", time, (unsigned)d,
 					   d ? ": left from before; only its changes count" : "");
-			} else if (d != dv.diff) {
-				diverged(time, dv.diff, d, host_hash, ours);
+			} else if (d != dv.diff && (what = nw_dv_judge(server_id, time, dv.diff, d, host_hash, ours)) != 0) {
+				if (what == 2)
+					diverged(time, dv.diff, d, host_hash, ours);
+				else
+					dv.steady_since = GetTickCount(); // (the host is asked: "they agree again" waits for the verdict)
 				dv.diff = d;
 			} else {
+				dv.diff = d; // (the same, or the reads of a dvar known to differ moved it)
 				dv.matched++;
 				if (resync_wait && !dv.said && GetTickCount() - dv.steady_since > 3000) { // the checkpoint loaded for it: the hashes agree for 3 s
 					InterlockedExchange(&resync_wait, 0);

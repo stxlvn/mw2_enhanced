@@ -54,6 +54,8 @@
 //              game's equalizer: bands on, the game saved, the bands off, the mission fails and the save loads (the log: "the saved game's equalizer is back").
 //              Two sessions, "Continue" from the save after the games were closed (mw2coop\sndeq.txt): the host's MW2COOP_HOST_CMDS "set mw2coop_snapkey
 //              <key>", in the second also "set mw2coop_snapload 1" and MW2COOP_QA_CMDS "set mw2coop_qa_phase loading" (as snapsave)
+//   dvarpoll - (any level, pair; MW2COOP_QA_LATE_CLIENT "!sleep 45000;set mw2coop_qa_poll other") a script reads a dvar every frame that holds another value
+//              on the client: no divergence, no checkpoint load, both logs name the dvar (tools/dvar_check.py)
 //   slidehands - (any level, pair) player 1 slides as on a hill: player 2 keeps his weapon in his hands
 //   uavhands - (contingency, start "base", pair) player 1 flies a Predator missile: player 2 keeps his weapon in his hands
 //   breachhands - (af_caves, start "control", pair) both players breach one door: both players' hands through it, frames bh-charge / bh-raise / bh-slow;
@@ -470,6 +472,9 @@ main()
 			break;
 		case "timercp":
 			timercp();
+			break;
+		case "dvarpoll":
+			dvarpoll();
 			break;
 		case "weapdrop":
 			weapdrop();
@@ -2813,6 +2818,26 @@ timercp_fail()
 	SetDvar( "mw2coop_qa_fails", n + 1 );
 	SetDvar( "ui_deadquote", "QA: the level's timer ran out (" + ( n + 1 ) + ")" );
 	level thread maps\_mw2coop::mission_failed();
+}
+
+// A dvar that holds another value on the two PCs, read by a script every frame (src/netwatch.c, "the scripts' dvar reads"): the game's state hash takes
+// every read, so each one moved the hash on the two PCs apart, and the checkpoint was loaded for it again and again. This thread reads mw2coop_qa_poll every
+// frame for 60 s; the test sets it on the client only, partway (tools/qa_pair.sh: MW2COOP_QA_LATE_CLIENT "!sleep 45000;set mw2coop_qa_poll other"). Nothing in
+// the game depends on the value: no divergence may be reported and no checkpoint loaded, and both logs must name the dvar with both PCs' values
+// (tools/dvar_check.py reads the two logs). The line at the end says how many reads gave another value on this PC.
+dvarpoll()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	SetDvar( "mw2coop_qa_poll", "same" );
+	report( "dvarpoll: the dvar mw2coop_qa_poll is read every frame from game time " + GetTime() + " on" );
+	other = 0;
+	for ( i = 0; i < 1200; i++ )
+	{
+		if ( GetDvar( "mw2coop_qa_poll" ) != "same" )
+			other++;
+		wait 0.05;
+	}
+	report( "dvarpoll: done at game time " + GetTime() + ": " + other + " of 1200 reads gave another value on this PC" );
 }
 
 breachstuck_watch()
