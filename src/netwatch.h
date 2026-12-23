@@ -8,6 +8,7 @@ void netwatch_on_desync_packet(int level_time, int server_id, int agreed); // ne
 int netwatch_send_paused(void);			// net.c: QA mw2coop_netpause holds the packets to the partner
 int netwatch_recv_paused(void);			// net.c: QA mw2coop_netqa_recvpause drops the partner's game packets (not out of band)
 void netwatch_on_packet(const char *text);	// net.c: "mw2coop_nw <word> [n]" from the partner
+int netwatch_on_ents_packet(const char *buf, int len); // net.c: "mw2coop_ents ..." / "mw2coop_entdiff ..." from the partner (which entities differ); 1 = it was one
 void netwatch_resync_started(void);		// saves.c: the client got the host's mw2coop_resync
 void netwatch_level_switch(void);		// saves.c: a fast_restart or a map command runs here: the level before it ends
 unsigned netwatch_level_gen(void);		// saves.c: the number of such switches so far

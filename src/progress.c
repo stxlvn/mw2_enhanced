@@ -487,6 +487,11 @@ static void build_stamp(char *out, int size)
 	snprintf(out, (size_t)size, "%s %s", modver_version(), content);
 }
 
+void progress_build_stamp(char *out, int size)
+{
+	build_stamp(out, size);
+}
+
 void progress_snapshot_note(const char *key, const char *tag, const char *extra, int host)
 {
 	if (!key[0] || !is_name(key) || !is_name(tag))

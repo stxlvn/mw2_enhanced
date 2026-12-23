@@ -22,3 +22,13 @@ int net_broadcast_mod(const char *text, uint16_t port);
 int net_partner_known(void);
 // The partner's address (port in host order) as the last packets to or from him had it; 0 if none is known.
 int net_partner_address(uint8_t ip[4], uint16_t *port);
+// 1 once the partner's mod has said the session token's hello: it knows the packets added on 2026-12-22 (an older mod is not sent them)
+int net_partner_has_token(void);
+// The link's figures (lockstep.c): the round trip measured in the last 5 s and the longest since the last call (ms; -1: none), and this PC's lockstep
+// line sent into the partner's log
+void net_link_rtt(int *last, int *most);
+void net_link_stat(const char *line);
+// QA (netwatch.c mw2coop_netqa_tokreset): this PC's token state as after a start of the game
+void net_qa_token_reset(void);
+// lockstep.c: the packets and bytes sent to the partner and got from him since the last call (the game's and the mod's), and the biggest packet sent
+void net_traffic(int *up_bytes, int *up_packets, int *up_biggest, int *down_bytes, int *down_packets);

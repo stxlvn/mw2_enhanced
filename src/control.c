@@ -483,6 +483,7 @@ static void script_channel_poll(void)
 	weapnext_poll();
 	enhopts_level_tick(); // the options page's field of view is held while a level runs (the menus' tick does not run then)
 	netwatch_poll(); // the partner's silence and the games going apart (network co-op)
+	saves_poll();	 // the client's checkpoint tag again until the host has it (network co-op)
 	markers_poll();  // QA: the scenarios' questions about the drawn markers (markers.c)
 	deadquote_poll(); // a failed co-op mission's death quote on this PC's screen (deadquote.c)
 	// the game's language for the scripts: in a co-op session a script's GetDvar gives "" for loc_language (its flags: see synced_dvars), so its value goes into

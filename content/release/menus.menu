@@ -250,6 +250,24 @@ menuDef {
 	}
 }
 
+// The partner's lobby (src/saveshare.c): the host continues a save from a checkpoint this PC does not hold: get the host's copy? The question is made by
+// the mod (the host's name).
+menuDef {
+	name "mw2coop_getsave"
+	title "@MW2COOP_GETSAVE_TITLE"
+	question "@MW2COOP_GETSAVE_Q"
+	itemDef {
+		name "yes"
+		text "@MENU_YES"
+		action { play "mouse_click"; close self; exec "mw2coop_getsave_yes"; }
+	}
+	itemDef {
+		name "no"
+		text "@MENU_NO"
+		action { play "mouse_click"; close self; exec "mw2coop_getsave_no"; }
+	}
+}
+
 // The mod's updates (src/update.c), at the main menu: a newer release was found (Update / Later); the download's progress (one row: Hide); installed (Restart / Quit:
 // the game must start again to use it); a note (one row: Close) for "the newest version is installed" and "the update could not be installed". The questions are
 // made by the mod (versions, progress). The one-row popups' second row (no) is hidden by the mod.

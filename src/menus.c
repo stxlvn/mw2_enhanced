@@ -58,6 +58,7 @@
 #include "net.h"
 #include "progress.h"
 #include "saves.h"
+#include "saveshare.h"
 #include "ping.h"
 #include "rejoin.h"
 #include "report.h"
@@ -2277,6 +2278,13 @@ static void lobby_row(const Lobby *l, char *out, int size)
 		 lock ? lock : "");
 }
 
+// access.c: a text in the Join row's place for a moment ("NAME NOT FOUND"), then the row's own again
+void menus_join_text(const char *name)
+{
+	localize_select("MW2COOP_JOIN", name);
+	join_text_until = GetTickCount() + 4000;
+}
+
 void menus_find_at(const uint8_t ip[4], uint16_t port)
 {
 	find_start(find_specops);
@@ -3616,15 +3624,25 @@ static void send_ready(void)
 	char text[200], snap[128] = "";
 	if (base[RVA_PARTY_IS_HOST]) {
 		char key[48], tag[64];
-		if (continuing && progress_chosen_snapshot(key, sizeof(key), tag, sizeof(tag)))
+		if (continuing && progress_chosen_snapshot(key, sizeof(key), tag, sizeof(tag))) {
 			snprintf(snap, sizeof(snap), " snapkey=%s", key);
+			// a partner whose copy of that checkpoint is another one, or none, is told which it is: his lobby asks him whether to get it (saveshare.c)
+			char want[120];
+			const size_t n = strlen(tag);
+			snprintf(want, sizeof(want), "%s:%s", key, tag);
+			if (n > 4 && !strcmp(tag + n - 4, "_net") && partner_present() && partner_snaptag[0] && strcmp(partner_snaptag, want) != 0)
+				saveshare_host_offer(key, tag);
+		}
 	} else if (partner_snapkey[0]) {
 		char tag[64];
 		snprintf(snap, sizeof(snap), " snaptag=%s:%s", partner_snapkey, progress_snapshot_tag(partner_snapkey, tag, sizeof(tag)) ? tag : "-");
 	}
 	// (the host: "full=1" while its party holds both players: a partner who joins it again after a break knows he is in, rejoin.c)
-	snprintf(text, sizeof(text), READY_TAG "%ld %s %016llx saves=%d%s%s", my_ready, settings_player_id(),
-		 (unsigned long long)*(uint64_t *)(base + RVA_XUID_TABLE), saves_supported(), snap, base[RVA_PARTY_IS_HOST] && party_full() ? " full=1" : "");
+	char rows[40] = ""; // (the host: its lobby rows, which the partner's lobby shows dimmed: access.c)
+	if (base[RVA_PARTY_IS_HOST])
+		access_rows_text(rows, sizeof(rows));
+	snprintf(text, sizeof(text), READY_TAG "%ld %s %016llx saves=%d%s%s%s", my_ready, settings_player_id(),
+		 (unsigned long long)*(uint64_t *)(base + RVA_XUID_TABLE), saves_supported(), snap, base[RVA_PARTY_IS_HOST] && party_full() ? " full=1" : "", rows);
 	net_send_mod(text);
 	ready_sent = GetTickCount();
 }
@@ -3757,6 +3775,11 @@ int menus_on_packet(const char *buf, int len)
 	if (InterlockedExchange(&partner_saves, saves) != saves)
 		log_printf("menus: the partner's build %s the game's checkpoints", saves ? "loads" : "does not load");
 	InterlockedExchange(&host_full, strstr(rest, " full=1") != NULL);
+	if (!base[RVA_PARTY_IS_HOST]) { // the host's lobby rows (an older mod names none: the rows stay blank)
+		const char *f = strstr(rest, " ff="), *b = strstr(rest, " bled="), *l = strstr(rest, " looks=");
+		access_host_rows(f && (f[4] == '0' || f[4] == '1') ? f[4] - '0' : -1, b && (b[6] == '0' || b[6] == '1') ? b[6] - '0' : -1,
+				 l && l[7] >= '0' && l[7] <= '2' ? l[7] - '0' : -1);
+	}
 	if (InterlockedExchange(&partner_ready, ready) != ready || !partner_present())
 		log_printf("menus: partner %s", ready ? "ready" : "not ready");
 	partner_heard = GetTickCount();
@@ -3827,7 +3850,14 @@ static void update_texts(void)
 	if (!split_mode)
 		show_row(ui_find_menu("coop_lobby"), "dont_selectdiff", 1); // (a split screen lobby: patch_split_lobby hides it; each player has a difficulty row there)
 	const char *start;
-	if (split_mode)
+	const int share = split_mode ? SAVESHARE_NOTHING : saveshare_status(); // (a checkpoint on its way between the two PCs: saveshare.c)
+	if (share == SAVESHARE_TAKING)
+		start = "MW2COOP_START_SV_TAKING";
+	else if (share == SAVESHARE_GIVING)
+		start = "MW2COOP_START_SV_GIVING";
+	else if (share == SAVESHARE_FAILED)
+		start = "MW2COOP_START_SV_FAILED";
+	else if (split_mode)
 		start = split_devices_chosen() ? "MW2COOP_START_GO" : "MW2COOP_START_NEED_DEVICES";
 	else if (!partner_present() || (host && !party_full()))
 		start = "MW2COOP_START_NEED_PARTNER";
@@ -4054,6 +4084,9 @@ static void start_launch(void)
 		if (n > 4 && strcmp(tag + n - 4, "_net") == 0 && strcmp(partner_snaptag, want) == 0) {
 			load = 1;
 			log_printf("menus: Start: the partner holds this playthrough's checkpoint %s: both go on from it", want);
+		} else if (!partner_confirmed && saveshare_status() == SAVESHARE_GIVING) {
+			log_printf("menus: Start: the partner is getting this playthrough's checkpoint %s from this PC: not yet", want);
+			return;
 		} else if (!partner_confirmed) {
 			log_printf("menus: Start: the partner does not hold this playthrough's checkpoint %s (his: '%s'): the save does not start", want,
 				   partner_snaptag[0] ? partner_snaptag : "none");
@@ -4215,6 +4248,51 @@ static void add_partner_popups(void)
 	yes_no_popup("mw2coop_member");
 	yes_no_popup("mw2coop_newgame");
 	yes_no_popup("mw2coop_rejoin");
+	yes_no_popup("mw2coop_getsave"); // (the partner's lobby: get the host's checkpoint? saveshare.c)
+}
+
+// mw2coop_getsave_yes / _no: the partner's answer to "get the host's checkpoint?"
+static void getsave_yes_f(void)
+{
+	saveshare_player_answer(1);
+	update_texts();
+}
+static void getsave_no_f(void)
+{
+	saveshare_player_answer(0);
+}
+
+// The lobby tick's part for a checkpoint the partner lacks (saveshare.c): the host answers his ask with the checkpoint its lobby continues now; the partner's
+// lobby asks its player, and says so to the host once the checkpoint is here.
+static void saveshare_lobby_tick(int campaign)
+{
+	static int shown = SAVESHARE_NOTHING;
+	const int host = base[RVA_PARTY_IS_HOST];
+	if (saveshare_host_asked()) {
+		char key[48] = "", tag[64] = "";
+		if (!(campaign && host && !split_mode && continuing && progress_chosen_snapshot(key, sizeof(key), tag, sizeof(tag))))
+			key[0] = tag[0] = 0;
+		saveshare_host_answer(key, tag);
+	}
+	// (not partner_present(): a checkpoint on its way is not dropped for three ready packets lost in a row; the question itself needs the host's fresh offer)
+	const int did = saveshare_partner_tick(campaign && !host && !split_mode, partner_snapkey);
+	if (did == SAVESHARE_ASK_PLAYER) {
+		char text[320];
+		const char *name = (const char *)base + RVA_PARTY_MEMBER_NAMES; // slot 0: the host
+		const char *fmt = localize_text("MW2COOP_GETSAVE_FMT");
+		if (fmt && ctexts_fmt_ok(fmt, "ss")) {
+			snprintf(text, sizeof(text), fmt, name, name);
+			localize_set_text("MW2COOP_GETSAVE_Q", text);
+		}
+		game_cbuf_addtext("openmenu mw2coop_getsave\n");
+	} else if (did == SAVESHARE_TAKEN)
+		send_ready(); // (its tag is this PC's now: the host's Start goes on from it)
+	const int now = campaign ? saveshare_status() : SAVESHARE_NOTHING;
+	if (now != shown) {
+		shown = now;
+		if (campaign)
+			update_texts();
+	}
 }
 
 // mw2coop_online: run by the campaign menu's co-op button before "listen" opens the lobby
@@ -4523,6 +4601,8 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_join_found", NULL, NULL, join_found_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_rejoin_yes", NULL, NULL, rejoin_yes_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_rejoin_no", NULL, NULL, rejoin_no_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_getsave_yes", NULL, NULL, getsave_yes_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_getsave_no", NULL, NULL, getsave_no_f CMD_NODE_FLAG},
 };
 
 // The menu work runs on the game's main thread, between frames: the control thread only queues
@@ -5814,6 +5894,7 @@ static void tick_f(void)
 			InterlockedExchange(&campaign_lobby_return_queued, 0);
 	}
 	access_tick(campaign, base[RVA_PARTY_IS_HOST], spec_split);
+	saveshare_lobby_tick(campaign);
 	firewall_tick(campaign && base[RVA_PARTY_IS_HOST] && !split_mode); // the second player is on this PC: nothing to let in
 	update_tick(lobby_ui == 1 && !campaign && !spec_split && !split_mode && !base[RVA_PARTY_ACTIVE]); // the updater's popups: at the main menu only
 	if (!campaign) {

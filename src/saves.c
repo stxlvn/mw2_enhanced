@@ -179,20 +179,106 @@ static void send_thrice(const char *text)
 		net_send_mod(text);
 }
 
+// The host's word rides in its restart command (2026-12-22; in CoD4 Enhanced the two PCs decide the reload from what the lockstep frames themselves carry, so no
+// message with the decision exists that could be lost). Three copies lost in one burst still gave SAV-1 here: the host restarted the level while the client loaded
+// its checkpoint, and a lost mw2coop_resync left the client restarting while the host loaded. The game sends the client "coopRestart" as a reliable command (resent
+// until acknowledged); net.c ends that packet with a mark and 'L' (the host loads the checkpoint) or 'R' (it restarts the level at its start point) and takes
+// both off again on the client before the game reads it: the client cannot get the restart without the word. The mw2coop_retry packets still go as before.
+// QA: MW2COOP_QA_NORIDE=1 (the host leaves the word out: the rule before), MW2COOP_QA_DROPRETRY=1 (the client ignores the mw2coop_retry / mw2coop_resync packets,
+// as when every copy was lost).
+static char ride_word;
+static DWORD ride_at;
+static int ride_said;
+static void ride_set(char word)
+{
+	ride_word = word;
+	ride_at = GetTickCount();
+	ride_said = 0;
+}
+// net.c, the host: the word for an outgoing coopRestart ('L', 'R', or 0: none). Every restart of the host's goes through fast_restart_cmd, which sets the word
+// right before the game sends the command; the command's resends (until the client acknowledges it) come within seconds and keep it.
+char saves_restart_word(void)
+{
+	static int off = -1;
+	if (off < 0)
+		off = GetEnvironmentVariableA("MW2COOP_QA_NORIDE", NULL, 0) != 0;
+	if (!ride_word || off || GetTickCount() - ride_at > 15000)
+		return 0;
+	if (!ride_said++)
+		log_printf("saves: the host's word goes with its restart command: %s", ride_word == 'L' ? "load the checkpoint" : "restart the level");
+	return ride_word;
+}
+// net.c, the client: the word that came with the host's restart command
+void saves_host_word(char word)
+{
+	const char *text = word == 'L' ? "load" : "restart";
+	if (strcmp(host_decision, text) != 0 || GetTickCount() - host_decision_at > 2000) // (the command's resends: logged once)
+		log_printf("saves: the host's word came with its restart command: %s", text);
+	lstrcpynA(host_decision, text, sizeof(host_decision));
+	host_decision_at = GetTickCount();
+}
+static int qa_drop_retry(void)
+{
+	static int on = -1;
+	if (on < 0)
+		on = GetEnvironmentVariableA("MW2COOP_QA_DROPRETRY", NULL, 0) != 0;
+	return on;
+}
+
+// The client's checkpoint tag is said again until the host has answered it (mw2coop_cpok): three copies lost left the host with "not known (no packet)", and it
+// then loaded its own checkpoint on trust.
+static char cp_said[64];
+static volatile LONG cp_owed; // tries left
+static DWORD cp_said_at;
+void saves_poll(void)
+{
+	if (cp_owed <= 0 || GetTickCount() - cp_said_at < 500)
+		return;
+	if (native_split_active() || !*(base + XR(RVA_COOP_FLAG)) || game_peek(RVA_PARTY_IS_HOST, 1) || !net_partner_has_token()) { // (an older host never answers)
+		InterlockedExchange(&cp_owed, 0);
+		return;
+	}
+	char text[96];
+	snprintf(text, sizeof(text), "mw2coop_cp %s", cp_said);
+	net_send_mod(text);
+	cp_said_at = GetTickCount();
+	if (InterlockedDecrement(&cp_owed) == 0)
+		log_printf("saves: the host has not answered this PC's checkpoint %s in 20 s: it is not said again", cp_said);
+}
+
 void saves_note_checkpoint(const char *tag)
 {
 	lstrcpynA(own_tag, tag, sizeof(own_tag));
 	if (!native_split_active() && *(base + XR(RVA_COOP_FLAG)) && !game_peek(RVA_PARTY_IS_HOST, 1)) {
 		char text[96];
-		snprintf(text, sizeof(text), "mw2coop_cp %s", GetEnvironmentVariableA("MW2COOP_QA_FAKETAG", NULL, 0) ? "qa_fake_net" : tag); // (QA: a client whose checkpoint differs)
+		lstrcpynA(cp_said, GetEnvironmentVariableA("MW2COOP_QA_FAKETAG", NULL, 0) ? "qa_fake_net" : tag, sizeof(cp_said)); // (QA: a client whose checkpoint differs)
+		snprintf(text, sizeof(text), "mw2coop_cp %s", cp_said);
 		send_thrice(text);
+		cp_said_at = GetTickCount();
+		InterlockedExchange(&cp_owed, 40);
 	}
 }
 
 int saves_on_packet(const char *buf, int len)
 {
 	static const char cp[] = "\xff\xff\xff\xffmw2coop_cp ", retry[] = "\xff\xff\xff\xffmw2coop_retry ", resync[] = "\xff\xff\xff\xffmw2coop_resync ";
+	static const char cpok[] = "\xff\xff\xff\xffmw2coop_cpok ";
 	char text[64];
+	if (len > (int)sizeof(cpok) - 1 && memcmp(buf, cpok, sizeof(cpok) - 1) == 0) { // the host has this PC's checkpoint tag
+		int n = len - ((int)sizeof(cpok) - 1) < (int)sizeof(text) - 1 ? len - ((int)sizeof(cpok) - 1) : (int)sizeof(text) - 1;
+		memcpy(text, buf + sizeof(cpok) - 1, n);
+		text[n] = 0;
+		if (!strcmp(text, cp_said) && InterlockedExchange(&cp_owed, 0) > 0)
+			log_printf("saves: the host has this PC's checkpoint %s", text);
+		return 1;
+	}
+	if (qa_drop_retry() && ((len > (int)sizeof(resync) - 1 && memcmp(buf, resync, sizeof(resync) - 1) == 0) ||
+				(len > (int)sizeof(retry) - 1 && memcmp(buf, retry, sizeof(retry) - 1) == 0))) {
+		static int said;
+		if (!said++)
+			log_printf("saves: QA: the host's mw2coop_retry / mw2coop_resync packets are ignored here, as when every copy was lost");
+		return 1;
+	}
 	if (len > (int)sizeof(resync) - 1 && memcmp(buf, resync, sizeof(resync) - 1) == 0) { // the host loads the last common checkpoint (saves_resync): so does this PC
 		int n = len - ((int)sizeof(resync) - 1) < (int)sizeof(text) - 1 ? len - ((int)sizeof(resync) - 1) : (int)sizeof(text) - 1;
 		memcpy(text, buf + sizeof(resync) - 1, n);
@@ -213,6 +299,11 @@ int saves_on_packet(const char *buf, int len)
 		if (strcmp(partner_tag, text) != 0) { // (sent three times: logged once)
 			lstrcpynA(partner_tag, text, sizeof(partner_tag));
 			log_printf("saves: the partner's checkpoint %s (this PC's %s)", partner_tag, own_tag[0] ? own_tag : "none");
+		}
+		if (game_peek(RVA_PARTY_IS_HOST, 1) && net_partner_has_token()) { // (the client says it again until this answer comes)
+			char ok[96];
+			snprintf(ok, sizeof(ok), "mw2coop_cpok %s", text);
+			net_send_mod(ok);
 		}
 		return 1;
 	}
@@ -308,13 +399,25 @@ static void fast_restart_cmd(void)
 {
 	netwatch_level_switch();
 	char v[16];
-	if (!game_dvar_raw("mw2coop_retry", v, sizeof(v)) || strcmp(v, "load") != 0) {
+	const int net_host = *(base + XR(RVA_COOP_FLAG)) && !native_split_active() && game_peek(RVA_PARTY_IS_HOST, 1);
+	const int net_client = *(base + XR(RVA_COOP_FLAG)) && !native_split_active() && !game_peek(RVA_PARTY_IS_HOST, 1);
+	// the client follows the host's word (it came with the restart command that started this, or in a mw2coop_retry packet): "load" also when this PC's own
+	// mw2coop_retry was not set (a lost mw2coop_resync left the client restarting the level while the host loaded its checkpoint)
+	const int host_loads = net_client && host_decision_at && GetTickCount() - host_decision_at < 20000 && strcmp(host_decision, "load") == 0;
+	if (host_loads) {
+		if (!game_dvar_raw("mw2coop_retry", v, sizeof(v)) || strcmp(v, "load") != 0)
+			log_printf("saves: the host loads its checkpoint and this PC was not told before the restart came: it loads its own %s", own_tag[0] ? own_tag : "(none)");
+		host_decision_at = 0;
+	}
+	if (!host_loads && (!game_dvar_raw("mw2coop_retry", v, sizeof(v)) || strcmp(v, "load") != 0)) {
 		// A network host's plain map restart: the client is told so before the restart reaches it. A client whose mw2coop_retry was set to "load" by a
 		// resync (mw2coop_resync, saves_resync) would load its checkpoint on this restart while this PC restarts the level (Second Sun, network tour
 		// 2026-11-23: a divergence reported at a section change, the host's own restart 20 ms later overtook the resync's load; the client loaded, the
 		// host restarted, and 10 s later the host dropped the client with COOP_CLIENTDROP). The client follows a "restart" from the host (host_decision).
-		if (*(base + XR(RVA_COOP_FLAG)) && !native_split_active() && game_peek(RVA_PARTY_IS_HOST, 1))
+		if (net_host) {
 			send_thrice("mw2coop_retry restart");
+			ride_set('R');
+		}
 		fast_restart_orig();
 		return;
 	}
@@ -326,8 +429,10 @@ static void fast_restart_cmd(void)
 			   "at its start point", restart_req_time, own_tag[0] ? own_tag : "(no tag)");
 		last_load_req_time = 0;
 		restart_req_time = 0;
-		if (network)
+		if (network) {
 			send_thrice("mw2coop_retry restart");
+			ride_set('R');
+		}
 		game_cbuf_addtext("set mw2coop_retry \"\"\n");
 		fast_restart_orig();
 		return;
@@ -341,6 +446,7 @@ static void fast_restart_cmd(void)
 		if (!same) {
 			log_printf("saves: the checkpoints differ (host %s, client %s): both restart the level at its start point", own_tag, partner_tag);
 			game_cbuf_addtext("set mw2coop_retry \"\"\n");
+			ride_set('R');
 			fast_restart_orig();
 			return;
 		}
@@ -357,6 +463,8 @@ static void fast_restart_cmd(void)
 	int same_map = slot && *(int *)(slot + 4) == *(int *)(base + XR(RVA_MAP_CHECKSUM)) && slot[0x3e0];
 	log_printf("saves: fast_restart after a failed mission: %s", same_map ? "the last checkpoint is loaded" : "no checkpoint of this map in memory, the level restarts");
 	game_cbuf_addtext("set mw2coop_retry \"\"\n");
+	if (net_host)
+		ride_set(same_map ? 'L' : 'R'); // (what this PC does now)
 	if (!same_map) {
 		// A plain map restart, not loadgame_continue_missionfailed: without this map's commit in memory that one looks for the map's save ON DISK (0x22c6c0:
 		// 0x1adc50 opens players\save\<name>.svg and checks its header, 0x22c340 restarts the map loading it). That is the player's own single-player save of
@@ -483,6 +591,78 @@ static void snapshot_write(const uint8_t *slot)
 	const int host = native_split_active() || (int)game_peek(RVA_PARTY_IS_HOST, 1);
 	progress_snapshot_note(key, tag, kept, host);
 	log_printf("saves: checkpoint %s kept for Continue (players\\save\\mw2coop_%s.svg, %d bytes)", tag, key, size + SLOT_HEADER);
+}
+
+// ---- saveshare.c: this PC's checkpoint file of a playthrough read whole (its length, 0 for none), and the host's put in its place
+static void snapshot_paths(const char *key, char *tmp, char *file, char *old)
+{
+	char dir[MAX_PATH];
+	DWORD n = GetModuleFileNameA(NULL, dir, sizeof(dir));
+	while (n && dir[n - 1] != '\\')
+		n--;
+	dir[n] = 0;
+	snprintf(tmp, MAX_PATH, "%splayers\\save\\mw2coop_%s.tmp", dir, key);
+	snprintf(file, MAX_PATH, "%splayers\\save\\mw2coop_%s.svg", dir, key);
+	snprintf(old, MAX_PATH, "%splayers\\save\\mw2coop_%s.old", dir, key);
+}
+
+int saves_snapshot_read(const char *key, uint8_t *out, int most)
+{
+	char tmp[MAX_PATH], file[MAX_PATH], old[MAX_PATH];
+	if (!key[0] || strpbrk(key, "\\/:. "))
+		return 0;
+	snapshot_paths(key, tmp, file, old);
+	FILE *f = fopen(file, "rb");
+	if (!f)
+		return 0;
+	const int n = (int)fread(out, 1, (size_t)most, f);
+	const int more = fgetc(f) != EOF;
+	fclose(f);
+	return more ? 0 : n;
+}
+
+int saves_snapshot_put(const char *key, const uint8_t *data, int len)
+{
+	char tmp[MAX_PATH], file[MAX_PATH], old[MAX_PATH];
+	if (!key[0] || strpbrk(key, "\\/:. ") || len <= SLOT_HEADER)
+		return 0;
+	snapshot_paths(key, tmp, file, old);
+	char dir[MAX_PATH];
+	lstrcpynA(dir, file, sizeof(dir));
+	*strrchr(dir, '\\') = 0;
+	CreateDirectoryA(dir, NULL); // (players\save: there on a PC that has saved before; players itself is the game's)
+	FILE *f = fopen(tmp, "wb");
+	int ok = f && fwrite(data, 1, (size_t)len, f) == (size_t)len;
+	if (f)
+		ok = (fclose(f) == 0) && ok;
+	if (ok && GetFileAttributesA(file) != INVALID_FILE_ATTRIBUTES) // the copy this PC had stays beside it
+		MoveFileExA(file, old, MOVEFILE_REPLACE_EXISTING);
+	if (!ok || !MoveFileExA(tmp, file, MOVEFILE_REPLACE_EXISTING)) {
+		DeleteFileA(tmp);
+		return 0;
+	}
+	return 1;
+}
+
+// 1 if every line is one keep_dvars writes: set <a kept name> "<a value without a quote, a semicolon or a control character>"
+int saves_kept_ok(const char *text)
+{
+	while (*text) {
+		const char *end = strchr(text, '\n');
+		if (!end || strncmp(text, "set ", 4) != 0)
+			return 0;
+		const char *name = text + 4, *sp = memchr(name, ' ', (size_t)(end - name));
+		int known = 0;
+		for (size_t i = 0; sp && i < sizeof(kept_names) / sizeof(kept_names[0]); i++)
+			known |= strlen(kept_names[i]) == (size_t)(sp - name) && !strncmp(kept_names[i], name, (size_t)(sp - name));
+		if (!known || sp[1] != '"' || end - sp < 3 || end[-1] != '"')
+			return 0;
+		for (const char *c = sp + 2; c < end - 1; c++)
+			if (*c == '"' || *c == ';' || (unsigned char)*c < 0x20 || (unsigned char)*c == 0x7f)
+				return 0;
+		text = end + 1;
+	}
+	return 1;
 }
 
 static uintptr_t commit_write_hook(void *slot)

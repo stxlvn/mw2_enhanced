@@ -113,6 +113,7 @@ static Alias aliases[] = {
 	{"MW2COOP_UPDATE_NOTE_Q", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_LOBBY_3", NULL, 2, NULL, "", {NULL, NULL}},
 	{"MW2COOP_REJOIN_Q", NULL, 2, NULL, "", {NULL, NULL}},
+	{"MW2COOP_GETSAVE_Q", NULL, 2, NULL, "", {NULL, NULL}},
 };
 #define ALIAS_COUNT (int)(sizeof(aliases) / sizeof(aliases[0]))
 

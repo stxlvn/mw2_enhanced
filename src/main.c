@@ -38,6 +38,7 @@
 #include "voice.h"
 #include "chat.h"
 #include "saves.h"
+#include "saveshare.h"
 #include "scrdebug.h"
 #include "shadowq.h"
 #include "cinema.h"
@@ -119,6 +120,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		voice_install();
 		chat_install();
 		saves_install();
+		saveshare_install();
 		addr_scratch_check("after saves_install");
 		menus_install();
 		addr_scratch_check("after menus_install");

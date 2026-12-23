@@ -71,6 +71,25 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/close_test_copies
 HERE=$(cd "$(dirname "$0")" && pwd -W)
 HOST_START="$START"; LAUNCH="set coop_mapName $MAP"
 if [ "$START" = "@continue" ]; then HOST_START=""; START=""; LAUNCH="mw2coop_continue"; fi
+# start point "@lobby": the menu's own path instead of the console's coopLaunch. The host's campaign lobby continues its newest save (mw2coop_online), the
+# client joins it, both press Ready and the host presses Start (menus.c start_launch: the checkpoint both hold, or the question about a new game).
+# "@lobbynew": the same with a new game of <map> (mw2coop_online <map>): the session makes a save of its own, with its checkpoints.
+# MW2COOP_QA_LOBBY_WAIT: ms the host stays in the lobby before its Ready (default 36000; the client presses Ready 12 s after its join).
+# MW2COOP_QA_LOBBY_CLIENT: lines the client runs in the lobby, 8 s after its join (";"-separated, e.g. "!shot lobby").
+GO="coopLaunch"
+if [ "$START" = "@lobby" ] || [ "$START" = "@lobbynew" ]; then
+	LAUNCH="mw2coop_online"; [ "$START" = "@lobbynew" ] && LAUNCH="mw2coop_online $MAP"
+	HOST_START=""; START=""
+	LW=${MW2COOP_QA_LOBBY_WAIT:-36000}
+	GO="!sleep $LW
+mw2coop_ready
+!sleep 1500
+mw2coop_start
+!sleep 10000
+mw2coop_briefskip"
+	LC=${MW2COOP_QA_LOBBY_CLIENT:-}
+	MW2COOP_QA_LATE_CLIENT="!sleep 8000${LC:+;$LC};!sleep 4000;mw2coop_ready;!sleep 36000;mw2coop_briefskip${MW2COOP_QA_LATE_CLIENT:+;$MW2COOP_QA_LATE_CLIENT}"
+fi
 COMMON="!watch coop mapname sv_running specialops mw2coop_qa start mw2coop_god ${MW2COOP_QA_WATCH:-}
 set mw2coop_qa $SCEN
 set mw2coop_qa_phase \"\"
@@ -105,10 +124,10 @@ set mw2coop_god "%s"
 listen
 !sleep 2000
 %s
-coopLaunch
+%s
 %s
 !sleep %d
-' "$COMMON" "$PRE_H" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$LATE" $LONG > $A/mw2coop/commands.txt
+' "$COMMON" "$PRE_H" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$GO" "$LATE" $LONG > $A/mw2coop/commands.txt
 	printf '# client
 %s
 %s
@@ -125,10 +144,10 @@ elif [ "$BITS" = 32 ]; then
 	PRE='set arcademode 0
 set solo_play 0'
 	OWN_IP=$(powershell.exe -NoProfile -Command "(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { \$_.IPAddress -notlike '169.*' -and \$_.IPAddress -ne '127.0.0.1' } | Select-Object -First 1).IPAddress" | tr -d '\r')
-	printf '# host\n%s\n%s\nset start "%s"\nset mw2coop_god "%s"\n!sleep 8000\n%s\nlisten\n!sleep 2000\n%s\ncoopLaunch\n%s\n!sleep %d\n' "$COMMON" "$PRE" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$LATE" $LONG > $A/mw2coop/commands.txt
+	printf '# host\n%s\n%s\nset start "%s"\nset mw2coop_god "%s"\n!sleep 8000\n%s\nlisten\n!sleep 2000\n%s\n%s\n%s\n!sleep %d\n' "$COMMON" "$PRE" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$GO" "$LATE" $LONG > $A/mw2coop/commands.txt
 	printf '# client (QA: shifted XUID, join by address without a Steam lobby)\n%s\n%s\nset start "%s"\n!sleep 14000\n!xuid_add 1\n!sleep 6000\nmw2coop_join %s\n%s\n!sleep %d\n' "$COMMON" "$PRE" "$START" "$OWN_IP" "$CLATE" $LONG > $B/mw2coop/commands.txt
 else
-printf '# host\n%s\nset start "%s"\nset mw2coop_god "%s"\n!sleep 35000\n%s\nlisten\n!sleep 2000\n%s\ncoopLaunch\n%s\n!sleep %d\n' "$COMMON" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$LATE" $LONG > $A/mw2coop/commands.txt
+printf '# host\n%s\nset start "%s"\nset mw2coop_god "%s"\n!sleep 35000\n%s\nlisten\n!sleep 2000\n%s\n%s\n%s\n!sleep %d\n' "$COMMON" "$HOST_START" "$GOD" "$LAUNCH" "$HOSTCMDS" "$GO" "$LATE" $LONG > $A/mw2coop/commands.txt
 printf '# client (QA: shifted XUID, join by address without a Steam lobby)\n%s\nset start "%s"\n!sleep 20000\n!xuid_add 1\n!sleep 19000\nmw2coop_join %s\n%s\n!sleep %d\n' "$COMMON" "$START" "${MW2COOP_JOIN_IP:-127.0.0.1}" "$CLATE" $LONG > $B/mw2coop/commands.txt
 fi
 rm -f $A/mw2coop/mw2coop.log $B/mw2coop/mw2coop.log
@@ -173,6 +192,7 @@ rm -f $A/mw2coop/mw2coop.log $B/mw2coop/mw2coop.log
 ) &
 WATCHDOG=$!
 TOTAL=$(( 50 + LEVEL_S ))
+[ -n "$LW" ] && TOTAL=$(( TOTAL + LW / 1000 )) # (the lobby's wait comes before the level)
 # MW2COOP_GAME_ARGS: extra arguments for both games (the Briefing mod: MW2COOP_EXE=iw4x-sp-briefing.exe MW2COOP_GAME_ARGS="+set fs_game mods/Briefing")
 GAME_ARGS=(); [ -n "$MW2COOP_GAME_ARGS" ] && GAME_ARGS=(-GameArgs "$MW2COOP_GAME_ARGS")
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$HERE/run_test.ps1" -Tag "qa-$SCEN" -Timeout $TOTAL "${GAME_ARGS[@]}" -TestRoot "$(cygpath -w "$ROOT")" -Dirs "$(cygpath -w "$A"),$(cygpath -w "$B")" -DoneLogs "$(cygpath -w "$A/mw2coop/mw2coop.log"),$(cygpath -w "$B/mw2coop/mw2coop.log")" | grep -E "killing|exited|untouched|TOUCHED|WRONG|closing"

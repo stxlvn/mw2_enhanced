@@ -21,3 +21,5 @@ uint64_t steamnet_peer_id(const uint8_t ip[4]);
 int steamnet_address_of(uint64_t id, uint8_t ip[4]);
 // menus.c, on the main thread: <joining> while a join has not reached the lobby (the longer wait for the host, and what Steam says about the session in the log).
 void steamnet_tick(int joining);
+// mw2coop_steam_status: Steam's view of this PC's link into the log, without names, Steam IDs or addresses (for a report)
+void steamnet_status(void);

@@ -31,6 +31,8 @@
 // Client: a locked lobby from the list, or an address typed in, opens a text popup
 // ("mw2coop_edit", a copy of the create-profile popup with its edit field bound to the dvar
 // mw2coop_edit). The same popup sets the host's password.
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -88,9 +90,12 @@ static CRITICAL_SECTION auth_lock;
 
 // ---------------------------------------------------------------- the text popup
 
+static uint8_t *edit_field; // the popup's edit field (its maxChars: 32, and 60 for an address, which may be a name)
 static void open_edit(int mode, const char *title, const char *label)
 {
 	edit_mode = mode;
+	if (edit_field)
+		*(int *)(edit_field + 0x10) = mode == EDIT_ADDRESS ? 60 : 32;
 	localize_select("MW2COOP_EDIT_TITLE", title);
 	localize_select("MW2COOP_EDIT_LABEL", label);
 	game_cbuf_addtext("set mw2coop_edit \"\"\nopenmenu mw2coop_edit\n");
@@ -130,6 +135,7 @@ static void add_edit_menu(void)
 				*(int *)(copy + 0x10) = 32; // maxChars
 				*(int *)(copy + 0x18) = 22; // maxPaintChars: what fits in the box; longer text scrolls
 				*(uint8_t **)(it + ITEM_TYPE_DATA) = copy;
+				edit_field = copy;
 			}
 			*(const char **)(it + ITEM_DVAR) = "mw2coop_edit";
 			*(const char **)(it + ITEM_TEXT) = "@MW2COOP_EDIT_LABEL";
@@ -154,6 +160,79 @@ static int parse_address(const char *text, uint8_t ip[4], uint16_t *port)
 	ip[0] = (uint8_t)a, ip[1] = (uint8_t)b, ip[2] = (uint8_t)c, ip[3] = (uint8_t)d;
 	*port = (uint16_t)p;
 	return 1;
+}
+
+// A name in the address's place (2026-12-22, as in CoD4 Enhanced: a host whose address changes gives his friend a name, a dynamic DNS one for example).
+// "<name>[:port]": letters, digits, '-' and '.', with a letter in it (numbers and dots alone are an address, and a wrong one stays refused). The name is looked
+// up on a thread of its own, IPv4 only: a lookup can take seconds, and the game's frame does not wait for it. The answer comes back to the main thread as the
+// command mw2coop_join_resolved.
+static volatile LONG resolving;
+static char resolve_name[64];
+static unsigned resolve_port;
+
+static int parse_name(const char *text, char *name, int size, unsigned *port)
+{
+	while (*text == ' ')
+		text++;
+	int n = 0, letter = 0;
+	for (; text[n] && text[n] != ':' && text[n] != ' '; n++) {
+		const char c = text[n];
+		const int alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		if (!alpha && !(c >= '0' && c <= '9') && c != '-' && c != '.')
+			return 0;
+		letter |= alpha;
+	}
+	if (!letter || n < 1 || n >= size || text[0] == '.' || text[0] == '-')
+		return 0;
+	memcpy(name, text, n);
+	name[n] = 0;
+	*port = settings_port();
+	if (text[n] == ':') {
+		char tail;
+		if (sscanf(text + n + 1, "%u %c", port, &tail) != 1 || *port == 0 || *port > 65535)
+			return 0;
+	} else
+		for (const char *p = text + n; *p; p++)
+			if (*p != ' ')
+				return 0;
+	return 1;
+}
+
+static DWORD WINAPI resolve_thread(LPVOID unused)
+{
+	(void)unused;
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+	char cmd[96];
+	const DWORD began = GetTickCount();
+	if (getaddrinfo(resolve_name, NULL, &hints, &res) == 0 && res && res->ai_addr && res->ai_addr->sa_family == AF_INET) {
+		const uint8_t *ip = (const uint8_t *)&((const struct sockaddr_in *)res->ai_addr)->sin_addr;
+		log_printf("access: the name '%s' is %u.%u.%u.%u (looked up in %lu ms)", resolve_name, ip[0], ip[1], ip[2], ip[3], (unsigned long)(GetTickCount() - began));
+		snprintf(cmd, sizeof(cmd), "mw2coop_join_resolved %u.%u.%u.%u %u\n", ip[0], ip[1], ip[2], ip[3], resolve_port);
+	} else {
+		log_printf("access: the name '%s' was not found (%lu ms)", resolve_name, (unsigned long)(GetTickCount() - began));
+		snprintf(cmd, sizeof(cmd), "mw2coop_join_resolved - 0\n");
+	}
+	if (res)
+		freeaddrinfo(res);
+	game_cbuf_addtext(cmd);
+	InterlockedExchange(&resolving, 0);
+	return 0;
+}
+
+// mw2coop_join_resolved <a.b.c.d|-> <port>: the lookup's answer (main thread)
+static void join_resolved_f(void)
+{
+	unsigned a, b, c, d;
+	const unsigned p = game_cmd_argc() > 2 ? (unsigned)atoi(game_cmd_argv(2)) : 0;
+	if (game_cmd_argc() < 3 || sscanf(game_cmd_argv(1), "%u.%u.%u.%u", &a, &b, &c, &d) != 4 || a > 255 || b > 255 || c > 255 || d > 255 || !p || p > 65535) {
+		menus_join_text("MW2COOP_JOIN_NONAME"); // "NAME NOT FOUND", for a moment
+		return;
+	}
+	const uint8_t ip[4] = {(uint8_t)a, (uint8_t)b, (uint8_t)c, (uint8_t)d};
+	menus_find_at(ip, (uint16_t)p); // learns whether it is locked, then access_join
 }
 
 static void join_now(const uint8_t ip[4], uint16_t port)
@@ -189,6 +268,18 @@ static void edit_ok_f(void)
 		uint8_t ip[4];
 		uint16_t port;
 		if (!parse_address(text, ip, &port)) {
+			unsigned name_port = 0;
+			if (!resolving && parse_name(text, resolve_name, sizeof(resolve_name), &name_port) && !InterlockedExchange(&resolving, 1)) {
+				resolve_port = name_port;
+				log_printf("access: '%s' is a name: looking it up", resolve_name);
+				localize_select("MW2COOP_JOIN", "MW2COOP_JOIN_SEARCHING");
+				HANDLE t = CreateThread(NULL, 0, resolve_thread, NULL, 0, NULL);
+				if (t)
+					CloseHandle(t);
+				else
+					InterlockedExchange(&resolving, 0);
+				return;
+			}
 			log_printf("access: '%s' is not an address", text);
 			return;
 		}
@@ -343,6 +434,51 @@ static void side_panel(uint8_t *it, float y, float h, int wrap)
 
 static int native_count;
 
+// The host's rows in the partner's lobby (2026-12-22, as in CoD4 Enhanced). The rows were blank on the partner's PC ("the host's settings are not ours to show"),
+// and he learnt the session's rules only in the mission. The host's ready packet now names them (menus.c: " ff= bled= looks="), and the partner's lobby shows
+// them dimmed: his to read, the host's to set (the rows' commands do nothing on a PC that is not the host).
+static volatile LONG host_row_ff = -1, host_row_bled = -1, host_row_looks = -1;
+static volatile DWORD host_rows_at;
+static uint8_t *row_ff, *row_bledout, *row_looks;
+static float row_alpha[3];
+
+void access_host_rows(int ff, int bled, int looks)
+{
+	if (InterlockedExchange(&host_row_ff, ff) != ff || InterlockedExchange(&host_row_bled, bled) != bled || InterlockedExchange(&host_row_looks, looks) != looks) {
+		InterlockedExchange(&host_row_bled, bled);
+		InterlockedExchange(&host_row_looks, looks);
+		static const char *const what[4] = {"not told", "off", "once a session", "before each mission"};
+		log_printf("access: the host's lobby rows: friendly fire %s, a player not revived in time %s, change of looks %s", ff < 0 ? "not told" : ff ? "on" : "off",
+			   bled < 0 ? "not told" : bled ? "gets up beside his partner" : "fails the mission", what[looks < 0 || looks > 2 ? 0 : looks + 1]);
+	}
+	host_rows_at = GetTickCount();
+}
+
+// menus.c, the host's ready packet: its rows of the campaign lobby ("" in another lobby)
+void access_rows_text(char *out, int size)
+{
+	out[0] = 0;
+	if (!hosting)
+		return;
+	if (looks_active())
+		snprintf(out, size, " ff=%d bled=%d looks=%d", friendly_fire != 0, bledout_back != 0, looks_mode());
+	else
+		snprintf(out, size, " ff=%d bled=%d", friendly_fire != 0, bledout_back != 0);
+}
+
+static void rows_dim(int dim)
+{
+	uint8_t *const rows[3] = {row_ff, row_bledout, row_looks};
+	for (int i = 0; i < 3; i++) {
+		if (!rows[i])
+			continue;
+		float *color = (float *)(rows[i] + ITEM_DYNAMIC_FLAGS + 8); // windowDef_t: dynamicFlags, nextTime, foreColor[4] (as enhopts.c dims a row)
+		const float want = dim ? row_alpha[i] * 0.45f : row_alpha[i];
+		if (color[3] != want)
+			color[3] = want;
+	}
+}
+
 static void patch_lobby_row(int campaign, int spec_split)
 {
 	uint8_t *menu = ui_find_menu("coop_lobby");
@@ -374,6 +510,11 @@ static void patch_lobby_row(int campaign, int spec_split)
 		uint8_t *looks = lk ? lobby_row(items[at], menu, "mw2coop_looks", "@MW2COOP_LOOKS_MODE",
 						"\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_looks_row\" ; ", y + 4 * BUTTON_HEIGHT)
 				    : NULL;
+		row_ff = ff, row_bledout = bledout, row_looks = looks;
+		for (int i = 0; i < 3; i++) {
+			uint8_t *const r = i == 0 ? ff : i == 1 ? bledout : looks;
+			row_alpha[i] = r ? ((const float *)(r + ITEM_DYNAMIC_FLAGS + 8))[3] : 1.0f;
+		}
 		password_row = lobby_row(items[at], menu, "mw2coop_password", "@MW2COOP_PW",
 					 "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_password\" ; ", y + (4 + lk) * BUTTON_HEIGHT);
 		uint8_t *skill1 = lobby_row(items[at], menu, "mw2coop_skill1", "@MW2COOP_SKILL1",
@@ -511,13 +652,29 @@ void access_tick(int campaign_lobby, int host, int spec_split)
 		*flags = show_password ? (*flags | 4) : (*flags & ~6u);
 	}
 	if (!host) {
-		localize_set_text("MW2COOP_ACCESS", ""); // the host's settings are not ours to show
-		localize_set_text("MW2COOP_FF", "");
-		localize_set_text("MW2COOP_BLEDOUT", "");
-		localize_set_text("MW2COOP_LOOKS_MODE", "");
+		localize_set_text("MW2COOP_ACCESS", ""); // the host's own: who may join, and the password
 		localize_set_text("MW2COOP_PW", "");
+		// the session's rules, as the host's ready packet names them (every second while he is in the lobby): dimmed, the host's to set
+		const DWORD at = host_rows_at;
+		const int told = at && GetTickCount() - at < 4000;
+		const LONG ff = host_row_ff, bled = host_row_bled, lk = host_row_looks;
+		static const char *const looks_texts[3] = {"MW2COOP_LOOKS_MODE_OFF", "MW2COOP_LOOKS_MODE_ONCE", "MW2COOP_LOOKS_MODE_EVERY"};
+		if (told && ff >= 0)
+			localize_select("MW2COOP_FF", ff ? "MW2COOP_FF_ON" : "MW2COOP_FF_OFF");
+		else
+			localize_set_text("MW2COOP_FF", "");
+		if (told && bled >= 0)
+			localize_select("MW2COOP_BLEDOUT", bled ? "MW2COOP_BLEDOUT_BACK" : "MW2COOP_BLEDOUT_FAIL");
+		else
+			localize_set_text("MW2COOP_BLEDOUT", "");
+		if (told && lk >= 0 && lk <= 2 && looks_active())
+			localize_select("MW2COOP_LOOKS_MODE", looks_texts[lk]);
+		else
+			localize_set_text("MW2COOP_LOOKS_MODE", "");
+		rows_dim(1);
 		return;
 	}
+	rows_dim(0);
 	localize_select("MW2COOP_PW", password[0] ? "MW2COOP_PW_SET" : "MW2COOP_PW_UNSET");
 	localize_select("MW2COOP_FF", friendly_fire ? "MW2COOP_FF_ON" : "MW2COOP_FF_OFF");
 	char cur[8] = "";
@@ -874,6 +1031,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_edit_ok", NULL, NULL, edit_ok_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_password", NULL, NULL, password_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_join_address", NULL, NULL, join_address_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_join_resolved", NULL, NULL, join_resolved_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_access", NULL, NULL, access_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_ff", NULL, NULL, ff_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_bledout_row", NULL, NULL, bledout_f CMD_NODE_FLAG},

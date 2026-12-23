@@ -18,6 +18,7 @@
 // The log has a line a minute about the waits when there were any (how long the picture stood, the biggest step it then made).
 #include <windows.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "addr.h"
 #include "game.h"
@@ -25,6 +26,7 @@
 #include "lockstep.h"
 #include "log.h"
 #include "native.h"
+#include "net.h"
 #include "netwatch.h"
 #include "settings.h"
 
@@ -99,11 +101,28 @@ static void stat_line(double now)
 		st.since = now;
 	if (now - st.since < (qa_stat ? 10000.0 : 60000.0))
 		return;
-	if (st.waits || st.kept || qa_stat)
-		log_printf("lockstep: in the last %.0f s this PC (%s) waited %d times, %.0f ms in all (%.1f%%), the longest %.0f ms; %d jumps of more than 60 ms, the biggest %d ms; "
-			   "the cushion %d ms; %d clicks kept over a wait; fire pressed %d times",
-			   (now - st.since) / 1000.0, netwatch_this_pc_hosts() ? "the host" : "the partner", st.waits, st.stood, st.stood * 100.0 / (now - st.since), st.longest,
-			   st.steps, st.biggest, CUSHION_MS + (int)p.buffer, st.kept, st.fires);
+	// once a minute in a network session (2026-12-22: with the round trip, and sent to the partner, whose log gets it too: one player's report then holds both
+	// PCs' figures; before, the line was written only after a wait and stayed on its own PC)
+	int rtt = -1, rtt_most = -1;
+	const int network = net_partner_known() && !native_split_active();
+	if (network)
+		net_link_rtt(&rtt, &rtt_most);
+	if (st.waits || st.kept || qa_stat || network) {
+		char line[232]; // (it goes to the partner in one packet of the mod's: 255 characters with the packet's name; the longest figures give 215 here)
+		snprintf(line, sizeof(line), "in %.0f s this PC (%s) waited %d times, %.0f ms (%.1f%%), longest %.0f ms; %d jumps over 60 ms, biggest %d ms; "
+			 "cushion %d ms; %d clicks kept over a wait; fire %d times; round trip %d ms, longest %d",
+			 (now - st.since) / 1000.0, netwatch_this_pc_hosts() ? "the host" : "the partner", st.waits, st.stood, st.stood * 100.0 / (now - st.since), st.longest,
+			 st.steps, st.biggest, CUSHION_MS + (int)p.buffer, st.kept, st.fires, rtt, rtt_most);
+		log_printf("lockstep: %s", line);
+		if (network) {
+			net_link_stat(line);
+			int ub, up, big, db, dp;
+			const double secs = (now - st.since) / 1000.0;
+			net_traffic(&ub, &up, &big, &db, &dp);
+			log_printf("lockstep: to the partner %.0f packets and %.0f bytes a second, the biggest packet %d bytes; from the partner %.0f packets and %.0f bytes a second",
+				   up / secs, ub / secs, big, dp / secs, db / secs);
+		}
+	}
 	memset(&st, 0, sizeof(st));
 	st.since = now;
 }
@@ -220,6 +239,119 @@ void lockstep_install(void)
 	log_printf("lockstep: the partner's picture catches up smoothly after a wait");
 }
 
+// What the host does on a slow link (2026-12-23; CoD4 Enhanced holds its host at 40 frames and lets it go on below 30, the hand-over's item 11).
+// The host sends, with each new frame, the oldest frames the partner has not answered yet (coop_maxFramesPerPacket of them at most), and its game
+// stops when coop_maxFramesClientCanBeBehind are unanswered; it goes on below coop_minFramesClientCanBeBehind. Three of the game's own figures made a
+// slow link far worse than it had to be; this PC holds its own while it hosts a network session (pair runs on a test link, docs/network-from-cod4.md):
+// 1. The stop limit: 10 frames = 500 ms whatever the link. A link with a round trip of 400 ms has 8 frames on their way all the time; a little jitter
+//    and the host stood still, 32 % of the time (150 ms each way, up to 80 ms more a packet, 5 % lost); 1.4 % with the limit at 16.
+//    What bounds it: the game keeps the last 20 frames (a ring; the dvar's own range ends at 20, read here), a frame that left the ring cannot be sent
+//    again, and the game looks at the limit once a drawn frame, in which the host runs as many steps as com_maxFrameTime (100 ms) and what was left of
+//    the frame before allow: 3 at most. 15 unanswered before such a frame and 3 more are 18, under 20. With another com_maxFrameTime the limit is
+//    lower, and never under the game's own. The partner's side needs nothing: its game takes no frame its own ring has no room for, and does not
+//    answer it.
+// 2. The frames a packet carries. The game sets them at each launch from the link's speed (3 under 77 kbit/s, 20 from 384 kbit/s up), which it
+//    measures in the lobby: one PC sends 64 KB in half a second, the other answers with what came in its half second, and an answer that comes later
+//    than a second after the start is thrown away (0x1400d6590 in the 64-bit game). With a round trip near half a second the answer is late, the speed
+//    stays unknown and the game takes 3, on just the links with more than 3 frames on their way; such a link carries less than a frame a step whatever
+//    the limit. On the link above one launch got 20 and another 3, and with 3 the host stood still 68 %; at 250 ms each way every launch got 3 and the
+//    host stood 82 %. So the host sends all the unanswered frames each time, as the game does on every link it could measure (the dvar's top, 20).
+//    The cost is in the log: once a minute each PC writes the packets and bytes a second it sends its partner (about 15 KB a second from the host at
+//    a round trip of 650 ms; the game's channel cuts a message into packets of 1300 bytes).
+// 3. Where it goes on. The game sets that at each launch to the limit less the frames a packet carries, 2 at least: 2 with 20 frames a packet, so a
+//    host that had stopped stood until nearly every frame was answered, a whole round trip. Here it is 3 frames under the limit (the game's own
+//    distance with 3 frames a packet): at 250 ms each way the host stood 5.4 % of the time instead of 27.6 %, at 150 ms 1.2 % as before.
+//    (With 3 frames a packet a bigger distance, 6, had made it worse, 7 s at a time instead of 2.5 s: each sending while the host stands comes later
+//    than the one before, coop_backoffScheme.)
+// Once a level the host's log says what the values are. QA: MW2COOP_QA_BEHIND=own (the game's own limits: the rule before) or "<stop>,<go on>";
+// MW2COOP_QA_PERPACKET=own or <n>; MW2COOP_QA_BACKOFF=<n> holds coop_backoffScheme.
+#define BEHIND_MOST 16
+#define BEHIND_GAP 3
+static void host_limits(void)
+{
+	static dvar_t *most, *least, *per, *frame, *backoff;
+	static int own_most, own_backoff, own_per, held_per = -1, holding, holding_backoff, said_for;
+	static int qa = -1, qa_most, qa_least, qa_backoff = -1, qa_per = -1; // qa: 0 players, 1 the game's own, 2 the given values; qa_per: -1 players, 0 own
+	if (qa < 0) {
+		char v[32] = "";
+		qa = 0;
+		if (GetEnvironmentVariableA("MW2COOP_QA_BEHIND", v, sizeof(v)))
+			qa = sscanf(v, "%d,%d", &qa_most, &qa_least) == 2 && qa_most > qa_least && qa_least > 0 ? 2 : 1;
+		if (GetEnvironmentVariableA("MW2COOP_QA_BACKOFF", v, sizeof(v)))
+			qa_backoff = atoi(v);
+		if (GetEnvironmentVariableA("MW2COOP_QA_PERPACKET", v, sizeof(v)))
+			qa_per = atoi(v) > 0 ? atoi(v) : 0;
+	}
+	if (!most) {
+		dvar_t *a = game_find_dvar("coop_maxFramesClientCanBeBehind"), *b = game_find_dvar("coop_minFramesClientCanBeBehind");
+		per = game_find_dvar("coop_maxFramesPerPacket");
+		frame = game_find_dvar("com_maxFrameTime");
+		backoff = game_find_dvar("coop_backoffScheme");
+		if (!a || !b || !per || !frame || a->type != DVAR_TYPE_INT || b->type != DVAR_TYPE_INT || per->type != DVAR_TYPE_INT || frame->type != DVAR_TYPE_INT)
+			return;
+		least = b;
+		most = a;
+	}
+	if (!holding)
+		own_most = most->current.integer; // (the game never writes it after its start: 10)
+	if (backoff && !holding_backoff)
+		own_backoff = backoff->current.integer;
+	const int hosting = base[RVA_COOP_FLAG] && base[XR(REF_IS_HOST)] && !native_split_active() && net_partner_known();
+	const int ring = *(const int *)(most->domain + 4); // the top of the dvar's range: the size of the game's ring of frames
+	// the frames a packet carries: all that can be unanswered, while this PC hosts (the game writes its own figure at each launch: kept for the log;
+	// a launch that writes the very figure held here is not seen, and the log then names the one before)
+	if (per->current.integer != held_per)
+		own_per = per->current.integer;
+	const int want_per = !hosting || !qa_per ? own_per : qa_per > 0 ? qa_per : ring >= 12 && ring <= 64 && ring > own_per ? ring : own_per;
+	if (per->current.integer != want_per)
+		per->current.integer = want_per;
+	held_per = want_per;
+	const int packet = per->current.integer;
+	int top = 0, below = 0;
+	if (hosting && qa == 2) {
+		top = qa_most;
+		below = qa_least;
+	} else if (hosting && !qa && ring >= 12 && ring <= 64) {
+		top = ring - 1 - (frame->current.integer / 50 + 1);
+		if (top > BEHIND_MOST)
+			top = BEHIND_MOST;
+		below = top - BEHIND_GAP;
+		if (top <= own_most)
+			top = 0;
+	}
+	if (top) {
+		if (most->current.integer != top)
+			most->current.integer = top;
+		if (least->current.integer != below)
+			least->current.integer = below;
+		holding = 1;
+	} else if (holding) { // the game's own again
+		most->current.integer = own_most;
+		least->current.integer = own_most - packet < 2 ? 2 : own_most - packet;
+		holding = 0;
+	}
+	if (backoff && backoff->type == DVAR_TYPE_INT) {
+		if (hosting && qa_backoff >= 0) {
+			backoff->current.integer = qa_backoff;
+			holding_backoff = 1;
+		} else if (holding_backoff) {
+			backoff->current.integer = own_backoff;
+			holding_backoff = 0;
+		}
+	}
+	if (!hosting)
+		return;
+	const int id = *(const int *)(base + XR(REF_SERVER_ID));
+	if (id == said_for)
+		return;
+	said_for = id;
+	log_printf("lockstep: this PC (the host) stops when the partner is %d frames behind and goes on below %d (the game's own limit: %d; its ring holds %d frames); "
+		   "%d frames a packet (the game's own figure for this link: %d); resend scheme %d%s%s",
+		   most->current.integer, least->current.integer, own_most, ring, packet, own_per, backoff ? backoff->current.integer : -1,
+		   qa == 1 ? " (QA: the game's own limit)" : qa == 2 ? " (QA: the limit held at the given values)" : "",
+		   qa_per == 0 ? " (QA: the game's own frames a packet)" : qa_per > 0 ? " (QA: frames a packet held)" : "");
+}
+
 void lockstep_cmd(uint8_t *cmd)
 {
 	if (qa_off < 0) {
@@ -232,6 +364,7 @@ void lockstep_cmd(uint8_t *cmd)
 	const int sends = !qa_off && joined();
 	hold(&dup, sends);
 	hold(&cmds, sends);
+	host_limits();
 	if (native_split_active() || !base[RVA_COOP_FLAG]) {
 		c.have = 0;
 		st.since = 0;

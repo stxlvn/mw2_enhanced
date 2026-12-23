@@ -461,6 +461,399 @@ static void nw_dump(int from, int to, const char *who)
 	nw_rng_dump(from, to, who);
 }
 
+// --- which entities differ, named in the first report (2026-12-22; CoD4 Enhanced keeps each tick's hash inputs always, carried over) ---
+// The recorder above is off by default, so a player's first report of a divergence held a level time and two hashes and nothing else: he had to switch the
+// recorder on and meet the divergence again. Now each lockstep frame, on both PCs and at the same point (before the frame's commands run), the values the hash
+// takes of each player, vehicle and actor (G_RunFrameForEntity: the type +0 of 1, 9 or 13, the number +0x7e, the value +0x90, the position +0xe8, the angles +0xf4;
+// the same offsets in both builds) are kept in a ring of the last 320 frames (16 s). At the first differing frame the client sends the host a digest of that
+// frame (per entity its number and 32 bits of its values); the host compares it with its own values of the frame, writes which entities differ with their values
+// of that frame and of the frame before, and names them to the client, which writes its own values of them: the two logs of a bug report then hold both sides.
+// Nothing is hooked for it and the game's memory is only read. When no entity differs the cause is one of the hash's other additions (the level step's four
+// values, a script's GetDvar): the recorder above is still the tool for that.
+// (each address is written out inside XR(): tools/gen_addr159.py and the signature files collect them from the source)
+#ifdef _WIN64
+#define NW_GENTS XR(0xd9e070) // gentity[] (native.c RVA_GENTITIES) and the number of them in use (RVA_LEVEL_NUM_ENT)
+#define NW_GENTS_OK() addr_resolved(0xd9e070)
+#define NW_GENT_SIZE 0x2a0
+#define NW_NUM_ENTS XR(0xd96e80)
+#define NW_NUM_ENTS_OK() addr_resolved(0xd96e80)
+#else
+#define NW_GENTS XR(0xaa76b8)
+#define NW_GENTS_OK() addr_resolved(0xaa76b8)
+#define NW_GENT_SIZE 0x270
+#define NW_NUM_ENTS XR(0xca3c18)
+#define NW_NUM_ENTS_OK() addr_resolved(0xca3c18)
+#endif
+// The seed of the game's random numbers (the scripts' RandomInt and the engine's own draws: one generator, see "the game's random numbers" above). It is not
+// in the game's hash: a PC that draws once more than the other gives the two games other numbers from then on, and the hash shows nothing until something moves
+// differently. CoD4 Enhanced's hash takes it (holdrand); here it is kept with each frame and named in the first report (and compared on request: QA below).
+#ifdef _WIN64
+#define NW_SEED XR(0x3c33a0)
+#define NW_SEED_OK() addr_resolved(0x3c33a0)
+#else
+#define NW_SEED XR(0x332420) // VA 0x732420: mov eax,[0x732420]; imul eax,0x343fd; add eax,0x269ec3 (0x4127c2, 0x45f671, 0x46dd45, 0x4aa112)
+#define NW_SEED_OK() addr_resolved(0x332420)
+#endif
+static int nw_seed_ok;
+typedef struct {
+	uint16_t num;
+	uint8_t type;
+	int value, pos[3], ang[3];
+} nw_ent_t;
+#define NW_ENT_TICKS 320
+#define NW_ENT_MAX 256	  // entities kept of one frame (a level has far fewer players, vehicles and actors at once)
+#define NW_ENT_PART 180	  // entities in one digest packet (Steam's unreliable packets take 1200 bytes)
+#define NW_ENT_NAMED 24	  // entities named in one answer
+typedef struct {
+	int sid, time, n, more; // more: entities of the frame that found no room
+	uint32_t seed;		// the random numbers' seed as the frame begins
+	nw_ent_t e[NW_ENT_MAX];
+} nw_tick_t;
+static nw_tick_t *nw_ticks;
+static unsigned nw_tick_n;
+static CRITICAL_SECTION nw_ent_lock; // the ring: written on the main thread, read where the partner's packet is handled
+static int nw_ent_ready;
+
+static uint32_t nw_ent_hash(const nw_ent_t *e)
+{
+	uint32_t h = 2166136261u;
+	const uint8_t *parts[] = {(const uint8_t *)&e->type, (const uint8_t *)&e->num, (const uint8_t *)&e->value, (const uint8_t *)e->pos, (const uint8_t *)e->ang};
+	const int sizes[] = {1, 2, 4, 12, 12};
+	for (int p = 0; p < 5; p++)
+		for (int i = 0; i < sizes[p]; i++)
+			h = (h ^ parts[p][i]) * 16777619u;
+	return h;
+}
+
+// main thread, each lockstep frame before its commands run
+static void nw_ents_record(int sid, int time)
+{
+	if (!nw_ent_ready || !net_partner_known())
+		return;
+	if (!nw_ticks && !(nw_ticks = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(nw_tick_t) * NW_ENT_TICKS)))
+		return;
+	int count = *(const int *)(base + NW_NUM_ENTS);
+	if (count < 0 || count > 2048)
+		return;
+	EnterCriticalSection(&nw_ent_lock);
+	nw_tick_t *k = &nw_ticks[nw_tick_n++ % NW_ENT_TICKS];
+	k->sid = sid, k->time = time, k->n = 0, k->more = 0;
+	k->seed = nw_seed_ok ? *(const uint32_t *)(base + NW_SEED) : 0;
+	const uint8_t *g = base + NW_GENTS;
+	for (int i = 0; i < count; i++, g += NW_GENT_SIZE) {
+		const uint8_t type = g[0];
+		if (type != 1 && type != 9 && type != 13)
+			continue;
+		if (k->n == NW_ENT_MAX) {
+			k->more++;
+			continue;
+		}
+		nw_ent_t *e = &k->e[k->n++];
+		e->type = type;
+		e->num = *(const uint16_t *)(g + 0x7e);
+		e->value = *(const int *)(g + 0x90);
+		memcpy(e->pos, g + 0xe8, 12);
+		memcpy(e->ang, g + 0xf4, 12);
+	}
+	LeaveCriticalSection(&nw_ent_lock);
+}
+
+// (nw_ent_lock held) the kept frame of that time, or the one kept right before it. The newest first: after a checkpoint load the same level time comes again,
+// and the frames of before the load are still there for a packet that is late.
+static const nw_tick_t *nw_tick_find(int sid, int time, int before)
+{
+	if (!nw_ticks || !time)
+		return NULL;
+	for (unsigned j = 1; j <= NW_ENT_TICKS && j <= nw_tick_n; j++) {
+		const nw_tick_t *k = &nw_ticks[(nw_tick_n - j) % NW_ENT_TICKS];
+		if (k->sid != sid || k->time != time)
+			continue;
+		if (!before)
+			return k;
+		if (j + 1 > NW_ENT_TICKS || j + 1 > nw_tick_n)
+			return NULL;
+		const nw_tick_t *b = &nw_ticks[(nw_tick_n - j - 1) % NW_ENT_TICKS];
+		return b->sid == sid && b->time && b->time < time ? b : NULL;
+	}
+	return NULL;
+}
+
+static const nw_ent_t *nw_tick_ent(const nw_tick_t *k, int num)
+{
+	for (int i = 0; k && i < k->n; i++)
+		if (k->e[i].num == num)
+			return &k->e[i];
+	return NULL;
+}
+
+static void nw_ent_text(const nw_ent_t *e, char *out, size_t size)
+{
+	if (!e) {
+		snprintf(out, size, "not one of the hash's entities");
+		return;
+	}
+	float p[3], a[3];
+	memcpy(p, e->pos, 12);
+	memcpy(a, e->ang, 12);
+	snprintf(out, size, "type %d value %d pos %08x %08x %08x (%.3f %.3f %.3f) angles %08x %08x %08x (%.3f %.3f %.3f)", e->type, e->value, (unsigned)e->pos[0], (unsigned)e->pos[1],
+		 (unsigned)e->pos[2], (double)p[0], (double)p[1], (double)p[2], (unsigned)e->ang[0], (unsigned)e->ang[1], (unsigned)e->ang[2], (double)a[0], (double)a[1], (double)a[2]);
+}
+
+// (nw_ent_lock held) one entity's values of the frame and of the frame before, into the log: the same line on both PCs (tools/netwatch_compare.py pairs them)
+static void nw_ent_log(int sid, int time, int num, const char *who)
+{
+	const nw_tick_t *k = nw_tick_find(sid, time, 0), *b = nw_tick_find(sid, time, 1);
+	char now[240], was[240];
+	nw_ent_text(nw_tick_ent(k, num), now, sizeof(now));
+	nw_ent_text(nw_tick_ent(b, num), was, sizeof(was));
+	log_printf("netwatch: differs t %d ent %d %s: %s; the frame before (%d): %s", time, num, who, now, b ? b->time : 0, was);
+}
+
+// (nw_ent_lock held) one kept frame's digest to the host; the number of packets it took
+static int nw_ents_send_tick(const nw_tick_t *k)
+{
+	const int sid = k->sid, time = k->time;
+	uint8_t pkt[64 + NW_ENT_PART * 6];
+	int parts = 0;
+	for (int first = 0; first < k->n || !parts; first += NW_ENT_PART, parts++) {
+		const int n = k->n - first < NW_ENT_PART ? k->n - first : NW_ENT_PART;
+		// each part says which entity numbers it covers: the host looks for its own entities in that range that the part does not name
+		const int lo = first ? k->e[first].num : 0, hi = first + n < k->n ? k->e[first + n].num - 1 : 65535;
+		int h = snprintf((char *)pkt, 64, "\xff\xff\xff\xffmw2coop_ents %d %d %d %d %d %08x ", sid, time, lo, hi, n > 0 ? n : 0, (unsigned)k->seed);
+		for (int i = 0; i < n; i++) {
+			const nw_ent_t *e = &k->e[first + i];
+			const uint32_t d = nw_ent_hash(e);
+			memcpy(pkt + h, &e->num, 2);
+			memcpy(pkt + h + 2, &d, 4);
+			h += 6;
+		}
+		net_send_mod_bin(pkt, h);
+	}
+	return parts;
+}
+
+// the client, at the first differing frame (and again with each repeat of its report): the digests of that frame and of the frame before it go to the host.
+// The hash compared at a frame sums the steps before it, and G_RunFrameForEntity takes an entity's values as its step begins: a difference seen at frame T came
+// into the hash during the step T-1 -> T, so the values kept at T-1 are the nearest to what was hashed, and those kept at T show what an earlier entity's step
+// changed in a later one. Both are compared.
+static void nw_ents_send(int sid, int time)
+{
+	if (!nw_ent_ready || !net_partner_has_token()) // (an older mod on the host does not know the packet)
+		return;
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *k = nw_tick_find(sid, time, 0), *b = nw_tick_find(sid, time, 1);
+	if (!k) {
+		LeaveCriticalSection(&nw_ent_lock);
+		return;
+	}
+	const int n = k->n, more = k->more, before = b ? b->time : 0;
+	int parts = 0;
+	if (b)
+		parts += nw_ents_send_tick(b);
+	parts += nw_ents_send_tick(k);
+	LeaveCriticalSection(&nw_ent_lock);
+	static int said;
+	if (said++ < 4)
+		log_printf("netwatch: this PC's values of %d entities at level time %d and of the frame before (%d) go to the host in %d packet(s) to be compared%s", n, time,
+			   before, parts, more ? " (more entities than the ring keeps of one frame: the rest is not compared)" : "");
+}
+
+// the same packet comes again with each repeat of the client's report (and the host's answer with it): each is handled once a level
+static int nw_ents_seen(int kind, int sid, int time, int lo)
+{
+	static struct {
+		unsigned gen;
+		int kind, sid, time, lo;
+	} seen[16];
+	static unsigned at;
+	static volatile LONG lock;
+	const unsigned gen = (unsigned)level_gen;
+	while (InterlockedExchange(&lock, 1))
+		Sleep(0);
+	int was = 0;
+	for (int i = 0; i < 16 && !was; i++)
+		was = seen[i].kind == kind && seen[i].gen == gen && seen[i].sid == sid && seen[i].time == time && seen[i].lo == lo;
+	if (!was) {
+		seen[at % 16].kind = kind, seen[at % 16].gen = gen, seen[at % 16].sid = sid, seen[at % 16].time = time, seen[at % 16].lo = lo;
+		at++;
+	}
+	InterlockedExchange(&lock, 0);
+	return was;
+}
+
+// The seed of the game's random numbers is not in the game's state hash: a draw too many on one PC shows only when some entity moves another way, seconds
+// later. Once a second the client sends its seed of a frame ("mw2coop_entseed <serverId> <time> <seed>"); the host compares it with its own of that frame
+// and writes the first difference of a level to its log, with the level time. It is a note, not a divergence: nothing is reloaded for it (CoD4 Enhanced
+// has the seed in its hash; here it is first measured in players' sessions, since a seed that differed between two games that stay together would make
+// every session "out of sync"). QA (MW2COOP_QA_SEEDCHECK=1): the host also writes the count every 20 checks.
+static int nw_seedcheck = -1;
+static void nw_seed_qa(int sid, int time)
+{
+	if (nw_seedcheck < 0)
+		nw_seedcheck = GetEnvironmentVariableA("MW2COOP_QA_SEEDCHECK", NULL, 0) != 0;
+	static int n;
+	if (!nw_seed_ok || !nw_ent_ready || base[NW_IS_HOST] || ++n % 20 || !net_partner_has_token()) // (an older mod does not know the packet)
+		return;
+	char text[80];
+	snprintf(text, sizeof(text), "mw2coop_entseed %d %d %08x", sid, time, (unsigned)*(const uint32_t *)(base + NW_SEED));
+	net_send_mod(text);
+}
+static void nw_seed_qa_packet(const char *text)
+{
+	int sid = 0, time = 0;
+	unsigned his = 0;
+	if (!base[NW_IS_HOST] || sscanf(text, "%d %d %x", &sid, &time, &his) != 3)
+		return;
+	static int alike, differ, gone, told_sid = -1, last_alike = -1;
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *k = nw_tick_find(sid, time, 0);
+	const int have = k != NULL;
+	const uint32_t mine = k ? k->seed : 0;
+	LeaveCriticalSection(&nw_ent_lock);
+	if (!have)
+		gone++;
+	else if (mine == his) {
+		alike++;
+		if (told_sid != sid)
+			last_alike = time;
+	} else {
+		differ++;
+		if (told_sid != sid) { // (once a level: after the first difference every later frame differs too)
+			told_sid = sid;
+			log_printf("netwatch: the random numbers' seed differs between the two PCs at level time %d (here %08x, the partner %08x); it was last seen "
+				   "alike at level time %d. A note only: the games count as apart when an entity differs",
+				   time, (unsigned)mine, his, last_alike);
+			last_alike = -1;
+		}
+	}
+	if (nw_seedcheck > 0 && (alike + differ + gone) % 20 == 0)
+		log_printf("netwatch: QA seed check: %d frames alike, %d different, %d not kept any more (up to level time %d)", alike, differ, gone, time);
+}
+
+// net.c: the partner's packets about it. The host: the client's digest; the client: the host's list of the entities that differ
+int netwatch_on_ents_packet(const char *buf, int len)
+{
+	static const char ents[] = "\xff\xff\xff\xffmw2coop_ents ", diff[] = "\xff\xff\xff\xffmw2coop_entdiff ", seedq[] = "\xff\xff\xff\xffmw2coop_entseed ";
+	if (len > (int)sizeof(seedq) - 1 && memcmp(buf, seedq, sizeof(seedq) - 1) == 0) {
+		char t[48] = "";
+		memcpy(t, buf + sizeof(seedq) - 1, len - (int)(sizeof(seedq) - 1) < 47 ? len - (int)(sizeof(seedq) - 1) : 47);
+		if (nw_ent_ready)
+			nw_seed_qa_packet(t);
+		return 1;
+	}
+	const int is_ents = len > (int)sizeof(ents) - 1 && memcmp(buf, ents, sizeof(ents) - 1) == 0;
+	const int is_diff = !is_ents && len > (int)sizeof(diff) - 1 && memcmp(buf, diff, sizeof(diff) - 1) == 0;
+	if (!is_ents && !is_diff)
+		return 0;
+	if (!nw_ent_ready)
+		return 1;
+	char head[80] = "";
+	const int skip = (int)(is_ents ? sizeof(ents) : sizeof(diff)) - 1;
+	memcpy(head, buf + skip, len - skip < 79 ? len - skip : 79);
+	if (is_diff) { // "<serverId> <time> <host's count> <n1,n2,...|->"
+		int sid = 0, time = 0, theirs = 0, used = 0;
+		if (base[NW_IS_HOST] || sscanf(head, "%d %d %d %n", &sid, &time, &theirs, &used) < 3)
+			return 1;
+		int first = -1;
+		sscanf(head + used, "%d", &first);
+		if (nw_ents_seen(2, sid, time, first))
+			return 1;
+		EnterCriticalSection(&nw_ent_lock);
+		const nw_tick_t *k = nw_tick_find(sid, time, 0);
+		if (!k)
+			log_printf("netwatch: the host named the entities that differ at level time %d, but this PC's values of that frame are not kept any more", time);
+		else if (head[used] == '-')
+			log_printf("netwatch: what differed at level time %d (the host compared): none of the %d entities the hash takes (the host has %d): the difference is in the hash's "
+				   "other additions (the level step's values, a script's GetDvar); [native] netwatchrec=1 records those",
+				   time, k->n, theirs);
+		else {
+			log_printf("netwatch: what differed at level time %d (the host compared; this PC has %d entities the hash takes, the host %d); this PC's values:", time, k->n, theirs);
+			const char *s = buf + skip + used, *end = buf + len;
+			for (int shown = 0; s < end && shown < NW_ENT_NAMED; shown++) {
+				int num = 0;
+				while (s < end && *s >= '0' && *s <= '9')
+					num = num * 10 + (*s++ - '0');
+				nw_ent_log(sid, time, num, "here (the client)");
+				if (s >= end || *s++ != ',')
+					break;
+			}
+		}
+		LeaveCriticalSection(&nw_ent_lock);
+		return 1;
+	}
+	// the host: "<serverId> <time> <lo> <hi> <n> " and n times (number, 2 bytes; digest, 4 bytes)
+	int sid = 0, time = 0, lo = 0, hi = 0, n = 0, used = 0;
+	unsigned his_seed = 0;
+	if (!base[NW_IS_HOST] || sscanf(head, "%d %d %d %d %d %x %n", &sid, &time, &lo, &hi, &n, &his_seed, &used) < 6 || n < 0 || n > NW_ENT_PART || skip + used + n * 6 > len)
+		return 1;
+	if (nw_ents_seen(1, sid, time, lo))
+		return 1; // (the client sends it again with each repeat of its report)
+	const uint8_t *d = (const uint8_t *)buf + skip + used;
+	char list[NW_ENT_NAMED * 6 + 8] = "";
+	int named = 0, differ = 0, only_here = 0, only_there = 0, here = 0;
+	EnterCriticalSection(&nw_ent_lock);
+	const nw_tick_t *k = nw_tick_find(sid, time, 0);
+	if (!k) {
+		LeaveCriticalSection(&nw_ent_lock);
+		log_printf("netwatch: the client sent its entities' values of level time %d to be compared, but this PC's values of that frame are not kept any more", time);
+		return 1;
+	}
+	if (lo == 0 && nw_seed_ok) // (once a frame: its first part)
+		log_printf("netwatch: the random numbers' seed at level time %d: %s (here %08x, there %08x)%s", time, k->seed == his_seed ? "the same on both PCs" : "DIFFERENT",
+			   (unsigned)k->seed, his_seed, k->seed == his_seed ? "" : ": one PC drew a number the other did not, before this frame");
+	int nums[NW_ENT_NAMED];
+	#define NW_NAME(num) do { if (named < NW_ENT_NAMED) nums[named++] = (num); } while (0)
+	for (int i = 0; i < n; i++) { // his entities: the same here?
+		uint16_t num;
+		uint32_t dig;
+		memcpy(&num, d + i * 6, 2);
+		memcpy(&dig, d + i * 6 + 2, 4);
+		const nw_ent_t *e = nw_tick_ent(k, num);
+		if (!e) {
+			only_there++;
+			NW_NAME(num);
+		} else if (nw_ent_hash(e) != dig) {
+			differ++;
+			NW_NAME(num);
+		}
+	}
+	for (int i = 0; i < k->n; i++) { // this PC's entities of the part's range that he does not have
+		const int num = k->e[i].num;
+		if (num < lo || num > hi)
+			continue;
+		here++;
+		int his = 0;
+		for (int j = 0; j < n && !his; j++) {
+			uint16_t x;
+			memcpy(&x, d + j * 6, 2);
+			his = x == num;
+		}
+		if (!his) {
+			only_here++;
+			NW_NAME(num);
+		}
+	}
+	#undef NW_NAME
+	int ln = 0;
+	for (int i = 0; i < named; i++)
+		ln += snprintf(list + ln, sizeof(list) - ln, "%s%d", i ? "," : "", nums[i]);
+	if (!named)
+		log_printf("netwatch: what differed at level time %d: none of the entities the hash takes (%d here, %d there, numbers %d..%d): the difference is in the hash's other "
+			   "additions (the level step's values, a script's GetDvar); [native] netwatchrec=1 records those",
+			   time, here, n, lo, hi);
+	else {
+		log_printf("netwatch: what differed at level time %d: %d entities of %d here and %d there (other values %d, here only %d, there only %d)%s; this PC's values:", time,
+			   differ + only_here + only_there, here, n, differ, only_here, only_there, differ + only_here + only_there > named ? ", the first of them named" : "");
+		for (int i = 0; i < named; i++)
+			nw_ent_log(sid, time, nums[i], "here (the host)");
+	}
+	LeaveCriticalSection(&nw_ent_lock);
+	char text[240];
+	snprintf(text, sizeof(text), "mw2coop_entdiff %d %d %d %s", sid, time, here, named ? list : "-");
+	net_send_mod(text);
+	return 1;
+}
+
 // --- divergence (the frame executor's hook: main thread, every lockstep frame) ---
 static void (*exec_original)(int, int);
 static struct {
@@ -485,6 +878,7 @@ static void diverged(int time, int was, int now, int host_hash, int ours)
 		InterlockedExchange(&desync_agreed, agreed < 1000000 ? (LONG)agreed : 1000000);
 		InterlockedExchange(&desync_since, time ? time : 1); // netwatch_poll shows it and tells the host, who loads the common checkpoint (saves_resync)
 		InterlockedExchange(&desync_state, 1);
+		nw_ents_send(dv.server_id, time); // (before the report: the host compares the entities while it still holds the frame)
 	}
 }
 
@@ -626,6 +1020,8 @@ static void nw_turret_hooks_install(void)
 static void exec_hook(int server_id, int time)
 {
 	wait_for_frame(server_id, time);
+	nw_ents_record(server_id, time);
+	nw_seed_qa(server_id, time);
 	InterlockedExchange(&last_exec, (LONG)GetTickCount());
 	static int rec_last;
 	if (time < rec_last)
@@ -940,6 +1336,7 @@ void netwatch_poll(void)
 			char text[160];
 			if (mapcheck_packet(text, sizeof(text))) // (first: the host loads no checkpoint when the files differ)
 				net_send_mod(text);
+			nw_ents_send((int)desync_sid, (int)ds); // (again while the frame is kept: the first one may have been lost)
 			snprintf(text, sizeof(text), "mw2coop_desync %ld %ld %ld", (long)ds, (long)desync_sid, (long)desync_agreed);
 			net_send_mod(text);
 		}
@@ -1030,6 +1427,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_netpause", NULL, NULL, netpause_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_netqa_desync", NULL, NULL, netqa_desync_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_netqa_recvpause", NULL, NULL, netqa_recvpause_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_netqa_tokreset", NULL, NULL, net_qa_token_reset CMD_NODE_FLAG},
 	{NULL, "mw2coop_netqa_say", NULL, NULL, netqa_say_f CMD_NODE_FLAG},
 };
 
@@ -1107,6 +1505,11 @@ void netwatch_install(void)
 		return;
 	}
 	log_printf("netwatch: the partner's silence (3 s) and the games' divergence (the host's state hash in each frame) are watched");
+	InitializeCriticalSection(&nw_ent_lock);
+	nw_ent_ready = NW_GENTS_OK() && NW_NUM_ENTS_OK() && !GetEnvironmentVariableA("MW2COOP_QA_NOENTREC", NULL, 0);
+	nw_seed_ok = NW_SEED_OK();
+	log_printf("netwatch: the hash's entity values of the last %d frames are %s", NW_ENT_TICKS,
+		   nw_ent_ready ? "kept: a divergence names the entities that differ" : "not kept (the entity table was not found, or QA switched it off)");
 	nw_rec_install();
 	nw_turret_hooks_install();
 }

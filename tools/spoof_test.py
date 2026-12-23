@@ -1,7 +1,9 @@
 """QA for the start-packet check (net.c from_partner): while a QA pair is in a level, send the client's game
 port a "mw2coop_start" packet from two addresses and see which one the client acts on.
   - from 127.0.0.1 (not the host's address as the client knows it): must be ignored
-  - from the PC's LAN address (the host's address in a QA pair): must be applied
+  - from the PC's LAN address (the host's address in a QA pair): must be ignored too since 2026-12-22, when the pair holds the
+    session's token (net.c tok_*): the packet does not end with it. Before, it was applied: the partner was known by IP alone.
+The fuller test, with forged checkpoint, restart, resync, desync and nickname packets and a made-up token, is tools/forge_test.py.
 Usage: python -I spoof_test.py <client game dir> <lan ip> <client port>
 Needs a pair running (tools/qa_pair.sh) with the client in a level; prints the verdict from the client's
 mw2coop.log."""
@@ -40,7 +42,9 @@ send(lan_ip, 'mw2coop_start start=partner1')
 time.sleep(1.5)
 after = lines()[before:]
 partner_applied = any("progress: host start 'partner1'" in l for l in after)
-print('from the LAN address: applied' if partner_applied else 'from the LAN address: NOT applied')
-ok = (not spoof_applied) and partner_applied
+no_token = any("without this session's token" in l for l in after)
+print('from the LAN address without the token: APPLIED' if partner_applied else 'from the LAN address without the token: not applied',
+      '(ignored line logged)' if no_token else '(no ignored line)')
+ok = (not spoof_applied) and not partner_applied
 print('PASS' if ok else 'FAIL')
 sys.exit(0 if ok else 1)

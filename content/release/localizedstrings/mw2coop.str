@@ -97,6 +97,10 @@ REFERENCE           MW2COOP_JOIN_CONNECTING
 LANG_ENGLISH        "CONNECTING..."
 LANG_RUSSIAN        "ПОДКЛЮЧЕНИЕ..."
 
+REFERENCE           MW2COOP_JOIN_NONAME
+LANG_ENGLISH        "NAME NOT FOUND"
+LANG_RUSSIAN        "ИМЯ НЕ НАЙДЕНО"
+
 REFERENCE           MW2COOP_LOBBIES
 LANG_ENGLISH        "Games on the network"
 LANG_RUSSIAN        "Игры в сети"
@@ -126,8 +130,8 @@ LANG_ENGLISH        "Session password"
 LANG_RUSSIAN        "Пароль сессии"
 
 REFERENCE           MW2COOP_EDIT_ADDRESS
-LANG_ENGLISH        "Host address"
-LANG_RUSSIAN        "Адрес хоста"
+LANG_ENGLISH        "Host address or name"
+LANG_RUSSIAN        "Адрес или имя хоста"
 
 REFERENCE           MW2COOP_LABEL_PASSWORD
 LANG_ENGLISH        "Password:"
@@ -600,6 +604,26 @@ LANG_RUSSIAN        "Новая игра"
 REFERENCE           MW2COOP_NEWGAME_FMT
 LANG_ENGLISH        "Start a new game with %s\nfrom the very beginning?"
 LANG_RUSSIAN        "Начать новую игру с %s\nс самого начала?"
+
+REFERENCE           MW2COOP_GETSAVE_TITLE
+LANG_ENGLISH        "Checkpoint"
+LANG_RUSSIAN        "Контрольная точка"
+
+REFERENCE           MW2COOP_GETSAVE_FMT
+LANG_ENGLISH        "%s continues a save from a checkpoint\nthat this PC does not have.\nGet the checkpoint file from %s?"
+LANG_RUSSIAN        "%s продолжает сохранение с контрольной точки,\nкоторой на этом компьютере нет.\nПолучить файл точки от игрока %s?"
+
+REFERENCE           MW2COOP_START_SV_TAKING
+LANG_ENGLISH        "Getting the host's checkpoint..."
+LANG_RUSSIAN        "Получаем контрольную точку хоста..."
+
+REFERENCE           MW2COOP_START_SV_GIVING
+LANG_ENGLISH        "Sending the checkpoint to your partner..."
+LANG_RUSSIAN        "Отправляем контрольную точку напарнику..."
+
+REFERENCE           MW2COOP_START_SV_FAILED
+LANG_ENGLISH        "The host's checkpoint was not received"
+LANG_RUSSIAN        "Контрольная точка хоста не получена"
 
 REFERENCE           MW2COOP_SNAPBLOCK_FMT
 LANG_ENGLISH        "This save goes on from the checkpoint of its\nlast session, and %s did not play in it.\nStart a new game with %s?"

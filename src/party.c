@@ -202,6 +202,7 @@ static cmd_function_t commands[] = {
 	{NULL, "mw2coop_party_join", NULL, NULL, party_join_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_join", NULL, NULL, join_f CMD_NODE_FLAG},
 	{NULL, "mw2coop_launch_map", NULL, NULL, launch_map_f CMD_NODE_FLAG},
+	{NULL, "mw2coop_steam_status", NULL, NULL, steamnet_status CMD_NODE_FLAG},
 };
 
 void party_install(void)

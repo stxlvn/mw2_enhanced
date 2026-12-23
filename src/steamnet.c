@@ -317,10 +317,68 @@ int steam_friend(uint64_t id) // (also access.c's "Steam friends only": one help
 		HMODULE h = GetModuleHandleA(STEAM_DLL);
 		get = h ? (void *(*)(void))GetProcAddress(h, "SteamFriends") : NULL;
 	}
-	if (is_fake_id(id))
-		return 1; // (QA: the stand-in's other copy)
+	if (is_fake_id(id)) { // (QA: the stand-in's other copy)
+		// MW2COOP_QA_STEAMSTRANGER=1 (as CoD4 Enhanced's stand-in, 2026-12-22): he is not a friend. The mutant that shows the friends-only rule decides anything:
+		// without it no test could tell a rule that works from one that lets everybody in.
+		static int stranger = -1;
+		if (stranger < 0)
+			stranger = GetEnvironmentVariableA("MW2COOP_QA_STEAMSTRANGER", NULL, 0) != 0;
+		return !stranger;
+	}
 	void *friends = get ? get() : NULL;
 	return friends && ((int (THISCALL *)(void *, uint64_t))VT(friends, 5))(friends, id) == 3;
+}
+
+// mw2coop_steam_status (party.c registers it; as CoD4 Enhanced's coop_steam_status, 2026-12-22): what Steam says about this PC's link, into the log on request,
+// without names, Steam IDs or addresses, so that a player can attach it to a report. Until now the session's state was logged only while a Steam join waited.
+void steamnet_status(void)
+{
+	HMODULE h = GetModuleHandleA(STEAM_DLL);
+	log_printf("steamnet: status: %s; the mod's Steam path: %s%s", h ? STEAM_DLL " is loaded" : "no " STEAM_DLL " in this game",
+		   !enabled ? "off" : always ? "every Steam join goes through Steam (steam_relay=1)" : "the fallback (steam_fallback=1)",
+		   fake_sock != INVALID_SOCKET ? "; a QA stand-in is in Steam's place" : "");
+	if (!h)
+		return;
+	void *(*get_friends)(void) = (void *(*)(void))GetProcAddress(h, "SteamFriends");
+	void *friends = get_friends ? get_friends() : NULL;
+	if (friends) { // ISteamFriends: GetPersonaState (2), GetFriendCount(k_EFriendFlagImmediate 4) (3); steam_friend above uses GetFriendRelationship (5)
+		const int state = ((int (THISCALL *)(void *))VT(friends, 2))(friends);
+		const int count = ((int (THISCALL *)(void *, int))VT(friends, 3))(friends, 4);
+		log_printf("steamnet: status: Steam is running (this account's state %d: 0 offline, 1 online), %d friend(s)", state, count);
+	} else
+		log_printf("steamnet: status: Steam gave no friends interface (Steam is not running, or the game has not started it yet)");
+	if (!enabled)
+		return;
+	void *net = fake_sock == INVALID_SOCKET ? networking() : NULL;
+	log_printf("steamnet: status: ISteamNetworking005: %s", fake_sock != INVALID_SOCKET ? "the stand-in" : !net ? "none" : net_from_client ? "from the Steam client" : "the game's own");
+	uint64_t ids[MAX_PEERS + 1];
+	int n = 0;
+	EnterCriticalSection(&peers_lock);
+	const uint64_t host = fb.id;
+	const LONG through = fb.through, heard = fb.heard, steam_heard = fb.steam_heard;
+	const DWORD armed = fb.armed;
+	if (host)
+		ids[n++] = host;
+	for (int i = 0; i < MAX_PEERS; i++)
+		if (peers[i] && peers[i] != host)
+			ids[n++] = peers[i];
+	LeaveCriticalSection(&peers_lock);
+	if (host)
+		log_printf("steamnet: status: the join watched by the fallback began %lu s ago: the host answered straight %ld, through Steam %ld; this PC's packets go through Steam %ld",
+			   (unsigned long)((GetTickCount() - armed) / 1000), (long)heard, (long)steam_heard, (long)through);
+	if (!n)
+		log_printf("steamnet: status: no Steam session with a partner");
+	for (int i = 0; i < n && net; i++) {
+		uint8_t st[32] = {0}; // P2PSessionState_t {uint8 active, connecting, error, using relay; int32 bytes, packets queued; uint32 ip; uint16 port}
+		if (((char (THISCALL *)(void *, uint64_t, void *))VT(net, 6))(net, ids[i], st)) {
+			int bytes, packets;
+			memcpy(&bytes, st + 4, 4);
+			memcpy(&packets, st + 8, 4);
+			log_printf("steamnet: status: Steam session %d%s: active %u, connecting %u, error %u, through a relay %u, waiting to be sent %d bytes in %d packet(s)", i + 1,
+				   ids[i] == host ? " (the host)" : "", (unsigned)st[0], (unsigned)st[1], (unsigned)st[2], (unsigned)st[3], bytes, packets);
+		} else
+			log_printf("steamnet: status: Steam session %d%s: Steam has none", i + 1, ids[i] == host ? " (the host)" : "");
+	}
 }
 
 static int peer_index(uint64_t id, int add)
@@ -468,8 +526,15 @@ int steamnet_receive(char *buf, int len, struct sockaddr *from, int *fromlen)
 		}
 		return (int)got;
 	}
-	if (fake_sock != INVALID_SOCKET && peer_index(id, 0) < 0 && is_fake_id(id))
+	if (fake_sock != INVALID_SOCKET && peer_index(id, 0) < 0 && is_fake_id(id)) {
+		if (!steam_friend(id)) { // (the rule of on_session_request, which the real Steam asks: a session is taken from a Steam friend only)
+			static volatile LONG said;
+			if (InterlockedIncrement(&said) == 1)
+				log_printf("steamnet: QA Steam stand-in: a session from %016llx ignored: not a Steam friend", (unsigned long long)id);
+			return 0;
+		}
 		log_printf("steamnet: QA Steam stand-in: a session from %016llx accepted (Steam friend)", (unsigned long long)id);
+	}
 	int n = peer_index(id, 1);
 	if (n < 0 || (int)got > len)
 		return 0;

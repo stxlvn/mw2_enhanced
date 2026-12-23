@@ -18,3 +18,7 @@ void access_rejoin_partner(uint64_t xuid);
 // send back to the sender is put into reply.
 int access_on_packet(const char *buf, int len, const uint8_t ip[4], uint16_t port, char *reply, int reply_size,
 		     int *reply_len);
+// The host's rows of the campaign lobby in its ready packet (menus.c): the text the host adds (" ff=1 bled=0 looks=2", "" in another lobby), and what the
+// partner's PC read from it (-1: not told), shown dimmed in its lobby
+void access_rows_text(char *out, int size);
+void access_host_rows(int ff, int bled, int looks);

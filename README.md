@@ -35,9 +35,9 @@
 - 🎯 **Enemies fight both of you**, and scenes that protect the player protect both.
 - 🩹 **Downs and revives** with the game's own Spec Ops system; both down means a restart together. The host picks in the lobby what happens to a player nobody revived in time: the mission fails, or they get up beside their partner.
 - 🚩 **The game's own checkpoints**: a failed mission takes both back to the last one, with the level, the enemies and both players' weapons as they were.
-- 💾 **A save for each playthrough**, kept by the host. It remembers who played it: "Continue" goes on with that partner from the last checkpoint, "Pick a save" lists the rest. Missions and achievements unlock for both, as in single player.
+- 💾 **A save for each playthrough**, kept by the host. It remembers who played it: "Continue" goes on with that partner from the last checkpoint, "Pick a save" lists the rest. A partner who was not in that session is asked whether to get the checkpoint from the host. Missions and achievements unlock for both, as in single player.
 - 🔁 **Back after a broken connection**: when the link breaks or one game crashes, the partner's game joins the host's lobby again by itself, and both go on from the last checkpoint after 5 seconds. A game that closed asks at its next start, within 30 minutes, whether to go on.
-- 🧭 **Hosting and joining in the game's menus**: a lobby with Ready and Start, the mission select, open, friends-only or password access, a list of games on the network, joining by address or Steam invite.
+- 🧭 **Hosting and joining in the game's menus**: a lobby with Ready and Start, the mission select, open, friends-only or password access, a list of games on the network, joining by address, by name or by Steam invite.
 - 🎚 **Difficulty**: online, the host picks one for both; in split screen each player picks their own.
 - 🔫 **Friendly fire switch** in the lobby (on by default).
 - 📍 **Markers for your partner**: tap Z to mark what you look at: an enemy, a vehicle, a grenade, a weapon or a place. Twice quickly marks danger. Hold Z for a wheel of signals, with "On me" and "Need ammo" among them. Your squad calls the marker out.

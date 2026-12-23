@@ -26,6 +26,7 @@
 #include "voice.h"
 #include "chat.h"
 #include "saves.h"
+#include "saveshare.h"
 #include "steamnet.h"
 #include "modver.h"
 
@@ -321,9 +322,27 @@ static int relay_receive(char *buf, int r, struct sockaddr *from, int *fromlen) 
 	return r - 10;
 }
 
+// What goes to the partner and comes from him, the game's packets and the mod's (lockstep.c writes it beside its line: a link too slow for it shows there)
+static volatile LONG tr_up_bytes, tr_up_packets, tr_up_biggest, tr_down_bytes, tr_down_packets;
+static int from_partner(const struct sockaddr *from);
+void net_traffic(int *up_bytes, int *up_packets, int *up_biggest, int *down_bytes, int *down_packets)
+{
+	*up_bytes = (int)InterlockedExchange(&tr_up_bytes, 0);
+	*up_packets = (int)InterlockedExchange(&tr_up_packets, 0);
+	*up_biggest = (int)InterlockedExchange(&tr_up_biggest, 0);
+	*down_bytes = (int)InterlockedExchange(&tr_down_bytes, 0);
+	*down_packets = (int)InterlockedExchange(&tr_down_packets, 0);
+}
+
 // every send of the game and of mw2coop: a Steam peer's virtual address goes through Steam
 static int send_to(SOCKET s, const char *buf, int len, int flags, const struct sockaddr *to, int tolen)
 {
+	if (len > 0 && to && from_partner(to)) {
+		InterlockedExchangeAdd(&tr_up_bytes, len);
+		InterlockedIncrement(&tr_up_packets);
+		if (len > tr_up_biggest)
+			InterlockedExchange(&tr_up_biggest, len);
+	}
 	if (steamnet_send(buf, len, to)) {
 		if (len > 4 && *(const unsigned int *)buf != 0xffffffffu && steam_socket != s && InterlockedExchangePointer((PVOID volatile *)&steam_socket, (PVOID)s) != (PVOID)s) {
 			struct sockaddr_in own;
@@ -338,6 +357,180 @@ static int send_to(SOCKET s, const char *buf, int len, int flags, const struct s
 	if (lag_on && lag_send(s, buf, len, flags, to, tolen))
 		return len;
 	return real_sendto(s, buf, len, flags, to, tolen);
+}
+
+// --- the session's token (2026-12-22; CoD4 Enhanced takes its session packets by IP and port, carried over in the way MW2's NAT rule allows) ---
+// The mod's session packets (start, ready, checkpoint, retry, resync, desync, notices, nick, briefing, report, chat, voice) were taken from any sender with the
+// partner's IP (from_partner: the port a NAT gives may differ). Another PC behind his router or his provider's NAT, or a forged source address, could so change
+// one PC's session settings, ask for a checkpoint load or put a line into the chat. Each PC now makes a random number for its partner and tells it to the
+// address its game talks to (IP and port: remember_peer); the partner ends every such packet with it, and tells his own the same way. Somebody who cannot read
+// the packets between the two PCs does not know either number. Until the partner has shown that he holds this PC's (one round trip after the join) packets are
+// taken as before. The game's own co-op commands ("R" packets) are not covered: netguard.c still takes them by IP.
+#define TOK_MARK 0x1e
+static const char restart_mark[] = "\x1dmw2coop:"; // saves.c: before the host's word (one letter) at the end of its coopRestart command
+#define RESTART_TAIL ((int)sizeof(restart_mark)) // (the mark and the letter)
+#define TOK_LEN 9 // the mark and the eight bytes
+static uint64_t tok_mine, tok_his; // (peer_lock) mine: what his packets end with; his: what this PC's end with
+static int tok_known;		   // (peer_lock) he has sent a packet that held mine
+static DWORD tok_said_at, tok_since;
+static volatile LONG tok_wait; // the hello goes again until he answers (tok_tick)
+static volatile LONG tok_ignored;
+
+static uint64_t tok_random(void)
+{
+	typedef BOOLEAN(WINAPI * gen_random_t)(PVOID, ULONG);
+	static gen_random_t gen;
+	if (!gen) { // RtlGenRandom (advapi32 SystemFunction036), loaded here as in settings.c: no new import for the DLL
+		HMODULE advapi = LoadLibraryA("advapi32.dll");
+		gen = advapi ? (gen_random_t)(void *)GetProcAddress(advapi, "SystemFunction036") : NULL;
+	}
+	uint64_t x = 0;
+	if (!gen || !gen(&x, sizeof(x)) || !x) {
+		LARGE_INTEGER q;
+		QueryPerformanceCounter(&q);
+		x = ((uint64_t)q.QuadPart * 0x9e3779b97f4a7c15ull) ^ ((uint64_t)GetCurrentProcessId() << 32) ^ GetTickCount();
+		x ^= x << 13, x ^= x >> 7, x ^= x << 17;
+		if (!x)
+			x = 1;
+	}
+	return x;
+}
+
+// (peer_lock held) this PC's number and the one it holds of his go to the partner's address
+static void tok_hello_locked(void)
+{
+	if (peer_socket == INVALID_SOCKET || !real_sendto || netwatch_send_paused())
+		return;
+	char pkt[80];
+	const int n = snprintf(pkt, sizeof(pkt), "\xff\xff\xff\xffmw2coop_sess %016llx %016llx", (unsigned long long)tok_mine, (unsigned long long)tok_his);
+	const SOCKET use = game_socket != INVALID_SOCKET ? game_socket : peer_socket;
+	send_to(use, pkt, n, 0, (const struct sockaddr *)&peer, sizeof(peer));
+	tok_said_at = GetTickCount();
+}
+
+// (peer_lock held) another partner: another number
+static void tok_new_partner_locked(void)
+{
+	tok_mine = tok_random();
+	tok_his = 0;
+	tok_known = 0;
+	tok_since = GetTickCount();
+	InterlockedExchange(&tok_wait, 1);
+	tok_hello_locked();
+}
+
+// QA (mw2coop_netqa_tokreset): this PC's side of the token as a game that was started again has it: a new number of its own, none of the partner's. The
+// partner still holds the old ones; the two hellos must bring both to the new pair (a game that crashed and joins the session again: rejoin.c).
+void net_qa_token_reset(void)
+{
+	EnterCriticalSection(&peer_lock);
+	const int had = peer_socket != INVALID_SOCKET;
+	if (had)
+		tok_new_partner_locked();
+	LeaveCriticalSection(&peer_lock);
+	log_printf("net: QA: this PC's token is made anew, the partner's is forgotten, as after a start of the game%s", had ? "" : " (no partner: nothing done)");
+}
+
+// each read of the game's socket: the hello again, four times a second, until the partner has answered it (40 s at most: a host that never lets this PC in)
+static void tok_tick(void)
+{
+	if (!tok_wait)
+		return;
+	EnterCriticalSection(&peer_lock);
+	const DWORD now = GetTickCount();
+	if (peer_socket == INVALID_SOCKET || tok_known || now - tok_since > 40000)
+		InterlockedExchange(&tok_wait, 0);
+	else if (now - tok_said_at >= 250)
+		tok_hello_locked();
+	LeaveCriticalSection(&peer_lock);
+}
+
+static int from_partner(const struct sockaddr *from);
+// 1 = the packet was a hello (never the game's to see)
+static int tok_on_hello(const char *buf, int r, const struct sockaddr *from)
+{
+	static const char hello[] = "\xff\xff\xff\xffmw2coop_sess ";
+	if (r < (int)sizeof(hello) - 1 || memcmp(buf, hello, sizeof(hello) - 1) != 0)
+		return 0;
+	char t[40] = "", *e = NULL;
+	const int k = r - (int)(sizeof(hello) - 1);
+	memcpy(t, buf + sizeof(hello) - 1, k < 39 ? k : 39);
+	const uint64_t his = _strtoui64(t, &e, 16), echo = e && *e == ' ' ? _strtoui64(e + 1, NULL, 16) : 0;
+	if (!his || !from_partner(from))
+		return 1;
+	int news = 0;
+	EnterCriticalSection(&peer_lock);
+	const DWORD now = GetTickCount();
+	if (tok_mine && echo == tok_mine) { // he holds this PC's number, which went to the partner's own address only: the number he names is the partner's
+		news = !tok_known || tok_his != his;
+		tok_known = 1;
+		tok_his = his;
+		if (news || now - tok_said_at > 1000) // (he goes on asking while this PC's answer was lost)
+			tok_hello_locked();
+	} else { // he does not hold it (his first hello, or his game was started again): he is told. His number is taken on trust only while none is held
+		if (!tok_his)
+			tok_his = his;
+		if (now - tok_said_at >= 100)
+			tok_hello_locked();
+	}
+	LeaveCriticalSection(&peer_lock);
+	if (news)
+		log_printf("net: the partner holds this session's token: a packet of the mod's from his address without it is ignored from now on");
+	return 1;
+}
+
+// (peer_lock held) the partner's number at the end of a packet of the mod's for him; pkt has room for TOK_LEN more bytes
+static int tok_append_locked(char *pkt, int n)
+{
+	if (!tok_his)
+		return n;
+	pkt[n] = TOK_MARK;
+	memcpy(pkt + n + 1, &tok_his, 8);
+	return n + TOK_LEN;
+}
+
+// The end of a packet of the mod's that came from the partner's IP: 1 = this session's token (*r becomes the length without it), 0 = none, -1 = another one
+static int tok_take(const char *buf, int *r)
+{
+	if (*r <= 4 + TOK_LEN || (unsigned char)buf[*r - TOK_LEN] != TOK_MARK)
+		return 0;
+	EnterCriticalSection(&peer_lock);
+	const int mine = tok_mine && memcmp(buf + *r - 8, &tok_mine, 8) == 0;
+	if (mine)
+		tok_known = 1;
+	LeaveCriticalSection(&peer_lock);
+	if (!mine)
+		return -1;
+	*r -= TOK_LEN;
+	return 1;
+}
+
+// is a session packet with that end the partner's own? (QA MW2COOP_QA_NOTOKEN=1: the rule before the token, the mutant tools/forge_test.py must catch)
+static int tok_trusted(int tok)
+{
+	static int mutant = -1;
+	if (mutant < 0)
+		mutant = env_int("MW2COOP_QA_NOTOKEN") > 0;
+	if (tok > 0 || (mutant && tok == 0))
+		return 1;
+	EnterCriticalSection(&peer_lock);
+	const int known = tok_known;
+	LeaveCriticalSection(&peer_lock);
+	return tok == 0 && !known;
+}
+
+// Has the partner's mod said the token's hello? It then knows the other packets added with it (2026-12-22: the word in the restart command, mw2coop_cpok,
+// mw2coop_ents); an older mod is sent none of them.
+static int tok_partner_said(void)
+{
+	EnterCriticalSection(&peer_lock);
+	const int said = tok_known || tok_his != 0;
+	LeaveCriticalSection(&peer_lock);
+	return said;
+}
+int net_partner_has_token(void)
+{
+	return tok_partner_said();
 }
 
 static void hold_push(const struct sockaddr *from, int fromlen, const char *data, int len);
@@ -372,6 +565,7 @@ static void remember_peer(SOCKET s, const struct sockaddr *sa)
 		memcpy(&peer, sa, sizeof(peer));
 		const unsigned char *ip = (const unsigned char *)&peer.sin_addr;
 		log_printf("net: co-op partner %u.%u.%u.%u:%u", ip[0], ip[1], ip[2], ip[3], ntohs(peer.sin_port));
+		tok_new_partner_locked();
 	}
 	LeaveCriticalSection(&peer_lock);
 }
@@ -398,13 +592,14 @@ int net_send_mod_to(const uint8_t ip[4], uint16_t port, const char *text)
 
 int net_send_mod(const char *text)
 {
-	char pkt[256];
-	int n = snprintf(pkt, sizeof(pkt), "\xff\xff\xff\xff%s", text);
-	if (n <= 0 || n >= (int)sizeof(pkt) || !real_sendto)
+	char pkt[256 + TOK_LEN];
+	int n = snprintf(pkt, 256, "\xff\xff\xff\xff%s", text);
+	if (n <= 0 || n >= 256 || !real_sendto)
 		return 0;
 	if (netwatch_send_paused())
 		return 1; // QA (mw2coop_netpause): as if sent
 	EnterCriticalSection(&peer_lock);
+	n = tok_append_locked(pkt, n);
 	// the game's own socket as it is now (the one the game sent its last out-of-band packet from) is the one its receiver listens with; the one noted at the join may be gone
 	SOCKET use = game_socket != INVALID_SOCKET ? game_socket : peer_socket;
 	int sent_n = use != INVALID_SOCKET && peer_socket != INVALID_SOCKET ? send_to(use, pkt, n, 0, (const struct sockaddr *)&peer, sizeof(peer)) : -2;
@@ -419,9 +614,12 @@ int net_send_mod_bin(const void *data, int len)
 {
 	if (len <= 4 || len > 1400 || !real_sendto)
 		return 0;
+	char pkt[1400 + TOK_LEN];
+	memcpy(pkt, data, len);
 	EnterCriticalSection(&peer_lock);
+	len = tok_append_locked(pkt, len);
 	SOCKET use = game_socket != INVALID_SOCKET ? game_socket : peer_socket;
-	int sent_n = use != INVALID_SOCKET && peer_socket != INVALID_SOCKET ? send_to(use, (const char *)data, len, 0, (const struct sockaddr *)&peer, sizeof(peer)) : -2;
+	int sent_n = use != INVALID_SOCKET && peer_socket != INVALID_SOCKET ? send_to(use, pkt, len, 0, (const struct sockaddr *)&peer, sizeof(peer)) : -2;
 	LeaveCriticalSection(&peer_lock);
 	return sent_n == len;
 }
@@ -491,6 +689,18 @@ static int is_session_packet(const char *buf, int len)
 	static const char ready[] = "\xff\xff\xff\xffmw2coop_ready";
 	static const char brief[] = "\xff\xff\xff\xffmw2coop_briefdone";
 	static const char cp[] = "\xff\xff\xff\xffmw2coop_cp ", retry[] = "\xff\xff\xff\xffmw2coop_retry "; // saves.c: the checkpoint each PC holds
+	static const char sv[] = "\xff\xff\xff\xffmw2coop_sv"; // saveshare.c: a checkpoint given to a partner who lacks it
+	if (len >= (int)sizeof(sv) - 1 && memcmp(buf, sv, sizeof(sv) - 1) == 0)
+		return 1;
+	static const char lnk[] = "\xff\xff\xff\xffmw2coop_lnk "; // the link's figures (link_on_packet)
+	if (len >= (int)sizeof(lnk) - 1 && memcmp(buf, lnk, sizeof(lnk) - 1) == 0)
+		return 1;
+	static const char cpok[] = "\xff\xff\xff\xffmw2coop_cpok "; // saves.c: the host has the client's checkpoint tag
+	if (len >= (int)sizeof(cpok) - 1 && memcmp(buf, cpok, sizeof(cpok) - 1) == 0)
+		return 1;
+	static const char ents[] = "\xff\xff\xff\xffmw2coop_ent"; // netwatch.c: mw2coop_ents (the client's entity values of the differing frame), mw2coop_entdiff (the host's answer)
+	if (len >= (int)sizeof(ents) - 1 && memcmp(buf, ents, sizeof(ents) - 1) == 0)
+		return 1;
 	return (len >= (int)sizeof(start_prefix) - 1 && memcmp(buf, start_prefix, sizeof(start_prefix) - 1) == 0) ||
 	       (len >= (int)sizeof(ready) - 1 && memcmp(buf, ready, sizeof(ready) - 1) == 0) ||
 	       (len >= (int)sizeof(brief) - 1 && memcmp(buf, brief, sizeof(brief) - 1) == 0) ||
@@ -527,6 +737,9 @@ static struct {
 } launch_copy; // the host: the settings packet the thread sends again
 static volatile LONG launch_copies_run;
 
+// Each copy ends with the session's token as it is when the copy goes (2026-12-23: the token was put on once, at the coopLaunch; a launch within a moment of
+// the join, before the partner had said his number, left every later copy without it, and the partner, who by then held this PC's, ignored them: seen in a
+// pair run, where the first copies had come in time. Had those been lost, his game would have started with settings of its own).
 static void settings_send_once(SOCKET s, const char *pkt, int n, const struct sockaddr *to, int tolen)
 {
 	static volatile LONG lose = -1; // QA: MW2COOP_QA_LOSESTART=<n>: the first n of these packets are lost
@@ -536,7 +749,14 @@ static void settings_send_once(SOCKET s, const char *pkt, int n, const struct so
 		log_printf("net: QA: the settings packet of the launch is lost");
 		return;
 	}
-	send_to(s, pkt, n, 0, to, tolen);
+	char out[512 + TOK_LEN];
+	if (n <= 0 || n > 512)
+		return;
+	memcpy(out, pkt, (size_t)n);
+	EnterCriticalSection(&peer_lock);
+	n = tok_append_locked(out, n);
+	LeaveCriticalSection(&peer_lock);
+	send_to(s, out, n, 0, to, tolen);
 }
 
 static DWORD WINAPI launch_copies_thread(LPVOID unused)
@@ -545,9 +765,15 @@ static DWORD WINAPI launch_copies_thread(LPVOID unused)
 	static const int after[] = {40, 80, 160, 320, 640, 800, 1000, 1200, 1400, 1400};
 	for (int i = 0; i < (int)(sizeof(after) / sizeof(after[0])); i++) {
 		Sleep(after[i]);
+		char data[512];
+		struct sockaddr_storage to;
 		EnterCriticalSection(&launch_lock);
-		settings_send_once(launch_copy.s, launch_copy.data, launch_copy.len, (const struct sockaddr *)&launch_copy.to, launch_copy.tolen);
+		const SOCKET s = launch_copy.s;
+		const int len = launch_copy.len, tolen = launch_copy.tolen;
+		memcpy(data, launch_copy.data, sizeof(data));
+		to = launch_copy.to;
 		LeaveCriticalSection(&launch_lock);
+		settings_send_once(s, data, len, (const struct sockaddr *)&to, tolen); // (it takes peer_lock: not under launch_lock)
 	}
 	InterlockedExchange(&launch_copies_run, 0);
 	return 0;
@@ -691,7 +917,7 @@ static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const
 		if (n > 0 && n < (int)sizeof(pkt) - 20)
 			n += snprintf(pkt + n, sizeof(pkt) - n, " launch=%08x", launch_id(buf, len));
 		log_packet("send", to, pkt, n);
-		settings_send(s, pkt, n, to, tolen);
+		settings_send(s, pkt, n, to, tolen); // (the session's token is put on each copy as it goes)
 	}
 	if (netwatch_send_paused() && to && to->sa_family == AF_INET && from_partner(to))
 		return len; // QA (mw2coop_netpause): as if sent
@@ -712,6 +938,18 @@ static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const
 	}
 	log_packet("send", to, buf, len);
 	hs_sent(buf, len, to);
+	// saves.c: the host's word about a failed mission (load the checkpoint, or restart the level) rides at the end of the restart command it belongs to
+	if (len > 8 && len <= 1400 && to && to->sa_family == AF_INET && *(const unsigned int *)buf == 0xffffffffu && buf[4] == 'R' && game_peek(RVA_PARTY_IS_HOST, 1) &&
+	    contains_word(buf, len, "coopRestart") && from_partner(to) && tok_partner_said()) { // (a partner whose mod says the token's hello takes the word off again)
+		const char word = saves_restart_word();
+		if (word) {
+			char pkt[1400 + RESTART_TAIL];
+			memcpy(pkt, buf, len);
+			memcpy(pkt + len, restart_mark, RESTART_TAIL - 1);
+			pkt[len + RESTART_TAIL - 1] = word;
+			return send_to(s, pkt, len + RESTART_TAIL, flags, to, tolen) == len + RESTART_TAIL ? len : SOCKET_ERROR;
+		}
+	}
 	return send_to(s, buf, len, flags, to, tolen);
 }
 
@@ -1009,6 +1247,64 @@ static DWORD WINAPI hold_drain_thread(LPVOID unused)
 	return 0;
 }
 
+// --- the link's figures, on both PCs (2026-12-22; CoD4 Enhanced sends its status line to the other PC, so that one player's report holds both sides) ---
+// "mw2coop_lnk ping <ms>" every 5 s while a partner is there, answered at once with "mw2coop_lnk pong <ms>": the round trip as the two games see it (each reads
+// its socket once a frame, so a frame of each PC is in it). "mw2coop_lnk stat <text>": the partner's lockstep line (lockstep.c), written into this PC's log.
+static volatile LONG rtt_last = -1, rtt_most = -1, rtt_count;
+static DWORD link_ping_at;
+static void link_tick(void)
+{
+	const DWORD now = GetTickCount();
+	if (now - link_ping_at < 5000 || !tok_partner_said()) // (an older mod does not know the packet)
+		return;
+	link_ping_at = now;
+	char text[48];
+	snprintf(text, sizeof(text), "mw2coop_lnk ping %lu", (unsigned long)now);
+	net_send_mod(text);
+}
+static int link_on_packet(const char *buf, int len)
+{
+	static const char tag[] = "\xff\xff\xff\xffmw2coop_lnk ";
+	if (len <= (int)sizeof(tag) - 1 || memcmp(buf, tag, sizeof(tag) - 1) != 0)
+		return 0;
+	char t[250] = "";
+	const int k = len - (int)(sizeof(tag) - 1);
+	memcpy(t, buf + sizeof(tag) - 1, k < 249 ? k : 249);
+	if (!strncmp(t, "ping ", 5)) {
+		char text[48];
+		snprintf(text, sizeof(text), "mw2coop_lnk pong %lu", strtoul(t + 5, NULL, 10));
+		net_send_mod(text);
+	} else if (!strncmp(t, "pong ", 5)) {
+		const DWORD ms = GetTickCount() - (DWORD)strtoul(t + 5, NULL, 10);
+		if (ms < 20000) {
+			InterlockedExchange(&rtt_last, (LONG)ms);
+			if ((LONG)ms > rtt_most)
+				InterlockedExchange(&rtt_most, (LONG)ms);
+			InterlockedIncrement(&rtt_count);
+		}
+	} else if (!strncmp(t, "stat ", 5)) {
+		for (char *p = t + 5; *p; p++) // (text of the partner's: letters, digits and the line's own signs only)
+			if ((unsigned char)*p < 0x20 || (unsigned char)*p > 0x7e)
+				*p = '?';
+		log_printf("lockstep: the partner's PC says: %s", t + 5);
+	}
+	return 1;
+}
+// lockstep.c: the round trip of the last 5 s and the longest since the last call (-1: not measured), and this PC's line for the partner's log
+void net_link_rtt(int *last, int *most)
+{
+	*last = (int)rtt_last;
+	*most = (int)InterlockedExchange(&rtt_most, -1);
+}
+void net_link_stat(const char *line)
+{
+	if (!tok_partner_said())
+		return;
+	char text[250];
+	snprintf(text, sizeof(text), "mw2coop_lnk stat %s", line);
+	net_send_mod(text);
+}
+
 // QA (MW2COOP_QA_UNREACHABLE=1): this copy is a PC whose router lets nothing in: a packet from another address straight to its socket is dropped
 // (127.0.0.1 and what comes through Steam pass; the known issue "joining over the internet", steamnet.c's fallback)
 static int qa_unreachable_drop(const struct sockaddr *from)
@@ -1059,6 +1355,13 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 			return SOCKET_ERROR;
 		}
 	}
+	// saves.c: the host's word at the end of its restart command, taken off before the guard and the game read the packet
+	int restart_word = 0;
+	if (r > 8 + RESTART_TAIL && *(const unsigned int *)buf == 0xffffffffu && buf[4] == 'R' && (buf[r - 1] == 'L' || buf[r - 1] == 'R') &&
+	    !memcmp(buf + r - RESTART_TAIL, restart_mark, RESTART_TAIL - 1) && contains_word(buf, r - RESTART_TAIL, "coopRestart")) {
+		restart_word = buf[r - 1];
+		r -= RESTART_TAIL;
+	}
 	if (r > 0 && settings_netguard()) {
 		// packets no co-op session sends and the game would act on (netguard.c): the game never sees them
 		EnterCriticalSection(&peer_lock);
@@ -1075,10 +1378,46 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 			return SOCKET_ERROR;
 		}
 	}
+	if (restart_word && from_partner(from) && !game_peek(RVA_PARTY_IS_HOST, 1)) // (the guard let the command through: it is the partner's)
+		saves_host_word((char)restart_word);
+	tok_tick();
+	link_tick();
+	if (r > 0 && tok_on_hello(buf, r, from)) {
+		WSASetLastError(WSAEWOULDBLOCK);
+		return SOCKET_ERROR;
+	}
 	if (r > 0) {
+		if (from && from_partner(from)) {
+			InterlockedExchangeAdd(&tr_down_bytes, r);
+			InterlockedIncrement(&tr_down_packets);
+		}
 		log_packet("recv", from, buf, r);
 		if (from && from->sa_family == AF_INET)
 			menus_join_packet((const uint8_t *)&((const struct sockaddr_in *)from)->sin_addr);
+		{ // the session's token: a session packet from the partner's IP that does not end with it is nobody's (the token is taken off for the handlers)
+			static const char mod[] = "\xff\xff\xff\xffmw2coop_", chat[] = "\xff\xff\xff\xffmw2coop_t", voice[] = "\xff\xff\xff\xffmw2coop_v";
+			if (r > (int)sizeof(mod) - 1 && memcmp(buf, mod, sizeof(mod) - 1) == 0 && from_partner(from)) {
+				const int tok = tok_take(buf, &r);
+				if (!tok_trusted(tok) && (is_session_packet(buf, r) || (r > (int)sizeof(chat) - 1 && memcmp(buf, chat, sizeof(chat) - 1) == 0) ||
+							  (r > (int)sizeof(voice) - 1 && memcmp(buf, voice, sizeof(voice) - 1) == 0))) {
+					static volatile LONG other; // (the first five of each kind are logged, then every 200th)
+					const LONG n = InterlockedIncrement(&tok_ignored), k = tok < 0 ? InterlockedIncrement(&other) : n - other;
+					if (k <= 5 || n % 200 == 0) {
+						char kind[16] = "";
+						for (int i = 0; i < 15 && (int)sizeof(mod) - 1 + i < r; i++) {
+							const char c = buf[sizeof(mod) - 1 + i];
+							if (!((c >= 'a' && c <= 'z') || c == '_'))
+								break;
+							kind[i] = c;
+						}
+						log_printf("net: a packet of the mod's (%s) from the partner's address %s was ignored (%ld so far)", kind,
+							   tok < 0 ? "with another session's token" : "without this session's token", n);
+					}
+					WSASetLastError(WSAEWOULDBLOCK);
+					return SOCKET_ERROR;
+				}
+			}
+		}
 		if (from_partner(from)) {
 			static const char chat[] = "\xff\xff\xff\xffmw2coop_t";
 			if (r > (int)sizeof(chat) - 1 && memcmp(buf, chat, sizeof(chat) - 1) == 0) { // (chat.c: a chat line)
@@ -1145,7 +1484,8 @@ static int recv_filtered(SOCKET s, char *buf, int len, int flags, struct sockadd
 					nick_on_packet(t);
 				} else if (r >= (int)sizeof(start_prefix) - 1 && memcmp(buf, start_prefix, sizeof(start_prefix) - 1) == 0) {
 					settings_on_packet(buf, r);
-				} else if (!report_on_packet(buf, r) && !saves_on_packet(buf, r))
+				} else if (!link_on_packet(buf, r) && !saveshare_on_packet(buf, r) && !netwatch_on_ents_packet(buf, r) && !report_on_packet(buf, r) &&
+					   !saves_on_packet(buf, r))
 					menus_on_packet(buf, r);
 			} else if (InterlockedIncrement(&ignored_packets) <= 5)
 				log_printf("net: a start or ready packet from an address that is not the partner's was ignored");

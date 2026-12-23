@@ -50,6 +50,8 @@ int progress_chosen(char *map, int map_size, char *start, int start_size);
 // the newest save: mission and start point; 0 if none
 int progress_last(char *map, int map_size, char *start, int start_size);
 // Snapshots (the game's own checkpoint of a playthrough, saves.c): each PC notes its copy's tag under the session's key (host: also in the playthrough's save)
+// the build a checkpoint made now loads in ("<version> <content>", without the looks add-on's part)
+void progress_build_stamp(char *out, int size);
 void progress_snapshot_note(const char *key, const char *tag, const char *extra, int host); // extra: lines kept after the tag (saves.c: dvars)
 // The lines after the tag (what progress_snapshot_note was given as extra); their length
 int progress_snapshot_extra(const char *key, char *out, int size);
