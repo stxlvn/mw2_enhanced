@@ -89,7 +89,13 @@ prefix_busy() {
 	return 1
 }
 if prefix_busy; then
-	die "the game is still running: quit it, wait a few seconds and try again" "игра ещё запущена: закройте её, подождите несколько секунд и повторите"
+	say "Waiting for the game to close ..." "Жду, пока игра закроется ..."
+	i=0
+	while prefix_busy; do # (Proton's own programs go some seconds after the game)
+		i=$((i + 1))
+		[ $i -le 15 ] || die "the game is still running: quit it and try again" "игра ещё запущена: закройте её и повторите"
+		sleep 1
+	done
 fi
 
 # ---- the line in the prefix's registry

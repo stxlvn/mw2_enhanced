@@ -18,20 +18,21 @@ cp "$STUB" "$GAME/iw4sp.exe"
 export WINEDEBUG=${WINEDEBUG:--all}
 if [ "$RUNNER" = wine ]; then
 	export WINEPREFIX=$PFX
-	SERVER=wineserver
-	launch() { ( cd "$GAME" && wine "$@" ); }
+	SERVER=$(command -v wineserver || find /usr/lib /usr/lib64 -name 'wineserver*' -path '*wine*' \( -type f -o -type l \) 2>/dev/null | sort | head -n 1)
+	launch() { ( cd "$GAME" && timeout 90 wine "$@" ); }
 else
 	# as Steam starts it, without the container: Proton's own script makes the prefix and sets WINEDLLOVERRIDES for its own DLLs
 	mkdir -p "$T/steam"
 	export STEAM_COMPAT_DATA_PATH=$DATA STEAM_COMPAT_CLIENT_INSTALL_PATH=$T/steam SteamAppId=10180 SteamGameId=10180 UMU_ID=0
 	SERVER=$(ls "$RUNNER"/files/bin/wineserver "$RUNNER"/dist/bin/wineserver 2>/dev/null | head -n 1)
-	launch() { ( cd "$GAME" && python3 "$RUNNER/proton" waitforexitandrun "$@" ); }
+	launch() { ( cd "$GAME" && timeout 90 python3 "$RUNNER/proton" waitforexitandrun "$@" ); }
 fi
 settle() { WINEPREFIX=$PFX timeout 40 "$SERVER" -w || { echo "(${SECONDS} s: programs of the prefix still run after 40 s)"; ps -eo pid,etimes,args | grep -i '\.exe' | grep -v grep | cut -c1-150; }; } # until the prefix's last program has ended and its registry is written
 has() { grep -q -E "$1" "$GAME/$2" 2>/dev/null; }
 env_launch() { WINEDLLOVERRIDES="winmm=n,b" launch "$@"; }
 stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "(exit $?)"; tail -n 20 "$T/run.txt"; }; echo "(${SECONDS} s: the stand-in is back)"; settle; echo "(${SECONDS} s: the prefix is still)"; }
 
+echo "wineserver: $SERVER"; [ -x "$SERVER" ] || { echo "no wineserver"; exit 1; }
 echo "== $(basename "$STUB"), $(basename "$RUNNER"): the mod's files alone, nothing switched on"
 python3 -I -m zipfile -e "$ZIP" "$GAME"
 stub launch
@@ -57,12 +58,12 @@ check "the restart helper starts the program again" has '^winmm mod' again.txt
 echo "   log:"; grep -E 'wine:|proxy:|main' "$GAME/mw2coop/mw2coop.log" | cut -c1-200 | head -n 8 | sed 's/^/   /'
 
 echo "== while a program of the prefix runs"
-( launch "$GAME/iw4sp.exe" -hold 9000 > /dev/null 2>&1 & ) ; sleep 5
+( launch "$GAME/iw4sp.exe" -hold 40000 > /dev/null 2>&1 & ) ; sleep 5
 check "the script refuses (Wine would write its registry over)" no sh content/release/mw2coop-linux.sh --game "$GAME" --setup
 mkdir -p "$T/moved/steamapps/common" "$T/moved/steamapps/compatdata/10180"
 ln -s "$GAME" "$T/moved/steamapps/common/game"; ln -s "$PFX" "$T/moved/steamapps/compatdata/10180/pfx"
 check "... also when the prefix is reached through a link" no sh content/release/mw2coop-linux.sh --game "$T/moved/steamapps/common/game" --setup
-sleep 5; settle
+timeout 20 env WINEPREFIX="$PFX" "$SERVER" -k || true; settle
 
 echo "== switched off by the script, then on by the launch option"
 cp "$GAME/winmm.dll" "$T/winmm.dll"

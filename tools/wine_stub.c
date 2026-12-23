@@ -61,12 +61,12 @@ int main(int argc, char **argv)
 		Sleep((DWORD)atoi(argv[2]));
 		return 0;
 	}
-	FILE *f = fopen(in_dir(argc > 1 ? "again.txt" : "stub.txt"), "w");
+	FILE *f = fopen(in_dir(argc > 1 ? "again.txt" : "stub.txt"), "wb");
 	if (!f)
 		return 1;
-	char from[MAX_PATH] = "?", text[256], home[MAX_PATH], name[128];
-	GetModuleFileNameA(GetModuleHandleA("winmm.dll"), from, sizeof(from));
-	fprintf(f, "winmm %s\ntime %lu\n", lstrcmpiA(from, in_dir("winmm.dll")) ? "system" : "mod", (unsigned long)step);
+	char text[256], home[MAX_PATH], name[128];
+	// (by an export only the mod's has: Wine gives its own winmm.dll the path of the file it found next to the program, the mod's)
+	fprintf(f, "winmm %s\ntime %lu\n", GetProcAddress(GetModuleHandleA("winmm.dll"), "mw2coop_relaunch") ? "mod" : "system", (unsigned long)step);
 	if (argc > 1) {
 		fclose(f);
 		return 0;
