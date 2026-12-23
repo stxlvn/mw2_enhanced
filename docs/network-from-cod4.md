@@ -36,6 +36,23 @@ checkpoint name (`mw2coop_cp <tag>`) is repeated until the host answers `mw2coop
 Check: `tools/resync_check.py`, on a pair where the games are put apart on purpose (`mw2coop_netqa_desync`) and the partner ignores every retry and resync
 packet (`MW2COOP_QA_DROPRETRY=1`). Mutant `MW2COOP_QA_NORIDE=1` (the host leaves the word out).
 
+## A checkpoint that leads to the failure: only within 3 s of the load (`src/saves.c`, `DOOM_AFTER_MS`)
+
+MW2's rule since 2026-11-18: the second failure at the same game time after loading the same checkpoint restarts the level at its start point (Just Like
+Old Times: a checkpoint taken a moment before the failure was loaded twelve times in a row). CoD4 Enhanced carried the rule over and found what it
+catches by mistake: a timer of the level's that is already running in the checkpoint fails the mission at the same game time on every try as well, and
+those tries are the players' own (Mile High Club's hostage timer there). Here: Contingency's timed run to the submarine takes three checkpoints on the
+way (`base_autosave_logic`, with 40 to 90 s left), so two late runs from one of them restarted the level.
+
+Now the rule holds only when the failure comes within 3 s of the load. The 3 s are counted from the level time the load brought back (read after
+`G_LoadGame`), not from the checkpoint's tag: the tag is the commit's time, a save holds the moment it was begun (6150 against 6200 in the test). The
+failure's time is that of the script's request, which after a death comes 1.7 s later than the death.
+
+Checks (network pairs, 2026-12-23): scenario `timercp` commits a checkpoint with a thread in it that fails the mission 6 s later, twice: the checkpoint
+must be loaded both times (the host's log: `the mission failed again at the same moment (game time 12100), but 5950 ms after checkpoint ... was loaded: a
+timer of the level's, not the checkpoint: it is loaded again`). Mutant `MW2COOP_QA_NODOOMBOUND=1` (the rule before): the level restarts and the scenario
+fails. Scenario `doomedcp` (the failure 2 s after the checkpoint, every time) must still restart the level (`1950 ms after checkpoint ... was loaded`).
+
 ## A desync report names what differed (`src/netwatch.c`)
 
 Before: the first report gave the level time; what differed was found only by turning the recorder on and playing again.

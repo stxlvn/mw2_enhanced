@@ -163,7 +163,14 @@ static char own_tag[64], partner_tag[64], host_decision[16];
 // taken a moment after the hit and before the failure; every load of it exploded again, and the mod loaded it again 3 s later: twelve times until the run ended). Such a
 // replay fails at the same game time each time; a player who dies again in a hard fight after a load does not. The second load of the same checkpoint whose failure came at
 // the same game time restarts the level at its start point instead (as with no checkpoint).
-static int restart_req_time, last_load_req_time;
+// Only when that failure comes within 3 s of the load (2026-12-23, from CoD4 Enhanced, which found it in Mile High Club's hostage timer): a timer of the
+// level's that is already running in the checkpoint fails the mission at the same game time on every try as well, and those tries are the players' own.
+// Contingency takes three checkpoints on the timed run to the submarine (with 40 to 90 s left), and two runs that came too late would have started the
+// level again. The 3 s are counted from the level time the load brought back (g_load_hook), not from the checkpoint's tag: the tag is the commit's time,
+// a save holds the moment it was begun. The failure's time is that of the script's request, which after a death comes 1.7 s later than the death.
+// QA: MW2COOP_QA_NODOOMBOUND=1 is the rule before (any time after the load); scenarios doomedcp (2 s: the level restarts) and timercp (6 s: it does not).
+#define DOOM_AFTER_MS 3000
+static int restart_req_time, last_load_req_time, loaded_at_time;
 static char last_load_tag[64];
 void saves_note_restart_request(int game_time)
 {
@@ -422,11 +429,21 @@ static void fast_restart_cmd(void)
 		return;
 	}
 	const int network = *(base + XR(RVA_COOP_FLAG)) && !native_split_active();
-	const int doomed = restart_req_time && last_load_req_time && abs(restart_req_time - last_load_req_time) < 300 && !strcmp(last_load_tag, own_tag) &&
-			   (!network || game_peek(RVA_PARTY_IS_HOST, 1));
+	const int again = restart_req_time && last_load_req_time && abs(restart_req_time - last_load_req_time) < 300 && !strcmp(last_load_tag, own_tag) &&
+			  (!network || game_peek(RVA_PARTY_IS_HOST, 1));
+	// (no load since the failure before: the level has no checkpoint in memory and restarted, and it does so again below either way)
+	const int since_load = loaded_at_time > 0 && restart_req_time >= loaded_at_time ? restart_req_time - loaded_at_time : -1;
+	static int no_bound = -1;
+	if (no_bound < 0)
+		no_bound = GetEnvironmentVariableA("MW2COOP_QA_NODOOMBOUND", NULL, 0) != 0;
+	const int doomed = again && (since_load < 0 || since_load <= DOOM_AFTER_MS || no_bound);
+	if (again && !doomed)
+		log_printf("saves: the mission failed again at the same moment (game time %d), but %d ms after checkpoint %s was loaded: a timer of the level's, not the "
+			   "checkpoint: it is loaded again", restart_req_time, since_load, own_tag[0] ? own_tag : "(no tag)");
 	if (doomed) {
-		log_printf("saves: the mission failed again at the same moment (game time %d) after loading checkpoint %s: the checkpoint leads to the failure, the level restarts "
-			   "at its start point", restart_req_time, own_tag[0] ? own_tag : "(no tag)");
+		log_printf("saves: the mission failed again at the same moment (game time %d, %d ms after checkpoint %s was loaded): the checkpoint leads to the failure, the "
+			   "level restarts at its start point%s", restart_req_time, since_load, own_tag[0] ? own_tag : "(no tag)",
+			   no_bound && since_load > DOOM_AFTER_MS ? " (QA: at any time after the load)" : "");
 		last_load_req_time = 0;
 		restart_req_time = 0;
 		if (network) {
@@ -440,6 +457,7 @@ static void fast_restart_cmd(void)
 	last_load_req_time = restart_req_time;
 	lstrcpynA(last_load_tag, own_tag, sizeof(last_load_tag));
 	restart_req_time = 0;
+	loaded_at_time = 0; // (the load that follows sets it)
 	if (network && game_peek(RVA_PARTY_IS_HOST, 1)) {
 		const int same = !partner_tag[0] || strcmp(partner_tag, own_tag) == 0;
 		send_thrice(same ? "mw2coop_retry load" : "mw2coop_retry restart");
@@ -749,6 +767,8 @@ static void LOAD_CC g_load_hook(void *f)
 		trace_begin('r', "G_LoadGame");
 #endif
 	g_load_orig(f);
+	loaded_at_time = *(const int *)(base + XR(RVA_LEVEL_TIME)); // the level time the save was begun at: the level goes on from here
+	log_printf("saves: the level goes on from level time %d", loaded_at_time);
 	const int continued = loading_key[0] != 0;
 	loading_key[0] = 0; // (the load went through; an error of the game's ends it before this line)
 #ifdef _WIN64

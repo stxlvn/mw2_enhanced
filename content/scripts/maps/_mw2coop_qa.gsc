@@ -468,6 +468,9 @@ main()
 		case "doomedcp":
 			doomedcp();
 			break;
+		case "timercp":
+			timercp();
+			break;
 		case "weapdrop":
 			weapdrop();
 			break;
@@ -2770,6 +2773,45 @@ doomedcp_fail()
 {
 	wait 2;
 	SetDvar( "ui_deadquote", "QA: the checkpoint's own failure" );
+	level thread maps\_mw2coop::mission_failed();
+}
+
+// A timer of the level's that is already running in the checkpoint (Contingency takes checkpoints on its timed run to the submarine). It fails the mission at the
+// same game time on every try too, but the tries are the players' own: the checkpoint must be loaded each time (src/saves.c: only a failure within 3 s of the load
+// is the checkpoint's). The checkpoint is committed with a thread in it that fails the mission 6 s later, twice (a dvar counts: it is no part of the save); the
+// third time it lets the level go on. PASS when the checkpoint was loaded both times; a level that restarts runs this again and fails.
+timercp()
+{
+	check( level.players.size == 2 && isdefined( level.player2 ), "two players (" + level.players.size + ")" );
+	if ( GetDvar( "mw2coop_qa_phase" ) == "timer" )
+	{
+		SetDvar( "mw2coop_qa_phase", "timer_done" );
+		check( false, "the checkpoint was loaded again after a failure 6 s after the load (the level restarted at its start point after " + GetDvar( "mw2coop_qa_fails" ) + " failures)" );
+		report( "timercp: done" );
+		return;
+	}
+	wait 4;
+	SetDvar( "mw2coop_qa_phase", "timer" );
+	SetDvar( "mw2coop_qa_fails", "0" );
+	level thread timercp_fail();
+	wait 0.05;
+	saveId = SaveGameNoCommit( "qatimer", maps\_autosave::getDescription() );
+	wait 0.05;
+	CommitSave( saveId );
+	report( "timercp: checkpoint committed at game time " + GetTime() + " with a thread that fails the mission 6 s later, twice" );
+	wait 14;	// (this thread is in the save too: after each load it waits on from here)
+	check( GetDvarInt( "mw2coop_qa_fails" ) == 2, "the mission failed twice and the checkpoint was loaded each time (" + GetDvar( "mw2coop_qa_fails" ) + " failures)" );
+	report( "timercp: done" );
+}
+
+timercp_fail()
+{
+	wait 6;
+	n = GetDvarInt( "mw2coop_qa_fails" );
+	if ( n >= 2 )
+		return;
+	SetDvar( "mw2coop_qa_fails", n + 1 );
+	SetDvar( "ui_deadquote", "QA: the level's timer ran out (" + ( n + 1 ) + ")" );
 	level thread maps\_mw2coop::mission_failed();
 }
 
