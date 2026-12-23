@@ -117,11 +117,18 @@ check "a damaged archive: an error" no run "$H" --zip "$T/bad.zip"; check "... a
 
 if [ "${MW2COOP_TEST_NET:-0}" = 1 ]; then
 	echo "== the newest release from GitHub"
-	for m in "$A64" "$A32"; do
-		H=$T/net$m; H=$(printf %s "$H" | tr -d '\\'); steam "$H" .local/share/Steam "$H/.local/share/Steam" "$m"; prefix "$WITHOUT"
-		run "$H" || cat "$T/out"
+	mkdir "$T/limit" "$T/down" # two stand-ins for curl: GitHub's API refuses (60 questions an hour for one address), and no answer at all
+	printf '#!/bin/sh\ncase "$*" in *api.github.com*) echo "asked" >> "%s"; exit 22 ;; esac\nexec "%s" "$@"\n' "$T/refused" "$(command -v curl)" > "$T/limit/curl"
+	printf '#!/bin/sh\nexit 6\n' > "$T/down/curl"; chmod +x "$T/limit/curl" "$T/down/curl"
+	newest() { # newest <name> <machine> <folder put before PATH>
+		H=$T/net$1; steam "$H" .local/share/Steam "$H/.local/share/Steam" "$2"; prefix "$WITHOUT"
+		( PATH=$3:$PATH; run "$H" ) || { cat "$T/out"; return 1; }
 		sed 's/^/   /' "$T/out" | grep -i "downloading\|sha-256\|installed"
-		check "installed, SHA-256 checked" test -f "$GAME/mw2coop/release.txt"
-	done
+		test -f "$GAME/mw2coop/release.txt"
+	}
+	check "64 bits: installed, SHA-256 checked" newest 64 "$A64" /nowhere
+	check "32 bits, the API refuses: installed from the release's page, SHA-256 checked" newest 32 "$A32" "$T/limit"
+	check "... and the API was asked first" test -s "$T/refused"
+	check "no network: an error" no newest none "$A64" "$T/down"; check "... that says so" grep -q "GitHub does not answer" "$T/out"
 fi
 if [ "$FAILS" = 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL ($FAILS)"; exit 1; fi

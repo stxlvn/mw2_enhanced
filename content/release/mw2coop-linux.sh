@@ -199,17 +199,31 @@ fetch() { # fetch <address> <file>
 		die "neither curl nor wget is installed" "не установлены ни curl, ни wget"
 	fi
 }
-if [ -z "$ZIP" ]; then
-	fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/release.json" ||
-		die "GitHub does not answer: check the network, or give a downloaded archive with --zip" "GitHub не отвечает: проверьте сеть или укажите скачанный архив ключом --zip"
-	# (the answer comes in one line or in many: one "key":"value" a line first)
-	tr ',{}' '\n\n\n' < "$TMP/release.json" | sed 's/^[[:space:]]*//; s/^\("[a-z_]*"\)[[:space:]]*:[[:space:]]*/\1:/' > "$TMP/release.txt"
-	tag=$(sed -n 's/^"tag_name":"\([A-Za-z0-9._-]*\)".*/\1/p' "$TMP/release.txt" | head -n 1)
-	[ -n "$tag" ] || die "GitHub's answer has no release in it" "в ответе GitHub нет релиза"
+# asks GitHub for the newest release: sets tag, name (its archive for this game) and want (the archive's SHA-256)
+newest() {
+	tag= want=
+	if fetch "https://api.github.com/repos/$REPO/releases/latest" "$TMP/release.json" 2>/dev/null; then
+		# (the answer comes in one line or in many: one "key":"value" a line first)
+		tr ',{}' '\n\n\n' < "$TMP/release.json" | sed 's/^[[:space:]]*//; s/^\("[a-z_]*"\)[[:space:]]*:[[:space:]]*/\1:/' > "$TMP/release.txt"
+		tag=$(sed -n 's/^"tag_name":"\([A-Za-z0-9._-]*\)".*/\1/p' "$TMP/release.txt" | head -n 1)
+		name=mw2coop-$tag$SUFFIX.zip
+		want=$(awk -v name="$name" '
+			/^"name":/ { on = $0 == "\"name\":\"" name "\"" }
+			on && /^"digest":"sha256:/ { sub(/.*sha256:/, ""); sub(/".*/, ""); print; exit }' "$TMP/release.txt")
+	fi
+	[ -z "$tag" ] || return 0
+	# that service answers 60 times an hour for one address, which many players may share (a provider's, a VPN's): then the release's own page, which has the same
+	fetch "https://github.com/$REPO/releases/latest" "$TMP/page" || return 1
+	tag=$(tr '"' '\n' < "$TMP/page" | sed -n 's|.*/releases/expanded_assets/\([A-Za-z0-9._-]*\)$|\1|p' | head -n 1)
+	[ -n "$tag" ] || return 1
 	name=mw2coop-$tag$SUFFIX.zip
-	want=$(awk -v name="$name" '
-		/^"name":/ { on = $0 == "\"name\":\"" name "\"" }
-		on && /^"digest":"sha256:/ { sub(/.*sha256:/, ""); sub(/".*/, ""); print; exit }' "$TMP/release.txt")
+	fetch "https://github.com/$REPO/releases/expanded_assets/$tag" "$TMP/page" || return 1
+	want=$(tr '"<>' '\n\n\n' < "$TMP/page" | awk -v path="/releases/download/$tag/$name" '
+		/\/releases\/download\// { on = substr($0, length($0) - length(path) + 1) == path }
+		on && match($0, /sha256:[0-9a-f]+/) { print substr($0, RSTART + 7, RLENGTH - 7); exit }')
+}
+if [ -z "$ZIP" ]; then
+	newest || die "GitHub does not answer: check the network, or give a downloaded archive with --zip" "GitHub не отвечает: проверьте сеть или укажите скачанный архив ключом --zip"
 	[ ${#want} -eq 64 ] || die "the release $tag has no archive $name with a checksum" "в релизе $tag нет архива $name с контрольной суммой"
 	say "Downloading $name ..." "Скачиваю $name ..."
 	ZIP=$TMP/$name
