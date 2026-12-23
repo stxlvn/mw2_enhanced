@@ -33,10 +33,11 @@ env:
   PROTON_SHA256: "84f8a906b3bf0597489050ddc709f205ba13668debeb412e26c921675b877f9f"
 
 jobs:
-  linux:
+  build:
+    name: Build, and the install script
     if: github.repository == 'stxlvn/mw2_enhanced'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - name: Check out
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -46,40 +47,72 @@ jobs:
           ls -l "$(command -v sh)" | sed 's/.*sh -> /sh is /'
           MW2COOP_TEST_NET=1 sh tools/test_linux_install.sh
 
-      - name: Fetch llvm-mingw, Proton (both pinned) and Wine
+      - name: Install llvm-mingw (pinned)
         run: |
           name="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-ubuntu-22.04-x86_64"
-          ( curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${name}.tar.xz"
-            echo "${LLVM_MINGW_SHA256}  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c -
-            tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP" ) &
-          mingw=$!
-          ( curl -fsSL -o "$RUNNER_TEMP/proton.tar.gz" "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/${PROTON}/${PROTON}-x86_64.tar.gz"
-            echo "${PROTON_SHA256}  $RUNNER_TEMP/proton.tar.gz" | sha256sum -c -
-            mkdir "$RUNNER_TEMP/proton" && tar -xzf "$RUNNER_TEMP/proton.tar.gz" -C "$RUNNER_TEMP/proton" --strip-components=1 ) &
-          proton=$!
-          sudo dpkg --add-architecture i386
-          sudo apt-get update -q > /dev/null
-          sudo apt-get install -q -y --no-install-recommends wine wine64 wine32:i386 > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/apt.log"; exit 1; }
-          wait $mingw && wait $proton
-          wine --version; cat "$RUNNER_TEMP/proton/version"
+          curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.tar.xz" "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${name}.tar.xz"
+          echo "${LLVM_MINGW_SHA256}  $RUNNER_TEMP/llvm-mingw.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/llvm-mingw.tar.xz" -C "$RUNNER_TEMP"
           echo "LLVM_MINGW=$RUNNER_TEMP/${name}" >> "$GITHUB_ENV"
 
-      - name: Build both archives
+      - name: Build both archives and the stand-in program
         run: |
           sh tools/make_release.sh linuxtest > "$RUNNER_TEMP/b64.txt" 2>&1 & a=$!
           sh tools/make_release.sh linuxtest x86 > "$RUNNER_TEMP/b32.txt" 2>&1 & b=$!
           wait $a || { tail -n 40 "$RUNNER_TEMP/b64.txt"; exit 1; }
           wait $b || { tail -n 40 "$RUNNER_TEMP/b32.txt"; exit 1; }
           tail -qn 2 "$RUNNER_TEMP/b64.txt" "$RUNNER_TEMP/b32.txt"
-
-      - name: The mod under Wine and Proton, 64 and 32 bits
-        run: |
-          fail=0
-          for run in "x86_64 dist/mw2coop-linuxtest.zip wine" "i686 dist/mw2coop-linuxtest-x86.zip wine" \
-            "x86_64 dist/mw2coop-linuxtest.zip $RUNNER_TEMP/proton" "i686 dist/mw2coop-linuxtest-x86.zip $RUNNER_TEMP/proton"; do
-            timeout 420 bash tools/wine_test.sh $run > "$RUNNER_TEMP/$(echo $run | tr -c 'a-zA-Z0-9\n' _).out" 2>&1 &
+          mkdir linuxtest
+          for arch in x86_64 i686; do
+            "$LLVM_MINGW/bin/$arch-w64-mingw32-clang" -O2 -Isrc -o linuxtest/stub-$arch.exe tools/wine_stub.c src/wine.c -lwinmm -lwinhttp
           done
-          for job in $(jobs -p); do wait $job || fail=1; done
-          for f in "$RUNNER_TEMP"/*.out; do echo "::group::$(basename "$f")"; cat "$f"; echo "::endgroup::"; done
-          grep -h '^FAIL\|^RESULT\|^== .*alone' "$RUNNER_TEMP"/*.out
-          exit $fail
+          cp dist/mw2coop-linuxtest.zip linuxtest/mod-x86_64.zip
+          cp dist/mw2coop-linuxtest-x86.zip linuxtest/mod-i686.zip
+
+      - name: Hand them to the test jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linuxtest
+          path: linuxtest
+          retention-days: 3
+
+  run:
+    name: ${{ matrix.runner }} ${{ matrix.arch }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [wine, proton]
+        arch: [x86_64, i686]
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linuxtest
+          path: linuxtest
+
+      - name: Install Ubuntu's Wine
+        if: matrix.runner == 'wine'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -q -y --no-install-recommends wine wine64 wine32:i386 > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/apt.log"; exit 1; }
+          wine --version
+          echo "RUN=wine" >> "$GITHUB_ENV"
+
+      - name: Fetch Proton (pinned)
+        if: matrix.runner == 'proton'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/proton.tar.gz" "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/${PROTON}/${PROTON}-x86_64.tar.gz"
+          echo "${PROTON_SHA256}  $RUNNER_TEMP/proton.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/proton" && tar -xzf "$RUNNER_TEMP/proton.tar.gz" -C "$RUNNER_TEMP/proton" --strip-components=1
+          cat "$RUNNER_TEMP/proton/version"
+          echo "RUN=$RUNNER_TEMP/proton" >> "$GITHUB_ENV"
+
+      - name: The mod in the stand-in program
+        run: timeout 480 bash tools/wine_test.sh linuxtest/stub-${{ matrix.arch }}.exe linuxtest/mod-${{ matrix.arch }}.zip "$RUN"

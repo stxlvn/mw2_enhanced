@@ -1,13 +1,12 @@
 #!/bin/bash
 # The mod's winmm.dll under a real Wine or Proton, without the game: does it get into a program named iw4sp.exe (tools/wine_stub.c), and does the line that
 # content/release/mw2coop-linux.sh writes make the difference? Linux only (.github/workflows/linux.yml runs it); about a minute.
-#   tools/wine_test.sh <x86_64|i686> <archive of the mod> wine
-#   tools/wine_test.sh <x86_64|i686> <archive of the mod> <folder of a Proton>
+#   tools/wine_test.sh <the stand-in's exe> <archive of the mod> wine
+#   tools/wine_test.sh <the stand-in's exe> <archive of the mod> <folder of a Proton>
 # NOT checked here: the game itself. It needs a PC with Linux, a graphics card and the game.
 set -eu
 cd "$(dirname "$0")/.."
-ARCH=$1 ZIP=$(realpath "$2") RUNNER=$3
-LLVM_MINGW=${LLVM_MINGW:?the llvm-mingw folder}
+STUB=$1 ZIP=$(realpath "$2") RUNNER=$3
 T=$(mktemp -d); trap 'rm -rf "$T" || true' EXIT
 FAILS=0
 check() { what=$1; shift; if "$@"; then echo "PASS: $what"; else echo "FAIL: $what"; FAILS=$((FAILS + 1)); fi; }
@@ -15,7 +14,7 @@ no() { if "$@"; then return 1; else return 0; fi; }
 
 DATA=$T/steamapps/compatdata/10180; PFX=$DATA/pfx; GAME="$T/steamapps/common/Call of Duty Modern Warfare 2"
 mkdir -p "$DATA" "$GAME"
-"$LLVM_MINGW/bin/$ARCH-w64-mingw32-clang" -O2 -Isrc -o "$GAME/iw4sp.exe" tools/wine_stub.c src/wine.c -lwinmm -lwinhttp
+cp "$STUB" "$GAME/iw4sp.exe"
 export WINEDEBUG=${WINEDEBUG:--all}
 if [ "$RUNNER" = wine ]; then
 	export WINEPREFIX=$PFX
@@ -28,12 +27,12 @@ else
 	SERVER=$(ls "$RUNNER"/files/bin/wineserver "$RUNNER"/dist/bin/wineserver 2>/dev/null | head -n 1)
 	launch() { ( cd "$GAME" && python3 "$RUNNER/proton" waitforexitandrun "$@" ); }
 fi
-settle() { WINEPREFIX=$PFX timeout 60 "$SERVER" -w || true; } # until the prefix's last program has ended and its registry is written
+settle() { WINEPREFIX=$PFX timeout 40 "$SERVER" -w || { echo "(${SECONDS} s: programs of the prefix still run after 40 s)"; ps -eo pid,etimes,args | grep -i '\.exe' | grep -v grep | cut -c1-150; }; } # until the prefix's last program has ended and its registry is written
 has() { grep -q -E "$1" "$GAME/$2" 2>/dev/null; }
 env_launch() { WINEDLLOVERRIDES="winmm=n,b" launch "$@"; }
-stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "(exit $?)"; tail -n 20 "$T/run.txt"; }; settle; }
+stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "(exit $?)"; tail -n 20 "$T/run.txt"; }; echo "(${SECONDS} s: the stand-in is back)"; settle; echo "(${SECONDS} s: the prefix is still)"; }
 
-echo "== $ARCH, $(basename "$RUNNER"): the mod's files alone, nothing switched on"
+echo "== $(basename "$STUB"), $(basename "$RUNNER"): the mod's files alone, nothing switched on"
 python3 -I -m zipfile -e "$ZIP" "$GAME"
 stub launch
 check "the stand-in ran" has '^helper 1' stub.txt
