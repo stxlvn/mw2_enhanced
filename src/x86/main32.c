@@ -474,6 +474,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	if (!proxy_host_is_game()) // not the single-player game (the multiplayer iw4mp.exe, IW4x's iw4x.exe, a tool): only the system's winmm calls passed through (proxy.c)
 		return proxy_init() ? TRUE : FALSE;
 	log_open();
+	detect_iw4x_process(); // (first: the client keeps the player's settings in a file of its own)
 	console_com_maxfps_capture_config(); // snapshot before the engine can rewrite config.cfg
 	settings_load(); // before the game registers net_port
 	enhopts_intro_first_start(); // before the game runs players\config.cfg: its intro off, once (owner, 2026-12-08)
@@ -481,7 +482,6 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 	GetLocalTime(&day);
 	log_printf("main32: %04d-%02d-%02d, 32-bit proxy attached, pid %lu", day.wYear, day.wMonth, day.wDay,
 		   GetCurrentProcessId());
-	detect_iw4x_process();
 	native_light_cache_early(); // the model light cache sized for two views, before the game configures its renderer
 	looks_early(); // the looks add-on (mw2coop\looks\): a larger zone memory and asset table, before the game makes them (src/looks.c)
 	shadowq_early(); // [display] shadowmap: the sun shadow map's size, before the renderer makes it (src/shadowq.c)

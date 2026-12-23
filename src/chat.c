@@ -587,11 +587,7 @@ void chat_menu_tick(void)
 		return;
 	done = 1;
 	char path[MAX_PATH];
-	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-	while (n > 0 && path[n - 1] != '\\')
-		n--;
-	path[n] = 0;
-	lstrcatA(path, "players\\config.cfg");
+	settings_game_config(path, sizeof(path));
 	FILE *f = fopen(path, "rb");
 	char text[256], want[40];
 	int bound = 0, taken = 0;

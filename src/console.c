@@ -19,6 +19,7 @@
 #include "game.h"
 #include "log.h"
 #include "native.h"
+#include "settings.h"
 #include "shot.h"
 #include "localize.h"
 #include "ctexts.h"
@@ -9472,16 +9473,8 @@ static int console_parse_com_maxfps_line(char *line, int *value)
 static int console_read_saved_com_maxfps(int *value)
 {
 	char path[MAX_PATH];
-	DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
-	if (!n || n >= sizeof(path))
+	if (!settings_game_config(path, sizeof(path)))
 		return 0;
-	char *slash = strrchr(path, '\\');
-	if (!slash)
-		return 0;
-	slash[1] = 0;
-	if (strlen(path) + sizeof("players\\config.cfg") > sizeof(path))
-		return 0;
-	strcat(path, "players\\config.cfg");
 	FILE *file = fopen(path, "rt");
 	if (!file)
 		return 0;
@@ -9506,14 +9499,14 @@ void console_com_maxfps_capture_config(void)
 	int saved = 0;
 	if (!console_read_saved_com_maxfps(&saved)) {
 		InterlockedExchange(&com_maxfps_config_capture_state, 3);
-		log_printf("console: no valid com_maxfps assignment found in players\\config.cfg at process attach");
+		log_printf("console: no valid com_maxfps assignment found in the game's config at process attach");
 		return;
 	}
 	InterlockedExchange(&com_maxfps_saved_config_value, saved);
 	InterlockedExchange(&com_maxfps_runtime_value, saved);
 	InterlockedExchange(&com_maxfps_runtime_value_valid, 1);
 	InterlockedExchange(&com_maxfps_config_capture_state, 2);
-	log_printf("console: captured com_maxfps=%d from players\\config.cfg before game startup", saved);
+	log_printf("console: captured com_maxfps=%d from %s before game startup", saved, game_is_iw4x() ? "players\\iw4x_sp_config.cfg" : "players\\config.cfg");
 }
 
 static void console_com_maxfps_restore_value(dvar_t *d, int value, const char *reason)
@@ -9553,7 +9546,7 @@ void console_com_maxfps_restore_config(int ui_state)
 	int saved = (int)InterlockedCompareExchange(&com_maxfps_saved_config_value, 0, 0);
 	InterlockedExchange(&com_maxfps_runtime_value, saved);
 	InterlockedExchange(&com_maxfps_runtime_value_valid, 1);
-	console_com_maxfps_restore_value(d, saved, "from players\\config.cfg");
+	console_com_maxfps_restore_value(d, saved, "from the game's config");
 	if (d->current.integer == saved && d->latched.integer == saved)
 		log_printf("console: com_maxfps is ready at the saved startup value (%d)", saved);
 }

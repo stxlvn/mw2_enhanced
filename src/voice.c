@@ -412,11 +412,7 @@ void voice_menu_tick(void)
 	if (!key[0])
 		return;
 	char path[MAX_PATH];
-	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-	while (n > 0 && path[n - 1] != '\\')
-		n--;
-	path[n] = 0;
-	lstrcatA(path, "players\\config.cfg");
+	settings_game_config(path, sizeof(path));
 	FILE *f = fopen(path, "rb");
 	char line[256], want[40];
 	int bound_talk = 0, key_taken = 0;

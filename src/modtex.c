@@ -178,6 +178,38 @@ int modtex_snapshot_differs(const modtex_snapshot_t *s, const void *material, co
 	       modtex_device_of(*(void *const *)image) != s->device;
 }
 
+// Material (looks_assets.c): textureCount, constantCount, stateBitsCount (a byte each), then the technique set, the texture table, the constants (0x20 each), the state bits (8 each)
+#ifdef _WIN64
+#define MATERIAL_COUNTS 0x50
+#define MATERIAL_CONSTANTS 0x68
+#define MATERIAL_STATE_BITS 0x70
+#else
+#define MATERIAL_COUNTS 0x48
+#define MATERIAL_CONSTANTS 0x58
+#define MATERIAL_STATE_BITS 0x5c
+#endif
+
+void modtex_own_tables(void *material_copy, modtex_tables_t *own)
+{
+	uint8_t *mat = material_copy;
+	const int constants = mat[MATERIAL_COUNTS + 1], states = mat[MATERIAL_COUNTS + 2];
+	uint8_t **c = (uint8_t **)(mat + MATERIAL_CONSTANTS), **s = (uint8_t **)(mat + MATERIAL_STATE_BITS);
+	if (constants > (int)(sizeof(own->constants) / sizeof(own->constants[0])) || states > (int)(sizeof(own->state_bits) / sizeof(own->state_bits[0]))) {
+		static int logged;
+		if (!logged++)
+			log_printf("modtex: a template material has %d constants and %d state bits: its copy keeps the game's tables", constants, states);
+		return;
+	}
+	if (constants && *c) {
+		memcpy(own->constants, *c, (size_t)constants * sizeof(own->constants[0]));
+		*c = own->constants[0];
+	}
+	if (states && *s) {
+		memcpy(own->state_bits, *s, (size_t)states * sizeof(own->state_bits[0]));
+		*s = own->state_bits[0];
+	}
+}
+
 void modtex_device_gone(void)
 {
 	if (natboot_active())

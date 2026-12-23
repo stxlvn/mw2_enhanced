@@ -629,6 +629,23 @@ const char *settings_ini_path(void)
 	return settings_path_buf;
 }
 
+int settings_game_config(char *path, int size)
+{
+	const char *file = game_is_iw4x() ? "players\\iw4x_sp_config.cfg" : "players\\config.cfg";
+	DWORD n = GetModuleFileNameA(NULL, path, (DWORD)size);
+	if (n >= (DWORD)size)
+		n = 0;
+	while (n > 0 && path[n - 1] != '\\')
+		n--;
+	path[n] = 0;
+	if (!n || (size_t)n + strlen(file) >= (size_t)size) {
+		path[0] = 0;
+		return 0;
+	}
+	strcpy(path + n, file);
+	return 1;
+}
+
 int settings_hud_with_subtitles(void)
 {
 	return hud_with_subtitles;

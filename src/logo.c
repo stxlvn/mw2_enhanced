@@ -257,6 +257,7 @@ static IDirect3DTexture9 *logo_variant_textures[2];
 static uint8_t logo_material_copies[2][0x100];
 static uint8_t logo_table_copies[2][0x40];
 static uint8_t logo_image_copies[2][0x80];
+static modtex_tables_t logo_own[2];
 static void *logo_material_variants[2];
 
 static int logo_is_variant(void *material)
@@ -277,6 +278,7 @@ static int make_logo_variant(int index, void *material, uint8_t *table, uint8_t 
 			*slot = logo_image_copies[index];
 	}
 	*(uint8_t **)(logo_material_copies[index] + MATERIAL_TABLE) = logo_table_copies[index];
+	modtex_own_tables(logo_material_copies[index], &logo_own[index]);
 	*(const char **)logo_material_copies[index] = names[index];
 	logo_material_variants[index] = logo_material_copies[index];
 	return 1;
@@ -394,6 +396,7 @@ void logo_install(void *material, int dump_only)
 // The page is made again after every vid_restart, and the copy with it when the template changed (modtex_snapshot_t: a black box, then errors, before 2026-11-20).
 static uint8_t *icons_copy;
 static uint8_t icons_mat[0x100], icons_tab[0x40], icons_img[0x80];
+static modtex_tables_t icons_own;
 static modtex_snapshot_t icons_made_from;
 void *icons_material(void *template_material)
 {
@@ -438,6 +441,7 @@ void *icons_material(void *template_material)
 		if (*(uint8_t **)(tab + i * 16 + DEF_IMAGE) == image)
 			*(uint8_t **)(tab + i * 16 + DEF_IMAGE) = img;
 	*(uint8_t **)(mat + MATERIAL_TABLE) = tab;
+	modtex_own_tables(mat, &icons_own);
 	*(const char **)mat = "mw2coop_about_icons";
 	log_printf("logo: the About page's icons made%s (%dx%d)", icons_copy ? " again (the template changed: a vid_restart)" : "", w, h);
 	icons_copy = mat;

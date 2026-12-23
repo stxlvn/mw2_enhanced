@@ -321,13 +321,9 @@ void ping_menu_tick(void)
 		log_printf("ping: [input] ping_key '%s' is not a key name: no key bound", key);
 		return;
 	}
-	// the player's config (players\config.cfg next to the game): the game wrote it from what was bound when it last closed
+	// the player's config (settings_game_config): the game wrote it from what was bound when it last closed
 	char path[MAX_PATH];
-	DWORD n = GetModuleFileNameA(NULL, path, MAX_PATH);
-	while (n > 0 && path[n - 1] != '\\')
-		n--;
-	path[n] = 0;
-	lstrcatA(path, "players\\config.cfg");
+	settings_game_config(path, sizeof(path));
 	char *text = NULL;
 	HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 	if (h != INVALID_HANDLE_VALUE) {
@@ -346,7 +342,7 @@ void ping_menu_tick(void)
 		game_cbuf_addtext(cmd);
 		log_printf("ping: %s marks for the partner, held it opens the wheel (bind %s +mw2coop_ping; it was bound to the tap only)", old_key, old_key);
 	} else if (text && contains_ci(text, "+mw2coop_ping")) {
-		log_printf("ping: a key is bound to the markers already (config.cfg)");
+		log_printf("ping: a key is bound to the markers already (the game's config)");
 	} else if (key_used) {
 		log_printf("ping: %s is bound to something else: no key bound to the markers (bind one to +mw2coop_ping, or set [input] ping_key)", key);
 	} else {

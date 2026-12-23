@@ -1073,13 +1073,12 @@ void enhopts_intro_first_start(void)
 		return;
 	}
 	char path[MAX_PATH], tmp[MAX_PATH + 16];
-	DWORD n = GetModuleFileNameA(NULL, path, sizeof(path));
-	char *slash = n && n < sizeof(path) ? strrchr(path, '\\') : NULL;
-	if (!slash || (size_t)(slash + 1 - path) + sizeof("players\\config.cfg") > sizeof(path))
+	if (!settings_game_config(path, sizeof(path)))
 		return;
-	strcpy(slash + 1, "players");
+	char *file = strrchr(path, '\\');
+	*file = 0;
 	CreateDirectoryA(path, NULL); // (a game that was never started has no players folder yet: the game runs default.cfg, then this one line)
-	strcat(path, "\\config.cfg");
+	*file++ = '\\';
 	char *old = NULL;
 	size_t len = 0;
 	FILE *f = fopen(path, "rb");
@@ -1127,11 +1126,11 @@ void enhopts_intro_first_start(void)
 		ok &= fclose(out) == 0;
 	free(old);
 	if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-		log_printf("enhopts: the intro: players\\config.cfg could not be written (error %lu); the intro plays, the next start tries again", GetLastError());
+		log_printf("enhopts: the intro: players\\%s could not be written (error %lu); the intro plays, the next start tries again", file, GetLastError());
 		DeleteFileA(tmp);
 		return;
 	}
 	const int marked = WritePrivateProfileStringA("startup", "intro_done", "1", ini) != 0;
-	log_printf("enhopts: the intro is skipped from this start on: players\\config.cfg has seta intro \"0\" (%s%s); settings.ini [startup] intro_done=1%s",
-		   found ? "was: " : had_file ? "no line before" : "a new file", found ? was : "", marked ? "" : " NOT written");
+	log_printf("enhopts: the intro is skipped from this start on: players\\%s has seta intro \"0\" (%s%s); settings.ini [startup] intro_done=1%s",
+		   file, found ? "was: " : had_file ? "no line before" : "a new file", found ? was : "", marked ? "" : " NOT written");
 }

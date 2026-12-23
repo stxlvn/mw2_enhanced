@@ -306,6 +306,8 @@ static void make_materials(void)
 			if (*(uint8_t **)(tab + i * 16 + 8) == image)
 				*(uint8_t **)(tab + i * 16 + 8) = img;
 		*(uint8_t **)(mat + MATERIAL_TABLE) = tab;
+		static modtex_tables_t own[BUTTONS];
+		modtex_own_tables(mat, &own[b]);
 		lstrcpynA(names[b], "mw2coop_btn_", sizeof(names[b]));
 		lstrcpynA(names[b] + 12, fallback[b], sizeof(names[b]) - 12);
 		*(const char **)mat = names[b];

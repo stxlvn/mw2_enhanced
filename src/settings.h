@@ -43,6 +43,9 @@ int settings_nametagscale(void);
 void settings_set_nametagscale(int percent);
 // The full path of settings.ini (after settings_load); the options page (enhopts.c) writes the player's choices there.
 const char *settings_ini_path(void);
+// The file the game keeps the player's own settings and keys in, next to the running exe: players\config.cfg, for the iw4x-sp client players\iw4x_sp_config.cfg (its
+// own; a config.cfg there is the original game's). 0 when the path does not fit (then "").
+int settings_game_config(char *path, int size);
 // settings.ini [display] d3d9ex (default 0 until tested, then 1): the game's Direct3D 9 is the extended one (Direct3DCreate9Ex, src/d3dcap.c): a window that loses the focus (Alt+Tab) does not lose the device,
 // so the render thread does not stop and a co-op partner is not left waiting. Not in the iw4x-sp profile (it has its own r_useD3D9Ex).
 int settings_d3d9ex(void);

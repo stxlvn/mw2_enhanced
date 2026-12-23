@@ -31,6 +31,16 @@ typedef struct {
 void modtex_snapshot_take(modtex_snapshot_t *s, const void *material, const void *table, const void *image);
 // 1 when nothing was taken yet, or the template's material, table or image bytes, or the device of its image's texture, are not what was taken
 int modtex_snapshot_differs(const modtex_snapshot_t *s, const void *material, const void *table, const void *image);
+// The tables a copied material still shares with its template, in the mod's own memory: its constants and its state bits. The game's materials are entries of a pool: when their
+// zone goes, the game writes its default material into the entry, so a frame the render thread has not finished yet draws that. A copy keeps its pointers into the zone's memory,
+// and a slow render thread read them after the game had let the memory go: a crash at the first level start, in the last frame of the main menu with the Enhanced logo
+// (iw4x-sp under Proton, 2026-12-23: 1 of 3 starts; a slowed render thread does the same on Windows). The technique set and the images are pool entries too, so those pointers
+// stay good. Call it once the copy has the template's bytes; `own` lives as long as the copy.
+typedef struct {
+	__attribute__((aligned(16))) uint8_t constants[16][0x20]; // (the 64-bit game aligns its constants to 16 too)
+	uint8_t state_bits[64][8];
+} modtex_tables_t;
+void modtex_own_tables(void *material_copy, modtex_tables_t *own);
 // the largest texture the renderer takes (0 when it cannot say)
 void modtex_max_size(void *tex, int *w, int *h);
 

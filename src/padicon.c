@@ -174,6 +174,7 @@ typedef void (*sample_fn)(float, float, float *, float *);
 static uint8_t *pad_material, *kb_material;
 static modtex_snapshot_t made_from[2];                       // each copy's template as it was copied
 static uint8_t mats[2][0x100], tabs[2][0x40], imgs[2][0x80]; // the copies: the material with its own texture table and image
+static modtex_tables_t own[2];
 
 void padicon_device_gone(void)
 {
@@ -252,6 +253,7 @@ static void *build_material(void *keyboard_material, sample_fn fn, float width, 
 		if (*(uint8_t **)(tab + i * 16 + 8) == image)
 			*(uint8_t **)(tab + i * 16 + 8) = img;
 	*(uint8_t **)(mat + MATERIAL_TABLE) = tab;
+	modtex_own_tables(mat, &own[slot]);
 	*(const char **)mat = name;
 	log_printf("padicon: %s picture made%s (%ux%u)", name, *cache ? " again (the template changed: a vid_restart)" : "", w, h);
 	*cache = mat;
