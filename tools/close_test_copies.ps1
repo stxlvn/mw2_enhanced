@@ -5,7 +5,18 @@
 param([string]$Root = 'D:\coop-test')
 $closed = @()
 # a test harness of an earlier run that is still waiting for its deadline would kill the game of this run when it comes (its own game was closed above, and a new one started within its idle wait)
-Get-CimInstance Win32_Process -Filter "name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'run_test\.ps1' -and $_.ProcessId -ne $PID } | ForEach-Object {
+# Only a harness of this game's copies: one whose -Dirs folders hold iw4sp.exe / iw4x-sp.exe. Other projects' harnesses are also called run_test.ps1
+# (the CoD4 session's tools/run_test.ps1 -Dirs D:\coop-test\cod4-a); matching the name alone stopped one of them on 2026-12-09.
+function Test-Mw2Harness([string]$cmd) {
+	$m = [regex]::Match($cmd, '-Dirs\s+"?([^"]+?)"?(\s+-|\s*$)')
+	if (-not $m.Success) { return $false }
+	foreach ($d in $m.Groups[1].Value.Split(',')) {
+		$d = $d.Trim()
+		if ($d -and ((Test-Path -LiteralPath (Join-Path $d 'iw4sp.exe')) -or (Test-Path -LiteralPath (Join-Path $d 'iw4x-sp.exe')))) { return $true }
+	}
+	return $false
+}
+Get-CimInstance Win32_Process -Filter "name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'run_test\.ps1' -and $_.ProcessId -ne $PID -and (Test-Mw2Harness $_.CommandLine) } | ForEach-Object {
 	Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue
 	"stopped an earlier test harness: " + $_.ProcessId
 }
