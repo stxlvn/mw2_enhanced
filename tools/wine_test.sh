@@ -1,0 +1,74 @@
+#!/bin/bash
+# The mod's winmm.dll under a real Wine or Proton, without the game: does it get into a program named iw4sp.exe (tools/wine_stub.c), and does the line that
+# content/release/mw2coop-linux.sh writes make the difference? Linux only (.github/workflows/linux.yml runs it); about a minute.
+#   tools/wine_test.sh <x86_64|i686> <archive of the mod> wine
+#   tools/wine_test.sh <x86_64|i686> <archive of the mod> <folder of a Proton>
+# NOT checked here: the game itself. It needs a PC with Linux, a graphics card and the game.
+set -eu
+cd "$(dirname "$0")/.."
+ARCH=$1 ZIP=$(realpath "$2") RUNNER=$3
+LLVM_MINGW=${LLVM_MINGW:?the llvm-mingw folder}
+T=$(mktemp -d); trap 'rm -rf "$T" || true' EXIT
+FAILS=0
+check() { what=$1; shift; if "$@"; then echo "PASS: $what"; else echo "FAIL: $what"; FAILS=$((FAILS + 1)); fi; }
+no() { if "$@"; then return 1; else return 0; fi; }
+
+DATA=$T/steamapps/compatdata/10180; PFX=$DATA/pfx; GAME="$T/steamapps/common/Call of Duty Modern Warfare 2"
+mkdir -p "$DATA" "$GAME"
+"$LLVM_MINGW/bin/$ARCH-w64-mingw32-clang" -O2 -Isrc -o "$GAME/iw4sp.exe" tools/wine_stub.c src/wine.c -lwinmm -lwinhttp
+export WINEDEBUG=${WINEDEBUG:--all}
+if [ "$RUNNER" = wine ]; then
+	export WINEPREFIX=$PFX
+	SERVER=wineserver
+	launch() { ( cd "$GAME" && wine "$@" ); }
+else
+	# as Steam starts it, without the container: Proton's own script makes the prefix and sets WINEDLLOVERRIDES for its own DLLs
+	mkdir -p "$T/steam"
+	export STEAM_COMPAT_DATA_PATH=$DATA STEAM_COMPAT_CLIENT_INSTALL_PATH=$T/steam SteamAppId=10180 SteamGameId=10180 UMU_ID=0
+	SERVER=$(ls "$RUNNER"/files/bin/wineserver "$RUNNER"/dist/bin/wineserver 2>/dev/null | head -n 1)
+	launch() { ( cd "$GAME" && python3 "$RUNNER/proton" waitforexitandrun "$@" ); }
+fi
+settle() { WINEPREFIX=$PFX timeout 60 "$SERVER" -w || true; } # until the prefix's last program has ended and its registry is written
+has() { grep -q -E "$1" "$GAME/$2" 2>/dev/null; }
+env_launch() { WINEDLLOVERRIDES="winmm=n,b" launch "$@"; }
+stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "(exit $?)"; tail -n 20 "$T/run.txt"; }; settle; }
+
+echo "== $ARCH, $(basename "$RUNNER"): the mod's files alone, nothing switched on"
+python3 -I -m zipfile -e "$ZIP" "$GAME"
+stub launch
+check "the stand-in ran" has '^helper 1' stub.txt
+check "Wine takes its own winmm.dll: the mod is not in (so the switch is needed)" has '^winmm system' stub.txt
+check "... and wrote no log" no test -e "$GAME/mw2coop/mw2coop.log"
+rm -f "$GAME/winmm.old"
+
+echo "== the install script"
+rm -rf "$GAME/mw2coop" "$GAME/winmm.dll"
+check "it installs" sh content/release/mw2coop-linux.sh --game "$GAME" --zip "$ZIP"
+grep -n -i -A3 '^\[software\\\\wine\\\\dlloverrides\]' "$PFX/user.reg" || true
+stub launch
+cat "$GAME/stub.txt" 2>/dev/null | sed 's/^/   /' || true
+check "the mod's winmm.dll is in the program" has '^winmm mod' stub.txt
+check "the clock runs through it" has '^time [1-9]' stub.txt
+check "its log names Wine" has 'wine: Wine [0-9].* on Linux' mw2coop/mw2coop.log
+check "the real winmm.dll is behind it" has 'proxy: real winmm at' mw2coop/mw2coop.log
+check "the player's Linux home is known (it goes out of the reports)" grep -q -x -F "home $(printf %s "$HOME" | tr / '\\')" "$GAME/stub.txt"
+check "GitHub answers over TLS (the updater's way)" has '^github 200' stub.txt
+check "a running winmm.dll can be replaced (the updater does it)" has '^replace 1 1' stub.txt
+check "the restart helper starts the program again" has '^winmm mod' again.txt
+echo "   log:"; grep -E 'wine:|proxy:|main' "$GAME/mw2coop/mw2coop.log" | cut -c1-200 | head -n 8 | sed 's/^/   /'
+
+echo "== while a program of the prefix runs"
+( launch "$GAME/iw4sp.exe" -hold 9000 > /dev/null 2>&1 & ) ; sleep 5
+check "the script refuses (Wine would write its registry over)" no sh content/release/mw2coop-linux.sh --game "$GAME" --setup
+sleep 5; settle
+
+echo "== switched off by the script, then on by the launch option"
+cp "$GAME/winmm.dll" "$T/winmm.dll"
+check "it uninstalls" sh content/release/mw2coop-linux.sh --game "$GAME" --uninstall
+cp "$T/winmm.dll" "$GAME/winmm.dll"
+stub launch
+check "after --uninstall Wine takes its own winmm.dll again" has '^winmm system' stub.txt
+stub env_launch
+check 'WINEDLLOVERRIDES="winmm=n,b": the mod is in' has '^winmm mod' stub.txt
+check "... after the updater's restart too" has '^winmm mod' again.txt
+if [ "$FAILS" = 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL ($FAILS)"; exit 1; fi

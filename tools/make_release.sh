@@ -26,6 +26,7 @@ cp $DLL "$OUT/winmm.dll"
 cp -r content/scripts content/patches content/fonts "$OUT/mw2coop/"
 # (no settings.ini in the archive: the mod makes it at the first start of the game, and an update never overwrites the player's)
 cp content/release/mw2coop-firewall.ps1 "$OUT/mw2coop/"
+cp content/release/mw2coop-linux.sh "$OUT/mw2coop/" # (the Linux install script: in mw2coop\, since the updaters of 1.6.0 and later take no other file at the top)
 mkdir -p "$OUT/mw2coop/localizedstrings"
 cp content/release/localizedstrings/*.str "$OUT/mw2coop/localizedstrings/"
 cp content/release/missions.csv "$OUT/mw2coop/"

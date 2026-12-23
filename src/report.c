@@ -26,6 +26,7 @@
 #include "netwatch.h"
 #include "report.h"
 #include "shot.h"
+#include "wine.h"
 
 #ifndef MW2COOP_VERSION
 #define MW2COOP_VERSION "dev"
@@ -42,6 +43,7 @@ static char report_id[32];
 // ---- private paths out of a text (in place; the text may grow: the caller gives room)
 
 static char user_dir[MAX_PATH], game_dir_noslash[MAX_PATH], user_name[128], pc_name[128];
+static char linux_home[2][MAX_PATH], linux_name[2][132]; // under Wine: the player's Linux home folder and their name between two separators; [0] with back slashes, [1] with slashes
 
 static int replace_all(char *buf, int len, int cap, const char *what, const char *with)
 {
@@ -66,6 +68,10 @@ static int scrub(char *buf, int len, int cap)
 {
 	len = replace_all(buf, len, cap, game_dir_noslash, "<game dir>"); // (first: the game's folder may be inside the user's)
 	len = replace_all(buf, len, cap, user_dir, "%USERPROFILE%");
+	for (int i = 0; i < 2; i++) {
+		len = replace_all(buf, len, cap, linux_home[i], "<home>");
+		len = replace_all(buf, len, cap, linux_name[i], i ? "/<user>/" : "\\<user>\\"); // (as a folder only: /run/media/deck/...; "deck" alone is a word)
+	}
 	len = replace_all(buf, len, cap, user_name, "<user>");
 	len = replace_all(buf, len, cap, pc_name, "<pc>");
 	return len;
@@ -352,6 +358,12 @@ static void os_version(char *out, int size)
 {
 	typedef LONG(WINAPI * rtl_t)(OSVERSIONINFOW *);
 	OSVERSIONINFOW v;
+	char wine[128];
+	wine_describe(wine, sizeof(wine));
+	if (wine[0]) {
+		lstrcpynA(out, wine, size);
+		return;
+	}
 	memset(&v, 0, sizeof(v));
 	v.dwOSVersionInfoSize = sizeof(v);
 	rtl_t rtl = (rtl_t)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
@@ -408,7 +420,7 @@ static DWORD WINAPI make_thread(LPVOID arg)
 	z.dos_time = (uint16_t)((t.wHour << 11) | (t.wMinute << 5) | (t.wSecond / 2));
 	z.dos_date = (uint16_t)(((t.wYear - 1980) << 9) | (t.wMonth << 5) | t.wDay);
 	// README first (filled in as the parts are added)
-	char file[MAX_PATH], osv[64], map[64] = "";
+	char file[MAX_PATH], osv[128], map[64] = "";
 	os_version(osv, sizeof(osv));
 	game_dvar_raw("mapname", map, sizeof(map));
 	int len = 0;
@@ -661,6 +673,17 @@ void report_install(void)
 	DWORD un = sizeof(user_name);
 	if (!GetUserNameA(user_name, &un))
 		user_name[0] = 0;
+	char name[128];
+	wine_home(linux_home[0], sizeof(linux_home[0]), name, sizeof(name));
+	if (name[0]) {
+		snprintf(linux_name[0], sizeof(linux_name[0]), "\\%s\\", name);
+		lstrcpynA(linux_home[1], linux_home[0], sizeof(linux_home[1]));
+		lstrcpynA(linux_name[1], linux_name[0], sizeof(linux_name[1]));
+		for (char *p = linux_home[1]; *p; p++)
+			*p = *p == '\\' ? '/' : *p;
+		for (char *p = linux_name[1]; *p; p++)
+			*p = *p == '\\' ? '/' : *p;
+	}
 	DWORD pn = sizeof(pc_name);
 	if (!GetComputerNameA(pc_name, &pn))
 		pc_name[0] = 0;

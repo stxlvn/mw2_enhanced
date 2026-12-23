@@ -16,6 +16,7 @@
 #include "game.h"
 #include "log.h"
 #include "menus_ui.h"
+#include "wine.h"
 
 static volatile LONG check_state; // 0 not yet, 1 running, 2 fine, 3 blocked
 static volatile LONG popup_wanted;
@@ -143,6 +144,16 @@ static void add_popup(void)
 
 void firewall_tick(int hosting)
 {
+	if (wine_version()) {
+		// Linux: there is no Windows Firewall, and Wine's powershell.exe is a stand-in that does nothing and says it went well: asked, it would let the mod
+		// write "the game may receive co-op traffic" about a firewall nobody looked at
+		if (hosting && InterlockedCompareExchange(&check_state, 2, 0) == 0) {
+			char port[16] = "28960";
+			game_dvar_raw("net_port", port, sizeof(port));
+			log_printf("firewall: under Wine the Windows Firewall is not checked; if this Linux has a firewall of its own (ufw, firewalld), it has to let UDP port %s in", port);
+		}
+		return;
+	}
 	add_popup();
 	if (hosting && check_state == 0) {
 		paths();

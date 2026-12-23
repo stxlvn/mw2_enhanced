@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "log.h"
+#include "wine.h"
 #include <winmm_names.h>
 
 void *winmm_real[WINMM_EXPORT_COUNT];
@@ -54,5 +55,9 @@ int proxy_init(void)
 			missing++;
 	}
 	log_printf("proxy: real winmm at %p, %d exports, %d missing", (void *)real, WINMM_EXPORT_COUNT, missing);
+	char wine[128];
+	wine_describe(wine, sizeof(wine));
+	if (wine[0])
+		log_printf("wine: %s", wine);
 	return 1;
 }
