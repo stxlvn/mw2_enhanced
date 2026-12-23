@@ -7,7 +7,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 STUB=$1 ZIP=$(realpath "$2") RUNNER=$3
-T=$(mktemp -d); trap 'rm -rf "$T" || true' EXIT
+T=$(mktemp -d "$HOME/mw2coop-wine.XXXXXX"); trap 'kill $XVFB 2>/dev/null; rm -rf "$T" || true' EXIT # (in the home, as Steam's own library is)
+XVFB=
+if [ -z "${DISPLAY:-}" ]; then # a screen, as every player has: without one Proton 11 never ends a program that opened a window (the restart helper's rundll32)
+	Xvfb :77 -screen 0 1280x720x24 > /dev/null 2>&1 & XVFB=$!
+	export DISPLAY=:77
+	sleep 1
+fi
 FAILS=0
 check() { what=$1; shift; if "$@"; then echo "PASS: $what"; else echo "FAIL: $what"; FAILS=$((FAILS + 1)); fi; }
 no() { if "$@"; then return 1; else return 0; fi; }
@@ -21,17 +27,18 @@ if [ "$RUNNER" = wine ]; then
 	SERVER=$(command -v wineserver || find /usr/lib /usr/lib64 -name 'wineserver*' -path '*wine*' \( -type f -o -type l \) 2>/dev/null | sort | head -n 1)
 	launch() { ( cd "$GAME" && timeout 90 wine "$@" ); }
 else
-	# as Steam starts it, without the container: Proton's own script makes the prefix and sets WINEDLLOVERRIDES for its own DLLs
+	# as Steam starts it (Proton's steam.exe), without the container: Proton's own script makes the prefix and sets WINEDLLOVERRIDES for its own DLLs.
+	# (With UMU_ID it goes through umu.exe, as Lutris and Heroic start games: the last run here)
 	mkdir -p "$T/steam"
-	export STEAM_COMPAT_DATA_PATH=$DATA STEAM_COMPAT_CLIENT_INSTALL_PATH=$T/steam SteamAppId=10180 SteamGameId=10180 UMU_ID=0 PROTON_LOG=1 PROTON_LOG_DIR=$T
+	export STEAM_COMPAT_DATA_PATH=$DATA STEAM_COMPAT_CLIENT_INSTALL_PATH=$T/steam SteamAppId=10180 SteamGameId=10180 PROTON_LOG=1 PROTON_LOG_DIR=$T
 	SERVER=$(ls "$RUNNER"/files/bin/wineserver "$RUNNER"/dist/bin/wineserver 2>/dev/null | head -n 1)
 	launch() { ( cd "$GAME" && timeout 90 python3 "$RUNNER/proton" waitforexitandrun "$@" ); }
 fi
 settle() { WINEPREFIX=$PFX timeout 40 "$SERVER" -w || { echo "(${SECONDS} s: programs of the prefix still run after 40 s)"; ps -eo pid,etimes,args | grep -i '\.exe' | grep -v grep | cut -c1-150; }; } # until the prefix's last program has ended and its registry is written
 has() { grep -q -E "$1" "$GAME/$2" 2>/dev/null; }
-env_launch() { WINEDLLOVERRIDES="winmm=n,b" launch "$@"; }
-slow() { sleep 60; echo "(still not back after 60 s:)"; ps -eo pid,ppid,etimes,stat,args --forest | sed -n '/wine_test/,$p' | cut -c1-200; tail -n 25 "$T/run.txt"; ls -l "$T"/*.log 2>/dev/null; tail -qn 60 "$T"/*.log 2>/dev/null | cut -c1-220; }
-stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; slow & w=$!; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "(exit $?)"; tail -n 20 "$T/run.txt"; }; kill $w 2>/dev/null; echo "(${SECONDS} s: the stand-in is back)"; settle; echo "(${SECONDS} s: the prefix is still)"; }
+env_launch() { WINEDLLOVERRIDES="winmm=n,b" UMU_ID=0 launch "$@"; }
+slow() { sleep 45; echo "(still not back after 45 s:)"; ps -eo pid,ppid,etimes,stat,args --forest | sed -n '/wine_test/,$p' | cut -c1-200; tail -n 25 "$T/run.txt"; ls -l "$T"/*.log 2>/dev/null; tail -qn 60 "$T"/*.log 2>/dev/null | cut -c1-220; }
+stub() { rm -f "$GAME/stub.txt" "$GAME/again.txt"; slow & w=$!; "$1" "$GAME/iw4sp.exe" > "$T/run.txt" 2>&1 < /dev/null || { echo "FAIL: the launch (exit $?)"; FAILS=$((FAILS + 1)); tail -n 20 "$T/run.txt"; }; kill $w 2>/dev/null; echo "(${SECONDS} s: the stand-in is back)"; settle; echo "(${SECONDS} s: the prefix is still)"; }
 
 echo "wineserver: $SERVER"; [ -x "$SERVER" ] || { echo "no wineserver"; exit 1; }
 echo "== $(basename "$STUB"), $(basename "$RUNNER"): the mod's files alone, nothing switched on"
@@ -52,7 +59,8 @@ check "the mod's winmm.dll is in the program" has '^winmm mod' stub.txt
 check "the clock runs through it" has '^time [1-9]' stub.txt
 check "its log names Wine" has 'wine: Wine [0-9].* on Linux' mw2coop/mw2coop.log
 check "the real winmm.dll is behind it" has 'proxy: real winmm at' mw2coop/mw2coop.log
-check "the player's Linux home is known (it goes out of the reports)" grep -q -x -F "home $(printf %s "$HOME" | tr / '\\')" "$GAME/stub.txt"
+home_known() { grep -q -x -F "home $(printf %s "$HOME" | tr / '\\')" "$GAME/stub.txt"; }
+check "the player's Linux home is known (it goes out of the reports)" home_known
 check "GitHub answers over TLS (the updater's way)" has '^github 200' stub.txt
 check "a running winmm.dll can be replaced (the updater does it)" has '^replace 1 1' stub.txt
 check "the restart helper starts the program again" has '^winmm mod' again.txt
@@ -78,4 +86,5 @@ check "after --uninstall Wine takes its own winmm.dll again" has '^winmm system'
 stub env_launch
 check 'WINEDLLOVERRIDES="winmm=n,b": the mod is in' has '^winmm mod' stub.txt
 check "... after the updater's restart too" has '^winmm mod' again.txt
+check "... and the Linux home is known" home_known
 if [ "$FAILS" = 0 ]; then echo "RESULT: PASS"; else echo "RESULT: FAIL ($FAILS)"; exit 1; fi

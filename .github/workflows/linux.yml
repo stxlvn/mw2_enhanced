@@ -64,7 +64,7 @@ jobs:
           tail -qn 2 "$RUNNER_TEMP/b64.txt" "$RUNNER_TEMP/b32.txt"
           mkdir linuxtest
           for arch in x86_64 i686; do
-            "$LLVM_MINGW/bin/$arch-w64-mingw32-clang" -O2 -Isrc -o linuxtest/stub-$arch.exe tools/wine_stub.c src/wine.c -lwinmm -lwinhttp
+            "$LLVM_MINGW/bin/$arch-w64-mingw32-clang" -O2 -mwindows -Isrc -o linuxtest/stub-$arch.exe tools/wine_stub.c src/wine.c -lwinmm -lwinhttp
           done
           cp dist/mw2coop-linuxtest.zip linuxtest/mod-x86_64.zip
           cp dist/mw2coop-linuxtest-x86.zip linuxtest/mod-i686.zip
@@ -113,6 +113,13 @@ jobs:
           mkdir "$RUNNER_TEMP/proton" && tar -xzf "$RUNNER_TEMP/proton.tar.gz" -C "$RUNNER_TEMP/proton" --strip-components=1
           cat "$RUNNER_TEMP/proton/version"
           echo "RUN=$RUNNER_TEMP/proton" >> "$GITHUB_ENV"
+
+      - name: The 32-bit libraries Steam's container has and the runner has not
+        if: matrix.runner == 'proton' && matrix.arch == 'i686'
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -q -y --no-install-recommends libgnutls30t64:i386 libfreetype6:i386 > "$RUNNER_TEMP/apt.log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/apt.log"; exit 1; }
 
       - name: The mod in the stand-in program
         run: timeout 480 bash tools/wine_test.sh linuxtest/stub-${{ matrix.arch }}.exe linuxtest/mod-${{ matrix.arch }}.zip "$RUN"

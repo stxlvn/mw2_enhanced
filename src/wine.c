@@ -27,14 +27,17 @@ void wine_describe(char *out, int size)
 	snprintf(out, size, "Wine %s on %s %s", version, system ? system : "an unknown system", release ? release : "");
 }
 
-void wine_home(char *home, int home_size, char *name, int name_size)
+// The player's Linux home out of one variable, with back slashes and without a drive ("" if it does not say)
+static void home_from(const char *variable, int inside, char *home, int home_size)
 {
 	char v[MAX_PATH];
-	home[0] = name[0] = 0;
-	// (Wine gives it to every program as an NT path: \??\unix\home\name, or \??\Z:\home\name from an older Wine)
-	const DWORD n = wine_version() ? GetEnvironmentVariableA("WINEHOMEDIR", v, sizeof(v)) : 0;
+	home[0] = 0;
+	const DWORD n = GetEnvironmentVariableA(variable, v, sizeof(v));
 	if (!n || n >= sizeof(v))
 		return;
+	for (char *c = v; *c; c++)
+		if (*c == '/')
+			*c = '\\';
 	char *p = v;
 	if (!strncmp(p, "\\??\\", 4))
 		p += 4;
@@ -42,10 +45,13 @@ void wine_home(char *home, int home_size, char *name, int name_size)
 		p += 4;
 	else if (p[0] && p[1] == ':')
 		p += 2;
-	if (p[0] != '\\')
+	if (!strncmp(p, "\\var\\home\\", 10))
+		p += 4;
+	const int in_home = !strncmp(p, "\\home\\", 6);
+	if (p[0] != '\\' || (inside && !in_home))
 		return;
 	// \home\name\.var\app\... (Steam from Flatpak has a home of its own inside the player's): the player's part of it
-	if (!strncmp(p, "\\home\\", 6)) {
+	if (in_home) {
 		char *end = strchr(p + 6, '\\');
 		if (end)
 			*end = 0;
@@ -53,8 +59,23 @@ void wine_home(char *home, int home_size, char *name, int name_size)
 	size_t len = strlen(p);
 	while (len > 1 && p[len - 1] == '\\')
 		p[--len] = 0;
-	if (len < 4)
+	if (len >= 4 && !(in_home && len < 7))
+		lstrcpynA(home, p, home_size);
+}
+
+void wine_home(char *home, int home_size, char *name, int name_size)
+{
+	// Wine gives it to every program as an NT path: \??\unix\home\name, or \??\Z:\home\name. Proton 11 (Wine 11) leaves that one out and has the shell's own
+	// HOME under another name instead. After those, the folders Steam names to Proton, when they are inside a home.
+	static const struct {
+		const char *variable;
+		int inside;
+	} from[] = {{"WINEHOMEDIR", 0}, {"WINE_HOST_HOME", 0}, {"STEAM_COMPAT_CLIENT_INSTALL_PATH", 1}, {"STEAM_COMPAT_DATA_PATH", 1}, {"WINEPREFIX", 1}};
+	home[0] = name[0] = 0;
+	if (!wine_version())
 		return;
-	lstrcpynA(home, p, home_size);
-	lstrcpynA(name, strrchr(p, '\\') + 1, name_size);
+	for (int i = 0; i < (int)(sizeof(from) / sizeof(from[0])) && !home[0]; i++)
+		home_from(from[i].variable, from[i].inside, home, home_size);
+	if (home[0])
+		lstrcpynA(name, strrchr(home, '\\') + 1, name_size);
 }
