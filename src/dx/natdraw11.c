@@ -1,6 +1,7 @@
 // The flush half of the new back end on Direct3D 11 (see natdraw11.h).
 #include "natfilm.h"
 #include "natdraw11.h"
+#include "natssao.h"
 
 #ifdef _WIN32
 #define COBJMACROS
@@ -253,9 +254,11 @@ struct nd {
 	float grade_k[12];
 	nat_image *grade_img;
 	unsigned grade_w, grade_h;
-	nat_shader *ssao_ps[2][2]; // SSAO: [the occlusion term, the blur and apply][MSAA]
+	nat_shader *ssao_ps[SSAO_PS_COUNT][2]; // SSAO: [natssao.h SSAO_PS_DEPTH ..][MSAA]
 	int ssao_failed;
 	nat_image *ao_img;
+	nat_image *aoz_img; // (the distances and their smaller levels)
+	unsigned aoz_w, aoz_h;
 	unsigned ao_w, ao_h;
 	// What is bound on the context now (the draws set only what changed): valid while `epoch` equals nat11_state_epoch, which every other user of the context
 	// (nd_stretch, the final passes, a device reset) moves on
@@ -365,6 +368,8 @@ void nd_destroy(nd *d)
 		nat_image_destroy(d->grade_img);
 	if (d->ao_img)
 		nat_image_destroy(d->ao_img);
+	if (d->aoz_img)
+		nat_image_destroy(d->aoz_img);
 	if (d->grade_cb)
 		ID3D11Buffer_Release(d->grade_cb);
 	free(d);
@@ -1093,78 +1098,19 @@ static const char *BLIT_PS = "Texture2D t : register(t0); SamplerState s : regis
 // a smoothstep S-curve (contrast around mid grey), saturation, vignette; k1.rgb: added to the shadows (by (1 - luma)^2), k2.rgb: to the highlights (by luma^2). The vignette is
 // elliptical over the view's rectangle (each half of a split screen has its own).
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ SSAO
-// Screen-space ambient occlusion ([display] ssao, src/native.c native_post_effects): the view's world picture is darkened where its own geometry closes it in (corners, under ledges,
-// round the feet), before the 2D. Two passes over the view's rectangle: the occlusion term from the scene depth into an image of its own (12 samples on a spiral round the pixel,
-// within `radius` world units, on the hemisphere of the normal the depth gives; the weapon's own depth range and the sky are left out, and the term fades out with distance), then
-// the term blurred over 5 x 5 pixels of about the same depth and multiplied into a copy of the picture. Constants: k0 = (strength, radius, near plane, tan(vertical fov / 2)),
-// k1 = (the world viewport's depth range min and max, fade start and end in world units), k2 = (the view rectangle: left, top, width, height in pixels).
+// Ambient occlusion ([display] ssao, src/native.c native_ssao_view): the view's world picture is darkened where its own geometry closes it in (corners, under ledges, round the feet),
+// before the late effects and the 2D. The shaders and the passes: natssao.h.
 int nd_ssao_debug; // QA ([display] ssao_debug, set by natboot.c)
-static const char SSAO_HEAD[] =
-	"cbuffer R : register(CB) { float4 src; float4 k0; float4 k1; float4 k2; };\n"
-	"#if MS\n"
-	"Texture2DMS<float> dz : register(t1);\n"
-	"float D(int2 p) { return dz.Load(p, 0); }\n"
-	"#else\n"
-	"Texture2D<float> dz : register(t1);\n"
-	"float D(int2 p) { return dz.Load(int3(p, 0)); }\n"
-	"#endif\n"
-	"float lin(float d) { float n = saturate((d - k1.x) / max(k1.y - k1.x, 1e-6)); return k0.z / max(1.0 - n, 1e-6); }\n"
-	"float3 vpos(float2 px, float z) { float2 n = (px - k2.xy) / k2.zw * 2.0 - 1.0; return float3(n.x * k0.w * (k2.z / k2.w) * z, -n.y * k0.w * z, z); }\n"
-	"int2 cl(int2 p) { return clamp(p, int2(k2.xy), int2(k2.xy + k2.zw) - 1); }\n"
-	"bool skip(float d) { return d < k1.x + 1e-5 || d > 0.99999; }\n";
-static const char SSAO_AO[] =
-	"float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n" // (the blit vertex shader's outputs, as the grade takes them)
-	"  int2 p = int2(pos.xy); float d = D(p);\n"
-	"  if (skip(d)) return 1.0;\n"
-	"  float z = lin(d); float3 P = vpos(pos.xy, z);\n"
-	"  float3 Pr = vpos(pos.xy + float2(1, 0), lin(D(cl(p + int2(1, 0))))), Pl = vpos(pos.xy - float2(1, 0), lin(D(cl(p - int2(1, 0)))));\n"
-	"  float3 Pd = vpos(pos.xy + float2(0, 1), lin(D(cl(p + int2(0, 1))))), Pu = vpos(pos.xy - float2(0, 1), lin(D(cl(p - int2(0, 1)))));\n"
-	"  float3 dx = abs(Pr.z - z) < abs(z - Pl.z) ? Pr - P : P - Pl;\n"
-	"  float3 dy = abs(Pd.z - z) < abs(z - Pu.z) ? Pd - P : P - Pu;\n"
-	"  float3 N = normalize(cross(dx, dy)); if (dot(N, P) > 0.0) N = -N;\n"
-	"  float rpx = clamp(k0.y * (0.5 * k2.w / k0.w) / z, 2.0, 96.0);\n"
-	"  float nz = frac(52.9829189 * frac(dot(pos.xy, float2(0.06711056, 0.00583715))));\n"
-	"  float occ = 0.0, r2 = k0.y * k0.y;\n"
-	"  [unroll] for (int i = 0; i < 12; i++) {\n"
-	"    float a = (i + nz) * 2.3999632;\n"
-	"    float2 o = float2(cos(a), sin(a)) * rpx * sqrt((i + 0.5) / 12.0);\n"
-	"    int2 q = cl(int2(pos.xy + o)); float dq = D(q);\n"
-	"    if (skip(dq)) continue;\n"
-	"    float3 v = vpos(float2(q) + 0.5, lin(dq)) - P; float vv = dot(v, v);\n"
-	"    occ += saturate(dot(v, N) * rsqrt(vv + 1e-4) - 0.15) * saturate(1.0 - vv / r2);\n"
-	"  }\n"
-	"  float ao = 1.0 - k0.x * 1.6 * occ / 12.0;\n"
-	"  ao = lerp(ao, 1.0, saturate((z - k1.z) / max(k1.w - k1.z, 1.0)));\n"
-	"  return float4(saturate(ao).xxx, 1.0);\n"
-	"}\n";
-static const char SSAO_APPLY[] =
-	"Texture2D t0 : register(t0);\n"
-	"Texture2D t2 : register(t2);\n"
-	"float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {\n" // (the blit vertex shader's outputs, as the grade takes them)
-	"  int2 p = int2(pos.xy); float4 c = t0.Load(int3(p, 0)); float d0 = D(p);\n"
-	"  if (src.x > 2.5) return float4(1, 0, 0, 1);\n"
-	"  if (src.x > 1.5) return skip(d0) ? (d0 < k1.x ? float4(1, 0, 1, 1) : float4(0, 1, 1, 1)) : float4(frac(lin(d0) / 256.0).xxx, 1);\n" // (QA, MW2COOP_SSAO_DEBUG=2: the depth: magenta the weapon, cyan the sky or nothing, grey bands of 256 units)
-	"  if (skip(d0)) return c;\n"
-	"  float z0 = lin(d0), s = 0.0, w = 0.0;\n"
-	"  [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
-	"    int2 q = cl(p + int2(x, y)); float dq = D(q);\n"
-	"    float wq = skip(dq) ? 0.0 : exp(-abs(lin(dq) - z0) / (0.03 * z0 + 1.0));\n"
-	"    s += t2.Load(int3(q, 0)).r * wq; w += wq;\n"
-	"  }\n"
-	"  float ao = w > 1e-4 ? s / w : 1.0;\n"
-	"  if (src.x > 0.5) return float4(ao.xxx, 1);\n" // (QA, MW2COOP_SSAO_DEBUG=1: the occlusion term itself)
-	"  return float4(c.rgb * ao, c.a);\n"
-	"}\n";
 
-// an image of the given size for the post passes (made again when the size changes)
-static int post_image(nd *d, nat_image **im, unsigned *w, unsigned *h, unsigned tw, unsigned th)
+// an image of the given size and format (Direct3D 9: 21 A8R8G8B8, 112 G16R16F, 114 R32F) for the post passes (made again when the size changes)
+static int post_image(nd *d, nat_image **im, unsigned *w, unsigned *h, unsigned tw, unsigned th, unsigned format)
 {
 	if (*im && (*w != tw || *h != th)) {
 		nat_image_destroy(*im);
 		*im = NULL;
 	}
 	if (!*im) {
-		nat_image_desc gd = {NAT_IMAGE_2D, tw, th, 1, 1, 21, NAT_RENDER_TARGET, 0};
+		nat_image_desc gd = {NAT_IMAGE_2D, tw, th, 1, 1, format, NAT_RENDER_TARGET, 0};
 		*im = nat_image_create(d->dev, &gd);
 		*w = tw;
 		*h = th;
@@ -1318,7 +1264,7 @@ int nd_overlay(nd *d, nat_image *src, nat_image *dst, const nd_rect *dst_rect)
 }
 
 static int blit_init11(nd *d);
-// one pass of the SSAO over rectangle r into `rtv` with three images (t0, t1, t2; t1 is the scene depth)
+// one pass of the SSAO over rectangle r into `rtv` with three images (t0, t1, t2; t1 is the scene depth or the distances made of it)
 static int ssao_pass11(nd *d, nat_shader *ps, ID3D11RenderTargetView *rtv, const nd_rect *r, ID3D11ShaderResourceView *s0, ID3D11ShaderResourceView *s1, ID3D11ShaderResourceView *s2, const float c[16])
 {
 	if (!ps || !rtv || !d->grade_cb)
@@ -1363,27 +1309,36 @@ int nd_ssao(nd *d, const nd_rect *r, const float k[8])
 		return 0;
 	if (!d->grade_cb)
 		d->grade_cb = make_cb(d, 64);
-	for (int pass = 0; pass < 2; pass++)
-		if (!d->ssao_ps[pass][ms]) {
-			static char src[8192];
-			snprintf(src, sizeof(src), "#define MS %d\n#define CB b0\n%s%s", ms, SSAO_HEAD, pass ? SSAO_APPLY : SSAO_AO);
-			d->ssao_ps[pass][ms] = nat_shader_from_hlsl(d->dev, src, 0, d->err, sizeof(d->err));
-			if (!d->ssao_ps[pass][ms]) {
+	for (int ps = 0; ps < SSAO_PS_COUNT; ps++)
+		if (!d->ssao_ps[ps][ms]) {
+			static char src[12288];
+			d->ssao_ps[ps][ms] = nat_shader_from_hlsl(d->dev, ssao_source(ps, ms, "b0", src, sizeof(src)), 0, d->err, sizeof(d->err));
+			if (!d->ssao_ps[ps][ms]) {
 				if (nat_log_hook)
-					nat_log_hook("native11: the SSAO shader %d (MSAA %d) did not compile: %.400s", pass, ms, d->err);
+					nat_log_hook("native11: the SSAO shader %d (MSAA %d) did not compile: %.400s", ps, ms, d->err);
 				d->ssao_failed = 1;
 				return 0;
 			}
 		}
-	if (!post_image(d, &d->grade_img, &d->grade_w, &d->grade_h, tw, th) || !post_image(d, &d->ao_img, &d->ao_w, &d->ao_h, tw, th))
+	if (!post_image(d, &d->grade_img, &d->grade_w, &d->grade_h, tw, th, 21) || !post_image(d, &d->ao_img, &d->ao_w, &d->ao_h, tw, th, 112) ||
+		!post_image(d, &d->aoz_img, &d->aoz_w, &d->aoz_h, SSAO_DEPTH_W(tw), SSAO_DEPTH_H(th), 114))
 		return 0;
 	if (!nd_stretch(d, NULL, r, d->grade_img, r, 0)) // the view's picture (resolved when multisampled)
 		return 0;
-	const int dbg = nd_ssao_debug; // QA: [display] ssao_debug=1 shows the occlusion term, 2 the depth, 3 a red picture (the pass draws)
-	const float c[16] = {(float)dbg, 0, 1, 1, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], (float)r->left, (float)r->top, (float)(r->right - r->left), (float)(r->bottom - r->top)};
-	if (!ssao_pass11(d, d->ssao_ps[0][ms], nat_image_rtv(d->ao_img, 0), r, NULL, dsrv, NULL, c))
+	const int w = r->right - r->left, h = r->bottom - r->top;
+	float c[16] = {(float)nd_ssao_debug, 0, 0, 0, k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7], (float)r->left, (float)r->top, (float)w, (float)h};
+	for (int l = 0; l < SSAO_LEVELS; l++) {
+		int at[4];
+		ssao_level_rect(w, h, l, at);
+		const nd_rect lr = {at[0], at[1], at[2], at[3]};
+		c[1] = (float)l, c[2] = (float)at[0], c[3] = (float)at[1];
+		if (!ssao_pass11(d, d->ssao_ps[SSAO_PS_DEPTH][ms], nat_image_rtv(d->aoz_img, 0), &lr, NULL, dsrv, NULL, c))
+			return 0;
+	}
+	ID3D11ShaderResourceView *z = nat_image_srv(d->aoz_img, 0);
+	if (!ssao_pass11(d, d->ssao_ps[SSAO_PS_AO][ms], nat_image_rtv(d->ao_img, 0), r, NULL, z, NULL, c))
 		return 0;
-	return ssao_pass11(d, d->ssao_ps[1][ms], nat_scene_rtv(d->dev), r, nat_image_srv(d->grade_img, 0), dsrv, nat_image_srv(d->ao_img, 0), c);
+	return ssao_pass11(d, d->ssao_ps[SSAO_PS_APPLY][ms], nat_scene_rtv(d->dev), r, nat_image_srv(d->grade_img, 0), z, nat_image_srv(d->ao_img, 0), c);
 }
 
 // The cinematic look over the rectangle `r` of the current target (NULL target = the scene): the rectangle is copied into an image of the target's size (resolved when the scene is

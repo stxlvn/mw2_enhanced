@@ -342,6 +342,7 @@ Modern Warfare 2 Enhanced (`mw2coop` inside: the folder, the scripts and the set
 
 - **NVIDIA**: the [DLSS SDK](https://github.com/NVIDIA/DLSS) (NVIDIA RTX SDKs License) behind DLSS and DLAA; [RTX Remix](https://github.com/NVIDIAGameWorks/rtx-remix), whose way of following moving objects the mod uses.
 - **AMD**: the [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), behind FSR 3 and the sharpening (RCAS, MIT license).
+- **Intel**: [XeGTAO](https://github.com/GameTechDev/XeGTAO) (MIT license), which the ambient occlusion follows.
 - **Microsoft**: Direct3D, [Direct3D 9 on 12](https://github.com/microsoft/D3D9On12) and the [shader compiler](https://github.com/microsoft/DirectXShaderCompiler).
 - **[SDL](https://libsdl.org)** 3 by Sam Lantinga and contributors (zlib license): the gamepads that are not Xbox pads. Unchanged.
 - **H\*-Mod fonts** by Vlad Loktionov, made for [h2-mod](https://github.com/alicealys/h2-mod): the fonts of the Russian game's new look, SIL Open Font License 1.1 (notes and license in `mw2coop\fonts`).

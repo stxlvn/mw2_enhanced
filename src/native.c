@@ -1942,7 +1942,7 @@ static void native_ssao_view(const long r[4], int ssao)
 		float vfov, zn, zmin, zmax;
 		static volatile LONG told_ao[3]; // (the first frame drawn, the first one not drawn, the first one without a camera: each logged once)
 		if (ng_camera(&vfov, &zn, &zmin, &zmax)) {
-			const float a[8] = {(float)ssao / 100.0f, 28.0f, zn, tanf(vfov * 0.5f), zmin, zmax, 1500.0f, 3500.0f};
+			const float a[8] = {(float)ssao / 100.0f, 40.0f, zn, tanf(vfov * 0.5f), zmin, zmax, 1500.0f, 3500.0f};
 			const int ok = natboot_ssao(r, a);
 			static volatile LONG drawn, tried;
 			InterlockedIncrement(&tried);

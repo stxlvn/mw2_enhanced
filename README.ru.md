@@ -342,6 +342,7 @@ Modern Warfare 2 Enhanced (внутри — `mw2coop`: так называютс
 
 - **NVIDIA**: [DLSS SDK](https://github.com/NVIDIA/DLSS) (лицензия NVIDIA RTX SDKs), на котором работают DLSS и DLAA; [RTX Remix](https://github.com/NVIDIAGameWorks/rtx-remix), чей способ следить за движущимися объектами использует мод.
 - **AMD**: [FidelityFX SDK](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK), на котором работают FSR 3 и повышение резкости (RCAS, лицензия MIT).
+- **Intel**: [XeGTAO](https://github.com/GameTechDev/XeGTAO) (лицензия MIT), по которому сделано затенение углов.
 - **Microsoft**: Direct3D, [Direct3D 9 on 12](https://github.com/microsoft/D3D9On12) и [компилятор шейдеров](https://github.com/microsoft/DirectXShaderCompiler).
 - **[SDL](https://libsdl.org)** 3 (Сэм Лантинга и соавторы, лицензия zlib): геймпады, которые не Xbox. Без изменений.
 - **Шрифты H\*-Mod** — Влад Локтионов, сделаны для [h2-mod](https://github.com/alicealys/h2-mod): новый вид русской игры, лицензия SIL Open Font License 1.1 (пояснения и текст лицензии — в `mw2coop\fonts`).

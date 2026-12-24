@@ -337,7 +337,7 @@ static int grade_impl(const long rect[4], const float k[12])
 	const nd_rect r = {(int)((float)rect[0] * sx + 0.5f), (int)((float)rect[1] * sy + 0.5f), (int)((float)rect[2] * sx + 0.5f), (int)((float)rect[3] * sy + 0.5f)};
 	return nd_grade(N.d, &r, k);
 }
-// SSAO ([display] ssao, native.c native_post_effects) over `rect` of the scene (the game's screen pixels), before the frame's 2D; not when the picture was upscaled. 1 when drawn.
+// SSAO ([display] ssao, native.c native_ssao_view) over `rect` of the scene (the game's screen pixels), before the late 3D effects and any upscaling: nothing once the picture was upscaled. 1 when drawn.
 static int ssao_impl(const long rect[4], const float k[8])
 {
 	if (!N.created || !N.d || nd_hud_scale[0] > 0)

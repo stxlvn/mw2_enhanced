@@ -46,6 +46,8 @@ PROGRAMS = {
     'dx11-shaders': ('natres2_test.c', 'src/dx/natres2.c src/dx/natres.c ' + D11),
     'dx11-lighting': ('natres3_test.c', 'src/dx/natres3.c src/dx/natres.c ' + D11),
     'dx12-draw-generic': ('natdraw_generic_test.c', D12),
+    'dx11-ssao': ('natssao_test.c', D11),
+    'dx12-ssao': ('natssao_test.c', D12),
 }
 # name: the command, from the repository's root
 COMMANDS = {
