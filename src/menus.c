@@ -43,6 +43,7 @@
 #include "localize.h"
 #include "devices.h"
 #include "native.h"
+#include "natguard.h"
 #include "padicon.h"
 #include "padopts.h"
 #include "gfxopts.h"
@@ -5588,12 +5589,29 @@ static int rejoin_address(const rejoin_info_t *r, uint8_t ip[4], uint16_t *port)
 
 // The host: its lobby continues the playthrough of the session that broke off (its save, its mission and checkpoint, as Continue does), lets the partner in
 // whatever the access, and is ready; the partner's game joins again by itself.
+static int rejoin_plain_map(const char *map) // (it goes into the command buffer)
+{
+	return map[0] && !strpbrk(map, " \t;\"\n");
+}
+
 static void rejoin_arrange_host(const rejoin_info_t *r)
 {
 	char map[64], start[64], spot[64] = "", cmd[320];
-	if (r->save[0] && progress_choose_file(r->save))
+	const int picked = r->save[0] && progress_choose_file(r->save);
+	if (picked)
 		save_picked = 1; // (the lobby stays on this save when the partner is known, not on his newest)
-	if (progress_chosen(map, sizeof(map), start, sizeof(start))) {
+	if (r->save[0] && !picked && rejoin_plain_map(r->map)) {
+		// It broke off before the playthrough's first save was written (the 32-bit game before the mission's first checkpoint): the newest save is another playthrough's, and the
+		// lobby went on with that one's mission (QA 2026-12-24). The mission of the session again, from where the lobby had it, or from its beginning after a restart of this game.
+		char now[64] = "";
+		game_dvar_raw("coop_mapName", now, sizeof(now));
+		const int same = !continuing && !strcmp(now, r->map);
+		continuing = 0;
+		add_member = 0;
+		snprintf(cmd, sizeof(cmd), "set coop_mapName %s\n%sset mw2coop_cp_start \"\"\nset mw2coop_cp_pos \"\"\nset mw2coop_snapload 0\n", r->map, same ? "" : "set start \"\"\n");
+		game_cbuf_addtext(cmd);
+		log_printf("menus: rejoin: %s was not written yet: the lobby has the session's mission '%s' again%s", r->save, r->map, same ? "" : ", from its beginning");
+	} else if (progress_chosen(map, sizeof(map), start, sizeof(start))) {
 		continuing = 1;
 		add_member = 0;
 		progress_chosen_spot(spot, sizeof(spot));
@@ -5604,9 +5622,22 @@ static void rejoin_arrange_host(const rejoin_info_t *r)
 	} else
 		log_printf("menus: rejoin: no save of the playthrough to continue: the lobby keeps its mission");
 	access_rejoin_partner(r->xuid);
+	if (party_full()) {
+		log_printf("menus: rejoin: the partner's place in the lobby is still held for his game of before: it is freed");
+		net_partner_left_lobby();
+	}
 	InterlockedExchange(&my_ready, 1);
 	send_ready();
 	update_texts();
+}
+
+// the host's lobby opened again on the playthrough (mw2coop_online continues the picked save), or on the session's mission when nothing of it was saved yet
+static void rejoin_host_lobby(const rejoin_info_t *r)
+{
+	const int picked = r->save[0] && progress_choose_file(r->save);
+	if (picked)
+		save_picked = 1;
+	host_lobby(!picked && r->save[0] && rejoin_plain_map(r->map) ? r->map : NULL);
 }
 
 static void rejoin_lobby_tick(int campaign, int ui)
@@ -5650,10 +5681,8 @@ static void rejoin_lobby_tick(int campaign, int ui)
 				// when the partner goes silent and lands in Special Ops' menu (QA 2026-11-23): the lobby is opened again on the playthrough
 				reopens++;
 				reopen_at = now + 6000;
-				if (r.save[0] && progress_choose_file(r.save))
-					save_picked = 1;
 				log_printf("menus: rejoin: the host is out of its lobby (ui state %d): the lobby is opened again (%d)", ui, reopens);
-				host_lobby(NULL);
+				rejoin_host_lobby(&r);
 			}
 			return;
 		}
@@ -5707,8 +5736,8 @@ static void rejoin_lobby_tick(int campaign, int ui)
 	// the partner: joins the host's address again until the host's party holds him (its ready packets say "full"), then is ready
 	const int in = base[RVA_PARTY_ACTIVE] && !base[RVA_PARTY_IS_HOST] && partner_present() && host_full && rejoin_same_partner(&r);
 	if (in) {
-		if (!joined) {
-			joined = 1;
+		if (joined != (attempts ? attempts : 1)) { // (after each join: one that broke off took the ready with it, and the host's count waited for it for good, QA 2026-12-24)
+			joined = attempts ? attempts : 1;
 			log_printf("menus: rejoin: back in the host's lobby after %d attempt(s): ready", attempts);
 			InterlockedExchange(&my_ready, 1);
 			send_ready();
@@ -5770,9 +5799,7 @@ static void rejoin_yes_f(void)
 	rejoin_info(&r);
 	if (r.host) {
 		rejoin_set_state(REJOIN_HOST_WAIT, "the host opens the lobby again");
-		if (r.save[0] && progress_choose_file(r.save))
-			save_picked = 1;
-		host_lobby(NULL); // (mw2coop_online: the lobby continues the picked save)
+		rejoin_host_lobby(&r);
 	} else
 		rejoin_set_state(REJOIN_CLIENT_JOIN, "the partner joins the host again");
 }
@@ -5897,6 +5924,9 @@ static void tick_f(void)
 	saveshare_lobby_tick(campaign);
 	firewall_tick(campaign && base[RVA_PARTY_IS_HOST] && !split_mode); // the second player is on this PC: nothing to let in
 	update_tick(lobby_ui == 1 && !campaign && !spec_split && !split_mode && !base[RVA_PARTY_ACTIVE]); // the updater's popups: at the main menu only
+#ifdef _WIN64
+	natguard_tick(lobby_ui == 1 && !campaign && !spec_split && !split_mode && !base[RVA_PARTY_ACTIVE]); // what became of the DirectX 11 / 12 renderer
+#endif
 	if (!campaign) {
 		InterlockedExchange(&my_ready, 0);
 		InterlockedExchange(&partner_ready, 0);

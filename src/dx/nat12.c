@@ -1388,6 +1388,8 @@ void nat12_report_removed(nat_device *d, const char *where)
 }
 
 
+int nat_no_device;
+
 int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size)
 {
 	*out = NULL;
@@ -1401,6 +1403,7 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 		free(d);
 		return 0;
 	}
+	nat_no_device = 1; // (until the device is there)
 	if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&d->factory))) {
 		set_err(err, err_size, "DXGI factory %lu", 0);
 		free(d);
@@ -1413,6 +1416,7 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 		nat_destroy(d);
 		return 0;
 	}
+	nat_no_device = 0;
 	if (getenv("MW2COOP_QA_NODRVCACHE")) { // QA: a player's first run, whose driver has none of the mod's shaders compiled yet: this process does not use the driver's or Direct3D's
 		// shader caches (Windows developer mode only; nothing is deleted, other programs keep theirs)
 		ID3D12Device9 *d9 = NULL;
@@ -2022,9 +2026,25 @@ static int final_passes(nat_device *d, ID3D12Resource *back, UINT bi)
 }
 
 static void qa_hitch_present(nat_device *d); // (QA, MW2COOP_HITCHLOG: below, by the shaders)
+void (*nat_lost_hook)(long reason, const char *where);
+int (*nat_qa_lose_hook)(void);
+
+long nat_removed_reason(nat_device *d)
+{
+	const HRESULT why = d && d->dev ? ID3D12Device_GetDeviceRemovedReason(d->dev) : S_OK;
+	return FAILED(why) ? (long)why : 0;
+}
+
 int nat_present(nat_device *d)
 {
 	nq_drain(); // (the final passes and the present use the list directly)
+	if (nat_qa_lose_hook && nat_qa_lose_hook()) { // QA: a real removal, of this process's device only
+		ID3D12Device5 *d5 = NULL;
+		if (SUCCEEDED(ID3D12Device_QueryInterface(d->dev, &IID_ID3D12Device5, (void **)&d5))) {
+			ID3D12Device5_RemoveDevice(d5);
+			ID3D12Device5_Release(d5);
+		}
+	}
 	d->presents++;
 	d->rt_tid = GetCurrentThreadId();
 	nc_frame_tick(); // (natcache.h: a level's load that waits for the shaders, then for the pipelines queued here)
@@ -2123,6 +2143,17 @@ int nat_present(nat_device *d)
 	if (!hold)
 		fpslog_tick(1); // (QA: MW2COOP_FPSLOG)
 	HRESULT hr = hold ? S_OK : IDXGISwapChain3_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
+	if (FAILED(hr)) {
+		static int told;
+		const long why = nat_removed_reason(d);
+		if (told++ < 5 && nat_log_hook)
+			nat_log_hook("native12: the present failed: %08lx, the device's removal reason %08lx", (unsigned long)hr, (unsigned long)why);
+		if (why) {
+			nat12_report_removed(d, "the present");
+			if (nat_lost_hook)
+				nat_lost_hook(why, "the present");
+		}
+	}
 	QueryPerformanceCounter(&ts2);
 	if (TS.state > 0) {
 		QueryPerformanceFrequency(&tsf);

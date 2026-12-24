@@ -335,6 +335,23 @@ menuDef {
 	}
 }
 
+// What became of the mod's DirectX 11 / 12 renderer: it could not start, or the graphics card was lost (src/natguard.c)
+menuDef {
+	name "mw2coop_video_note"
+	title "@MW2COOP_VIDEO_TITLE"
+	question "@MW2COOP_VIDEO_Q"
+	itemDef {
+		name "yes"
+		text "@MW2COOP_UPDATE_CLOSE"
+		action { play "mouse_click"; close self; }
+	}
+	itemDef {
+		name "no"
+		text "@MW2COOP_UPDATE_CLOSE"
+		action { play "mouse_click"; close self; }
+	}
+}
+
 // Split screen lobby: each player's difficulty (the console game has one popup for each: popmenu_specialops_splitscreen_difficulty_p1 / _p2; its levels are the game's own 0-3)
 menuDef {
 	name "mw2coop_skill_p1"

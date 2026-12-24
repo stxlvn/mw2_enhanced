@@ -9,3 +9,5 @@ void update_tick(int main_menu);
 const char *update_version(void);
 // starts the game again once this process has ended (a rundll32 helper of the mod's DLL), then quits the game; who names the caller in the log
 void update_relaunch(const char *who);
+// the helper alone, for a caller that ends the process itself (natguard.c)
+void update_relaunch_helper(const char *who);

@@ -529,6 +529,26 @@ REFERENCE           MW2COOP_UPDATE_QUIT
 LANG_ENGLISH        "Quit the game"
 LANG_RUSSIAN        "Выйти из игры"
 
+REFERENCE           MW2COOP_VIDEO_TITLE
+LANG_ENGLISH        "Graphics"
+LANG_RUSSIAN        "Графика"
+
+REFERENCE           MW2COOP_VIDEO_NOSTART_FMT
+LANG_ENGLISH        "DirectX %d could not start on this PC.\nThe game runs with DirectX 9 now.\nTo change it: Settings, Enhanced"
+LANG_RUSSIAN        "DirectX %d не запустился на этом компьютере.\nТеперь игра работает на DirectX 9.\nВернуть: «Настройки», Enhanced"
+
+REFERENCE           MW2COOP_VIDEO_UNFINISHED_FMT
+LANG_ENGLISH        "The last start with DirectX %d broke off.\nThe game runs with DirectX 9 now.\nTo change it: Settings, Enhanced"
+LANG_RUSSIAN        "Прошлый запуск на DirectX %d оборвался.\nТеперь игра работает на DirectX 9.\nВернуть: «Настройки», Enhanced"
+
+REFERENCE           MW2COOP_VIDEO_LOST_FMT
+LANG_ENGLISH        "The graphics card stopped responding\n(DirectX %d), and the game was restarted."
+LANG_RUSSIAN        "Видеокарта перестала отвечать\n(DirectX %d), игра была перезапущена."
+
+REFERENCE           MW2COOP_VIDEO_LOST2_FMT
+LANG_ENGLISH        "The graphics card stopped responding twice\nwith DirectX %d. The game runs with DirectX 9 now.\nTo change it: Settings, Enhanced"
+LANG_RUSSIAN        "Видеокарта дважды перестала отвечать\nна DirectX %d. Теперь игра работает на DirectX 9.\nВернуть: «Настройки», Enhanced"
+
 REFERENCE           MW2COOP_UPDATE_CLOSE
 LANG_ENGLISH        "Close"
 LANG_RUSSIAN        "Закрыть"

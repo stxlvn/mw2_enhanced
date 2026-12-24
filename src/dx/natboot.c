@@ -13,6 +13,7 @@
 #include "../hook.h"
 #include "../log.h"
 #include "../settings.h"
+#include "../natguard.h"
 #include "../console.h"
 #include "natbring.h"
 #include "natsites_gen.h"
@@ -162,7 +163,9 @@ static void w_453c0(void) { InterlockedIncrement(&hits[40]); if (!N.created) ret
 static void w_10410(void) { InterlockedIncrement(&hits[41]); ngfr_retire(&N.pace); }
 static int w_45010(void) { InterlockedIncrement(&hits[42]); return !ngfr_pending(&N.pace, *(void **)(exe + NGFR_LAST_EVENT)) ; }
 static int w_2f800(void) { InterlockedIncrement(&hits[43]); return ngfr_pending(&N.pace, *(void **)(*(uint8_t **)(exe + 0x410fd00) + 0x419c8)); }
-static void w_10de0(void) { InterlockedIncrement(&hits[44]); nbr_init(&N); }
+static long dev_removed(void) { return N.dev ? nat_removed_reason(N.dev) : 0; }
+static void dev_lost(long why, const char *where) { natguard_lost(NB_API, why, where); }
+static void w_10de0(void) { InterlockedIncrement(&hits[44]); natguard_device_begin(NB_API, dev_removed); nbr_init(&N); }
 static void w_noop(void) {}
 // the call of the scene's late 3D effects pass (rva 0x63680, the scene in rcx: dust, smoke, sparks, muzzle flashes over the lit world, depth test on) at 0x5c5bf in the scene's draw:
 // SSAO goes over the lit world before it (native.c native_fx_ssao: before the effects and the game's post passes, the blur among them), and FSR 3's reactive mask is made
@@ -454,7 +457,7 @@ static void w_45060(unsigned flags)
 		extern int native_nat_frame_hidden(void);
 		if (native_nat_frame_hidden()) {
 			natframe_skip_present = 1;
-			ngfr_present_and_issue(&N.pace);
+			ngfr_present_and_issue(&N.pace); // (not shown)
 			return;
 		}
 	}
@@ -609,12 +612,14 @@ static void w_45060(unsigned flags)
 		lstrcatA(path, name);
 		log_printf("native11: frame %d, scene saved: %s", frame, nat_save_scene_bmp(N.dev, path) ? "yes" : "no");
 	}
-	ngfr_present_and_issue(&N.pace);
+	if (ngfr_present_and_issue(&N.pace) >= 0)
+		natguard_frame();
 }
 static const char *safe_str(const char *p) { return (p && !IsBadReadPtr(p, 1)) ? p : "?"; }
 static void w_sys_error(const char *fmt, const char *a, const char *b, const char *c)
 {
 	log_printf("native11: ENGINE ERROR: %s | %s | %s | %s", safe_str(fmt), safe_str(a), safe_str(b), safe_str(c));
+	natguard_engine_error(safe_str(fmt));
 	ExitProcess(3);
 }
 static void w_242a0(void)
@@ -1061,6 +1066,8 @@ static void install_all(void)
 	memset(&N, 0, sizeof(N));
 	nbr_bind(&N, exe);
 	nat_log_hook = log_printf;
+	nat_lost_hook = dev_lost;
+	nat_qa_lose_hook = natguard_qa_lose;
 #ifndef NAT_BACKEND_12
 	{
 		extern int native_skin_stores_plain(void);

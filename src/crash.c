@@ -11,6 +11,7 @@
 #include "game.h"
 #include "hook.h"
 #include "native.h"
+#include "natguard.h"
 #include "scrdebug_stack.h"
 #include "log.h"
 
@@ -238,6 +239,9 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
 	}
 	if (logged == 1)
 		write_crash_dump(info);
+#ifdef _WIN64
+	natguard_on_error("a crash"); // (the graphics card was lost and a call into its device failed before the renderer noticed: the game is started again)
+#endif
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 

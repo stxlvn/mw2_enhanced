@@ -370,6 +370,7 @@ int nat_create(const nat_params *p, nat_device **out, char *err, size_t err_size
 	HRESULT hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, 1, D3D11_SDK_VERSION, &d->dev, NULL, &d->ctx);
 	if (FAILED(hr) && getenv("MW2COOP_NAT_WARP")) // tests on machines without a usable adapter
 		hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, lv, 1, D3D11_SDK_VERSION, &d->dev, NULL, &d->ctx);
+	nat_no_device = FAILED(hr);
 	if (FAILED(hr)) {
 		set_err(err, err_size, "D3D11CreateDevice: %lx", (unsigned long)hr);
 		free(d);
@@ -532,9 +533,22 @@ static void dump_back(nat_device *d, unsigned n)
 	ID3D11Texture2D_Release(st);
 }
 
+void (*nat_lost_hook)(long reason, const char *where);
+int (*nat_qa_lose_hook)(void);
+int nat_no_device;
+static int qa_lost; // QA: Direct3D 11 has no call that removes a device, so its answers are made up from here on
+
+long nat_removed_reason(nat_device *d)
+{
+	const HRESULT why = !d || !d->dev ? S_OK : qa_lost ? DXGI_ERROR_DEVICE_REMOVED : ID3D11Device_GetDeviceRemovedReason(d->dev);
+	return FAILED(why) ? (long)why : 0;
+}
+
 int nat_present(nat_device *d)
 {
 	nc_frame_tick(); // (natcache.h: a level's load that waits for the shaders)
+	if (nat_qa_lose_hook && nat_qa_lose_hook())
+		qa_lost = 1;
 	if (d->hdr_on && final_passes(d)) {
 		static unsigned n_present;
 		if (getenv("MW2COOP_DUMPBACK") && ns_dump_wanted(++n_present))
@@ -545,7 +559,15 @@ int nat_present(nat_device *d)
 	else
 		ID3D11DeviceContext_CopyResource(d->ctx, (ID3D11Resource *)d->backbuffer, (ID3D11Resource *)d->scene);
 	fpslog_tick(1); // (QA: MW2COOP_FPSLOG)
-	HRESULT hr = IDXGISwapChain_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
+	HRESULT hr = qa_lost ? DXGI_ERROR_DEVICE_REMOVED : IDXGISwapChain_Present(d->swap, d->p.vsync ? 1 : 0, ns_present_flags(d->tearing, d->p.vsync, d->fullscreen_set));
+	if (FAILED(hr)) {
+		static int told;
+		const long why = nat_removed_reason(d);
+		if (told++ < 5 && nat_log_hook)
+			nat_log_hook("native11: the present failed: %08lx, the device's removal reason %08lx", (unsigned long)hr, (unsigned long)why);
+		if (why && nat_lost_hook)
+			nat_lost_hook(why, "the present");
+	}
 	if (d->waitable) // the next frame starts when the swap chain can take it (at most the set number of frames are queued: lower input latency)
 		WaitForSingleObjectEx(d->waitable, 100, TRUE);
 	if (hr == DXGI_STATUS_OCCLUDED)

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "../log.h"
+#include "../natguard.h"
 #include "../settings.h"
 #include "../upscale.h"
 
@@ -366,8 +367,14 @@ int nbr_start(nbr *n, uint8_t *p)
 	char err[160] = "";
 	RD_I32(e, G_DEPTH_FMT) = 0x4b;
 	log_printf("native11: nbr_start: window %p, %ux%u, mode %d, refresh %u, samples %d", np.hwnd, np.width, np.height, RD_I32(p, 0xc), np.refresh, np.msaa);
-	if (!nat_create(&np, &n->dev, err, sizeof(err))) {
+	const int qa_none = natguard_qa_no_device();
+	if (qa_none || !nat_create(&np, &n->dev, err, sizeof(err))) {
+		if (qa_none) {
+			lstrcpynA(err, "QA: no device", sizeof(err));
+			nat_no_device = 1;
+		}
 		log_printf("native11: nat_create failed: %s", err);
+		lstrcpynA(n->start_error, err, sizeof(n->start_error));
 		RD_U8(e, G_STARTED) = 1;
 		return 0;
 	}
@@ -707,13 +714,16 @@ void nbr_init(nbr *n)
 			n->fn.after_window();
 			return;
 		}
+		if (nat_no_device) // there is no device at any size: the game goes back to Direct3D 9 (natguard.c)
+			natguard_start_failed(NB_API, n->start_error);
 		// the start failed: fall back to a smaller setting, one dvar at a time (samples, refresh, resolution)
 		void *d_samples = RD_PTR(e, D_SAMPLES), *d_refresh = RD_PTR(e, D_REFRESH), *d_mode = RD_PTR(e, D_MODE);
 		if (RD_I32(d_samples, 0x10) < 2) {
 			if (RD_I32(d_refresh, 0x10) < 1 || RD_I32(e, 0x4113730) < 0x3d) {
-				if (RD_I32(d_mode, 0x10) < 1 || (RD_I32(e, 0x4113728) < 0x281 && RD_I32(e, 0x411372c) < 0x1e1))
+				if (RD_I32(d_mode, 0x10) < 1 || (RD_I32(e, 0x4113728) < 0x281 && RD_I32(e, 0x411372c) < 0x1e1)) {
+					natguard_start_failed(NB_API, n->start_error);
 					n->fn.quit();
-				else
+				} else
 					n->fn.dvar_set(d_mode, RD_I32(d_mode, 0x10) - 1);
 			} else {
 				n->fn.dvar_set(d_refresh, RD_I32(d_refresh, 0x10) - 1);

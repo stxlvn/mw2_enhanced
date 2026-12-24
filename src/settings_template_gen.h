@@ -75,6 +75,7 @@ static const char settings_template[] =
 	"; are ignored while it is on). Settings > Enhanced > DirectX has a row for it (next start).\n"
 	"directx11=0\n"
 	"; Experimental, 0 (off) by default (64-bit build only): the same with the mod's own Direct3D 12 renderer (nothing creates or calls a Direct3D 9 or 11 object). The same gaps as directx11. If both are 1, 12 is used.\n"
+	"; When one of the two cannot start, or the graphics card is lost twice within half an hour with it, the mod sets both back to 0: the game runs with DirectX 9, and the main menu says why.\n"
 	"directx12=0\n"
 	"; 1 (default) or 0, the native DirectX 12 renderer: its calls to the graphics driver run on a thread of their own beside the game's render thread (with six logical processors or more for the game): on\n"
 	"; a heavy level's split screen (dcemp) about 5% more frames a second, for about three quarters of a processor core. 0: everything on the render thread, as before.\n"

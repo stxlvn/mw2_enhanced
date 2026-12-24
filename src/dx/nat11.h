@@ -148,6 +148,10 @@ nat_buffer *nat_buffer_create_static(nat_device *d, unsigned size, int is_index,
 // A vertex buffer locked by the engine for a whole frame (Direct3D 9 Lock through the vtable) and written by its worker threads: *used is the engine's counter of the reserved bytes;
 // nat_buffer_sync copies the reserved part to the GPU before a draw reads it (nat_buffer_is_staged tells which buffers need it)
 extern void (*nat_log_hook)(const char *fmt, ...); // diagnostics: set by the mod, NULL in the tests
+extern void (*nat_lost_hook)(long reason, const char *where); // the device was removed (a driver reset or update, a hang), told at the present: set by the mod (natguard.c), NULL in the tests
+extern int (*nat_qa_lose_hook)(void); // QA: 1 at the present that is to lose the device
+extern int nat_no_device; // nat_create failed at the device itself: no smaller size or sample count helps
+long nat_removed_reason(nat_device *d); // why the device was removed (DXGI_ERROR_...), 0 while it is fine
 // set by the mod (NULL in the tests): makes the game's skinning stores plain ones, so a staged ring can be cached memory; 1 when it did (src/native.c native_skin_stores_plain)
 extern int (*nat_skin_plain_hook)(void);
 nat_buffer *nat_buffer_create_staged(nat_device *d, unsigned size, const volatile int *used);

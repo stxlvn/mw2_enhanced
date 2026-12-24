@@ -31,5 +31,7 @@ void net_link_rtt(int *last, int *most);
 void net_link_stat(const char *line);
 // QA (netwatch.c mw2coop_netqa_tokreset): this PC's token state as after a start of the game
 void net_qa_token_reset(void);
+// the host, back in its lobby after a break: its own game is told that the partner of before left the lobby (rejoin, menus.c)
+void net_partner_left_lobby(void);
 // lockstep.c: the packets and bytes sent to the partner and got from him since the last call (the game's and the mod's), and the biggest packet sent
 void net_traffic(int *up_bytes, int *up_packets, int *up_biggest, int *down_bytes, int *down_packets);

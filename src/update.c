@@ -731,6 +731,14 @@ void CALLBACK mw2coop_relaunch(HWND hwnd, HINSTANCE inst, LPSTR cmd, int show)
 // the Enhanced page's pop-up after a row that takes effect at the next start (a tester, 2026-12-06: "it saves, but the game does not restart"; its Yes only quit).
 void update_relaunch(const char *who)
 {
+	update_relaunch_helper(who);
+	game_cbuf_addtext("quit\n");
+}
+
+// The helper alone: the caller ends the process.
+void update_relaunch_helper(const char *who)
+{
+	dir_init();
 	char path[MAX_PATH + 64], dll[MAX_PATH + 300], sys[MAX_PATH], cmd[3 * MAX_PATH + 400];
 	if (old_dll[0])
 		lstrcpynA(dll, old_dll, sizeof(dll)); // the code that runs now (the new winmm.dll is in its place)
@@ -748,7 +756,6 @@ void update_relaunch(const char *who)
 		log_printf("%s: restarting the game", who);
 	} else
 		log_printf("%s: the restart helper could not be started (error %lu): the game quits, start it again", who, (unsigned long)GetLastError());
-	game_cbuf_addtext("quit\n");
 }
 
 // mw2coop_update_restart: the popup's Restart

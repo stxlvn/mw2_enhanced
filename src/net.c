@@ -946,15 +946,17 @@ static int WINAPI my_sendto(SOCKET s, const char *buf, int len, int flags, const
 	// "RA <sequence>"). A host whose game crashed never answers: the goodbye went on about 2.5 minutes, and no join of the partner's got through meanwhile (QA
 	// 2026-11-23: the host's game killed and started again, the partner back only at his 21st attempt). Once the break is known here, the mod answers it in
 	// the host's place; a host that is still there answers too, and the second answer is one the game has no use for.
+	// The same the other way round: a partner whose game came back within seconds (natguard.c restarts it by itself) did not know the host's goodbye to the game before it,
+	// the host went on sending it, and it ended the partner's new join (QA 2026-12-24: he was in the lobby for a second).
 	if (len > 8 && to && to->sa_family == AF_INET && *(const unsigned int *)buf == 0xffffffffu && buf[4] == 'R' && !memcmp(buf + 7, "coopDis", 8) &&
-	    rejoin_state() == REJOIN_CLIENT_JOIN && from_partner(to)) {
+	    (rejoin_state() == REJOIN_CLIENT_JOIN || rejoin_state() == REJOIN_HOST_WAIT) && from_partner(to)) {
 		char ack[24];
 		const unsigned seq = (unsigned)(uint8_t)buf[5] << 8 | (uint8_t)buf[6];
 		const int n = snprintf(ack, sizeof(ack), "\xff\xff\xff\xffRA %u", seq) + 1; // (with its 0, as the game sends it)
 		hold_push(to, tolen < (int)sizeof(struct sockaddr_storage) ? tolen : (int)sizeof(struct sockaddr_storage), ack, n);
 		static volatile LONG told;
 		if (!InterlockedExchange(&told, 1))
-			log_printf("net: the partner's goodbye to the host after the break is answered in the host's place (RA %u)", seq);
+			log_printf("net: this game's goodbye after the break is answered in the other player's place (RA %u)", seq);
 	}
 	log_packet("send", to, buf, len);
 	hs_sent(buf, len, to);
@@ -1101,6 +1103,21 @@ static void hold_push(const struct sockaddr *from, int fromlen, const char *data
 	memcpy(h->data, data, len);
 	hold_count++;
 	LeaveCriticalSection(&hold_lock);
+}
+
+// The host, back in its lobby after a break: the partner's place there is held for his game of before until it has been silent for the lobby's 10 s or so, and the game answers a new
+// connect from his address meanwhile only with the packet's receipt. A partner who came back sooner sat in the lobby until that time was over, was dropped, and got in at his next
+// try 8 s after the first (QA 2026-12-24). So the game reads what a client that leaves a lobby sends by itself ("disLobby"), from his address: the place is free at once.
+void net_partner_left_lobby(void)
+{
+	static const char bye[] = "\xff\xff\xff\xff" "disLobby"; // (with its 0)
+	struct sockaddr_in to;
+	EnterCriticalSection(&peer_lock);
+	const int known = peer_socket != INVALID_SOCKET;
+	to = peer;
+	LeaveCriticalSection(&peer_lock);
+	if (known)
+		hold_push((const struct sockaddr *)&to, sizeof(to), bye, sizeof(bye));
 }
 
 // The game's UDP socket, learnt from its own polling: the game reads its socket every frame (NET_GetPacket), with or without a packet waiting. Until then

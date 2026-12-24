@@ -24,6 +24,7 @@
 #include "log.h"
 #include "game.h"
 #include "inisync.h"
+#include "natguard.h"
 #include "settings.h"
 #include "settings_template_gen.h"
 #include "voicefix.h"
@@ -300,6 +301,13 @@ void settings_load(void)
 		aniso_level = 16;
 	if (directx12_on)
 		directx11_on = 0; // one native renderer at a time (12 wins)
+#ifdef _WIN64
+	{ // a renderer whose last start failed gives way to the game's Direct3D 9 (natguard.c)
+		const int api = natguard_start(directx12_on ? 12 : directx11_on ? 11 : 0, path);
+		directx12_on = api == 12;
+		directx11_on = api == 11;
+	}
+#endif
 	if (directx11_on || directx12_on) { // the native renderer: nothing creates a Direct3D 9 device, so every feature that is built on one is off
 		if (d3d9ex_on || d3d9on12_on)
 			log_printf("settings: [display] directx%d=1: d3d9ex / d3d9on12 are ignored (they work on a Direct3D 9 device)", directx12_on ? 12 : 11);

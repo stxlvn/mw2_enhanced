@@ -60,7 +60,14 @@ typedef struct {
 	ngfr_frame frame;
 	int created;
 	void *sentinel; // what the game's device globals hold: the tripwire object of natboot
+	char start_error[160]; // what nat_create said when the last start failed
 } nbr;
+
+#ifdef NAT_BACKEND_12
+#define NB_API 12 // the DirectX version of this copy of the renderer (build.sh)
+#else
+#define NB_API 11
+#endif
 
 // binds the function pointers to the exe (base + rva)
 void nbr_bind(nbr *n, uint8_t *exe);

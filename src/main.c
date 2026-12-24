@@ -21,6 +21,7 @@
 #include "climbads.h"
 #include "window.h"
 #include "native.h"
+#include "natguard.h"
 #include "game.h"
 #include "localize.h"
 #include "lockstep.h"
@@ -208,6 +209,7 @@ BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID reserved)
 				 (unsigned long long)((uint8_t *)frames[i] - (uint8_t *)mod));
 		}
 		log_printf("main: process exit, stack:%s", line);
+		natguard_exit();
 		return TRUE;
 	}
 	if (reason != DLL_PROCESS_ATTACH)
