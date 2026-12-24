@@ -40,6 +40,21 @@ static nd_decl *id_decl(void *p) { return p; }
 static nat_image *id_image(void *p) { return p; }
 static const nd_ops OPS = {id_shader, id_decl, id_image, NULL};
 
+// Direct3D 12 leaves a draw out while the workers make its shaders or its pipeline state, and does not show that frame; the frame after it, for which the present has waited, has the draw.
+// Here the same: the draw again after the present's wait (once for the shaders, once for the pipeline state), so that the pixels do not hang on how fast the workers are.
+#ifdef NAT_BACKEND_12
+int nd_pipelines_hold(void);
+#endif
+static int draw(nd *d, ng_state *g)
+{
+	int ok = nd_draw_indexed(d, g, 0, 0, 2);
+#ifdef NAT_BACKEND_12
+	for (int i = 0; !ok && i < 3 && nd_pipelines_hold(); i++)
+		ok = nd_draw_indexed(d, g, 0, 0, 2);
+#endif
+	return ok;
+}
+
 int main(void)
 {
 	WNDCLASSA wc = {0};
@@ -85,7 +100,7 @@ int main(void)
 	g.sampler_word[0] = 1u << 8 | 1u << 12 | 3u << 20 | 3u << 22 | 3u << 24; // point min / mag, no mip filter, clamp
 	const float black[4] = {0, 0, 0, 1};
 	nd_clear(d, 1, black, 1.0f, 0);
-	CHECK(nd_draw_indexed(d, &g, 0, 0, 2), "draw refused: %s", nd_last_error(d));
+	CHECK(draw(d, &g), "draw refused: %s", nd_last_error(d));
 	nat_image *scene = NULL; // NULL = the scene
 	{
 		const uint32_t a = read_pixel(dev, scene, 10, 10, 64, 64), b = read_pixel(dev, scene, 50, 10, 64, 64), c = read_pixel(dev, scene, 10, 50, 64, 64), e = read_pixel(dev, scene, 50, 50, 64, 64);
@@ -99,7 +114,7 @@ int main(void)
 	g.ps_c[0][2] = 1;
 	g.ps_c[0][3] = 0.5f;
 	g.ps_dirty[0] |= 1;
-	CHECK(nd_draw_indexed(d, &g, 0, 0, 2), "blend draw refused: %s", nd_last_error(d));
+	CHECK(draw(d, &g), "blend draw refused: %s", nd_last_error(d));
 	{
 		const uint32_t a = read_pixel(dev, scene, 10, 10, 64, 64); // red under 50% blue: (127, 0, 128)
 		const int r = (a >> 16) & 255, gg = (a >> 8) & 255, b = a & 255;
@@ -112,7 +127,7 @@ int main(void)
 	g.ps_c[0][2] = 0;
 	g.ps_c[0][0] = 1;
 	g.ps_dirty[0] |= 1;
-	nd_draw_indexed(d, &g, 0, 0, 2);
+	draw(d, &g);
 	{
 		const uint32_t a = read_pixel(dev, scene, 10, 10, 64, 64);
 		CHECK(((a >> 16) & 255) >= 126 && ((a >> 16) & 255) <= 129, "colour untouched with an alpha-only write mask: %08x", a);
@@ -128,7 +143,7 @@ int main(void)
 		g.ps = ps_tex;
 		g.word0 = 1u << 27 | 1u << 28 | 1u << 14 | 1u << 11;
 		g.tex[0] = rt;
-		CHECK(nd_draw_indexed(d, &g, 0, 0, 2), "feedback draw refused: %s", nd_last_error(d));
+		CHECK(draw(d, &g), "feedback draw refused: %s", nd_last_error(d));
 		const uint32_t a = read_pixel(dev, rt, 20, 20, 64, 64);
 		CHECK(a == 0x00000000u, "target as input samples zero: %08x", a);
 		nat_image_destroy(rt);
@@ -140,7 +155,7 @@ int main(void)
 		g.tex[0] = im;
 		g.word0 = 1u << 27 | 1u << 28 | 1u << 14 | 1u << 11;
 		nd_clear(d, 1, black, 1.0f, 0);
-		nd_draw_indexed(d, &g, 0, 0, 2); // the 2x2 texture over the scene again
+		draw(d, &g); // the 2x2 texture over the scene again
 		nat_image_desc cd = {NAT_IMAGE_2D, 64, 64, 1, 1, 21, NAT_RENDER_TARGET, 0}, hd = {NAT_IMAGE_2D, 32, 32, 1, 1, 21, NAT_RENDER_TARGET, 0};
 		nat_image *copy = nat_image_create(dev, &cd), *half = nat_image_create(dev, &hd);
 		CHECK(nd_stretch(d, NULL, NULL, copy, NULL, 0), "copy refused");

@@ -385,7 +385,7 @@ static int entries_move(uint8_t *base)
 	const size_t bytes = (size_t)(ENTRIES + 1) * 24;
 	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
 	uint8_t *arr = NULL;
-	for (uintptr_t at = ((uintptr_t)base + nt->OptionalHeader.SizeOfImage + 0xfffff) & ~(uintptr_t)0xfffff; !arr && at < (uintptr_t)base + 0x70000000; at += 0x100000)
+	for (uintptr_t at = ((uintptr_t)base + nt->OptionalHeader.SizeOfImage + 0xfffff) & ~(uintptr_t)0xfffff; !arr && at < (uintptr_t)base + 0x70000000; at += 0x100000) // raw-ok: a window of the address space after the exe, no address of the game
 		arr = VirtualAlloc((void *)at, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 	if (!arr || (uintptr_t)(arr - base) + bytes > 0x7fffffff) {
 		if (arr)

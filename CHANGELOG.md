@@ -21,6 +21,7 @@
 - **"Enter an address" takes a name too** (a DDNS or VPN name instead of the numbers).
 - **The partner's lobby shows the host's settings**: friendly fire, "If not revived" and the change of looks, as dimmed rows.
 - **Both PCs' link figures in each log**: once a minute each PC writes how long it waited for the other and the round trip, and sends the line into the partner's log, so one player's report has both sides; beside it, how many packets and bytes a second it sends and gets. At each level the host's log also says how far behind the partner may fall before the host waits. The console command `mw2coop_steam_status` writes the state of the Steam path.
+- **Tests on GitHub on every change.** `python -I tools/run_tests.py` builds and runs the 22 checks that need no game, side by side, in about 15 seconds: the updater, the packet guard, the settings and menu readers, the generated files, and the DirectX 11 and 12 renderer, which draws and reads the pixels back. The new workflow `tests.yml` runs it on every push and pull request. The renderer's tests from November no longer linked and are up to date again. The mod in the game itself is still tested by hand.
 
 ## v1.8.4 (2026-12-22)
 

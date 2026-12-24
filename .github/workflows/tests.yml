@@ -1,0 +1,51 @@
+name: Tests
+
+# Every test of the mod that needs no game (tools/run_tests.py): the static checks, the generated files, the updater, the packet guard, the menu and settings readers, and the
+# Direct3D 11 / 12 renderer's own tests, which draw and read the pixels back. On Windows, because the tests are Windows programs; the runner has no graphics card, so they draw on
+# Windows' software device. Needs no game files and no secrets: safe for pull requests from forks (read-only token).
+# NOT checked here: the mod in the game (network pairs, missions) and whether the patches fit the game's scripts. Run those locally.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # llvm-mingw, the toolchain build.sh uses: the same release as the other workflows, its archive for Windows, pinned by SHA-256
+  LLVM_MINGW_VERSION: "20261006"
+  LLVM_MINGW_SHA256: "317492c456aa27ee607a5919f1d2d38dcdc1112516a24d0bf4b00d078f52d17a"
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Files as they are in the repository
+        run: git config --global core.autocrlf false
+
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Install llvm-mingw (pinned)
+        run: |
+          name="llvm-mingw-${LLVM_MINGW_VERSION}-ucrt-x86_64"
+          curl -fsSL -o "$RUNNER_TEMP/llvm-mingw.zip" "https://github.com/mstorsjo/llvm-mingw/releases/download/${LLVM_MINGW_VERSION}/${name}.zip"
+          echo "${LLVM_MINGW_SHA256} *$(cygpath -u "$RUNNER_TEMP")/llvm-mingw.zip" | sha256sum -c -
+          # (without the two ARM targets: a third less to unpack)
+          7z x -y -bso0 -bsp0 -o"$RUNNER_TEMP" "$RUNNER_TEMP/llvm-mingw.zip" "-x!$name/aarch64-w64-mingw32" "-x!$name/armv7-w64-mingw32"
+          echo "LLVM_MINGW=$(cygpath -m "$RUNNER_TEMP")/${name}" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: python -I tools/run_tests.py

@@ -21,13 +21,13 @@ static void expect(int ok, const char *what)
 
 int main(void)
 {
-	const MenuItem *i = menutable_item("main_text", 0);
-	expect(i && !strcmp(i->name, "mw2coop_campaign_btn"), "first main button");
-	expect(i && !strcmp(i->action, "\"play\" \"mouse_click\" ; \"setGameMode\" \"sp\" ; \"setdvar\" \"specialops\" 0 ; \"open\" \"mw2coop_campaign\" ; "), "its script is the game's parsed form (a number stays bare)");
-	i = menutable_item("main_text", 1);
+	const MenuItem *i = menutable_item("mw2coop_campaign", 0);
+	expect(i && !strcmp(i->name, "mw2coop_campaign_online"), "the Campaign page's first button");
+	expect(i && !strcmp(i->action, "\"play\" \"mouse_click\" ; \"exec\" \"mw2coop_host_menu\" ; "), "its script is the game's parsed form");
+	i = menutable_item("mw2coop_campaign", 1);
 	expect(i && !strcmp(i->text, "Custom join"), "an override replaces the text");
 	expect(i && !strcmp(i->action, "\"play\" \"mouse_click\" ; \"exec\" \"my_command\" ; \"setdvar\" \"credits\" 0 ; "), "an override replaces the action; a number stays bare");
-	expect(menutable_item("main_text", 3) == NULL, "an item that is not built in is ignored");
+	expect(menutable_item("mw2coop_campaign", 3) == NULL, "an item that is not built in is ignored");
 	i = menutable_item("mw2coop_lobbies", 3);
 	expect(i && !strcmp(i->action, "\"play\" \"mouse_click\" ; \"close\" \"self\" ; \"exec\" \"mw2coop_join_address\" ; "), "a popup row");
 	expect(menutable_item("mw2coop_lobbies", 4) == NULL, "a popup has four rows");

@@ -115,7 +115,7 @@ def mentions(keys):
                 j += 1
             text = " ".join(block)
             for section, key in keys:
-                if (section, key) in found:
+                if key not in text or (section, key) in found:  # (the plain search first: it is what makes this fast)
                     continue
                 m = re.search(r"(\[%s\]\s*%s\b|\b%s=)" % (re.escape(section), re.escape(key), re.escape(key)), text)
                 if not m:
@@ -195,7 +195,8 @@ def main():
     text = render()
     if "--check" in sys.argv:
         old = open(OUT, encoding="utf-8").read().replace(CR + NL, NL) if os.path.exists(OUT) else ""
-        if old != text:
+        where = re.compile(r"(`src/[^`:]+):\d+`")  # (a key whose line only moved is no news: any edit above it does that)
+        if where.sub(r"\1`", old) != where.sub(r"\1`", text):
             print("docs/settings-reference.md is out of date: run tools/gen_settings_reference.py")
             return 1
         return 0

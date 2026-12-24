@@ -39,10 +39,9 @@ for arch in x86_64 i686; do
 	echo "== $arch"
 	$OUT/updcore_test_$arch.exe selftest || fail=1
 done
-for z in $OUT/deflate*.zip $OUT/stored.zip "$@"; do
-	for arch in x86_64 i686; do
-		$OUT/updcore_test_$arch.exe zip "$z" > $OUT/mine.txt || { echo "FAIL unpack $z ($arch)"; fail=1; }
-		python -I - "$z" <<'PY' | tr -d '\r' > $OUT/python.txt
+one() { # one <archive> <folder for its answers>: 2. and 3. with one archive
+	z=$1; bad=0
+	python -I - "$z" <<'PY' | tr -d '\r' > $2/python.txt
 import hashlib, sys, zipfile
 z = zipfile.ZipFile(sys.argv[1])
 for i in z.infolist():
@@ -51,9 +50,25 @@ for i in z.infolist():
     d = z.read(i)
     print(hashlib.sha256(d).hexdigest(), len(d), i.filename)
 PY
-		sed 's/ (refused path)$//' $OUT/mine.txt | tr -d '\r' > $OUT/mine2.txt
-		if cmp -s $OUT/mine2.txt $OUT/python.txt; then echo "ok   $z ($arch): $(wc -l < $OUT/python.txt) files"; else echo "FAIL $z ($arch) differs from Python"; diff $OUT/mine2.txt $OUT/python.txt | head; fail=1; fi
+	[ -s $2/python.txt ] || { echo "FAIL $z: Python read no file in it"; bad=1; }
+	for arch in x86_64 i686; do
+		$OUT/updcore_test_$arch.exe zip "$z" > $2/mine.txt || { echo "FAIL unpack $z ($arch)"; bad=1; }
+		sed 's/ (refused path)$//' $2/mine.txt | tr -d '\r' > $2/mine2.txt
+		if cmp -s $2/mine2.txt $2/python.txt; then echo "ok   $z ($arch): $(wc -l < $2/python.txt) files"; else echo "FAIL $z ($arch) differs from Python"; diff $2/mine2.txt $2/python.txt | head; bad=1; fi
 	done
-	$OUT/updcore_test_x86_64.exe fuzz "$z" 1 300 || { echo "FAIL fuzz $z"; fail=1; }
+	$OUT/updcore_test_x86_64.exe fuzz "$z" 1 300 || { echo "FAIL fuzz $z"; bad=1; }
+	[ $bad = 0 ] && echo passed > $2/passed
+}
+# the archives side by side, each in a folder of its own (a minute one after another, most of it the damaged copies)
+n=0
+for z in $OUT/deflate*.zip $OUT/stored.zip "$@"; do
+	n=$((n + 1)); d=$OUT/run$n; rm -rf "$d"; mkdir -p "$d"
+	one "$z" "$d" > "$d/log.txt" 2>&1 &
+done
+wait
+i=0
+while [ $i -lt $n ]; do
+	i=$((i + 1)); cat "$OUT/run$i/log.txt"
+	[ -f "$OUT/run$i/passed" ] || fail=1
 done
 [ $fail = 0 ] && echo "updcore: all passed" || { echo "updcore: FAILED"; exit 1; }
