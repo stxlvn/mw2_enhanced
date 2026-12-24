@@ -26,6 +26,7 @@
 #include "log.h"
 #include "modtex.h"
 #include "settings.h"
+#include "startbox.h"
 #include "upscale.h"
 #include "window.h"
 #include "dx/stateprobe.h"
@@ -1125,6 +1126,7 @@ static IUnknown *make_d3d12_device_for_display(void)
 static IDirect3D9 *WINAPI create9_hook(UINT version)
 {
 	IDirect3D9 *d3d = NULL;
+	startbox_install(); // (the game's question about "optimal settings" comes later in the start)
 	window_fit_early(); // (the game's main thread before it makes its window: the window's size hook goes on here, window.c)
 	if (!use_ex && settings_d3d9on12()) { // experimental, the plain interface: the game's Direct3D 9 on top of Direct3D 12
 		HMODULE d3d9 = GetModuleHandleA("d3d9.dll");
