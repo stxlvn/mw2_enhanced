@@ -22,6 +22,7 @@
 #include "d3dcap.h"
 #include "game.h"
 #include "hook.h"
+#include "gpu.h"
 #include "log.h"
 #include "modtex.h"
 #include "settings.h"
@@ -826,8 +827,10 @@ static void log_adapter(IDirect3D9 *d3d, UINT adapter)
 {
 	D3DADAPTER_IDENTIFIER9 id;
 	memset(&id, 0, sizeof(id));
-	if (d3d && SUCCEEDED(IDirect3D9_GetAdapterIdentifier(d3d, adapter, 0, &id)))
+	if (d3d && SUCCEEDED(IDirect3D9_GetAdapterIdentifier(d3d, adapter, 0, &id))) {
 		log_printf("d3dcap: adapter %u is '%s' (vendor %04lx device %04lx, driver %s)", adapter, id.Description, (unsigned long)id.VendorId, (unsigned long)id.DeviceId, id.Driver);
+		gpu_card(id.VendorId, id.DeviceId, id.Description); // (the main menu offers a faster one: gpu.c)
+	}
 }
 
 // The game makes its full screen window at vid_xpos / vid_ypos, the place of its window in windowed mode (64-bit: the window parameters, rva 0x10d9a, take them whatever

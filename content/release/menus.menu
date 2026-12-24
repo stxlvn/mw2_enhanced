@@ -352,6 +352,23 @@ menuDef {
 	}
 }
 
+// The PC has a faster graphics card than the one the game runs on (src/gpu.c): use it? The question names both.
+menuDef {
+	name "mw2coop_gpu"
+	title "@MW2COOP_VIDEO_TITLE"
+	question "@MW2COOP_GPU_Q"
+	itemDef {
+		name "yes"
+		text "@MENU_YES"
+		action { play "mouse_click"; close self; exec "mw2coop_gpu_yes"; }
+	}
+	itemDef {
+		name "no"
+		text "@MENU_NO"
+		action { play "mouse_click"; close self; exec "mw2coop_gpu_no"; }
+	}
+}
+
 // Split screen lobby: each player's difficulty (the console game has one popup for each: popmenu_specialops_splitscreen_difficulty_p1 / _p2; its levels are the game's own 0-3)
 menuDef {
 	name "mw2coop_skill_p1"

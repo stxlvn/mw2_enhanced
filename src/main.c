@@ -14,6 +14,7 @@
 #include "d3dcap.h"
 #include "dx/natboot.h"
 #include "firewall.h"
+#include "gpu.h"
 #include "update.h"
 #include "devices.h"
 #include "console.h"
@@ -137,6 +138,7 @@ static DWORD WINAPI watcher(LPVOID unused)
 		addr_scratch_check("after steamnet_install");
 		firewall_install();
 		addr_scratch_check("after firewall_install");
+		gpu_install();
 		update_install(); // (asks GitHub for a newer release: [update] check)
 		ping_install();   // (the co-op markers' key: [input] ping_key)
 		shot_install();

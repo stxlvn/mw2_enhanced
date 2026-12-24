@@ -38,6 +38,7 @@
 #include "pads.h"
 #include "access.h"
 #include "firewall.h"
+#include "gpu.h"
 #include "update.h"
 #include "hook.h"
 #include "ctexts.h"
@@ -5929,6 +5930,7 @@ static void tick_f(void)
 #ifdef _WIN64
 	natguard_tick(lobby_ui == 1 && !campaign && !spec_split && !split_mode && !base[RVA_PARTY_ACTIVE]); // what became of the DirectX 11 / 12 renderer
 #endif
+	gpu_tick(lobby_ui == 1 && !campaign && !spec_split && !split_mode && !base[RVA_PARTY_ACTIVE]); // a faster graphics card than the one the game runs on
 	if (!campaign) {
 		InterlockedExchange(&my_ready, 0);
 		InterlockedExchange(&partner_ready, 0);

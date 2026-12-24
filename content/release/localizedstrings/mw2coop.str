@@ -549,6 +549,10 @@ REFERENCE           MW2COOP_VIDEO_LOST2_FMT
 LANG_ENGLISH        "The graphics card stopped responding twice\nwith DirectX %d. The game runs with DirectX 9 now.\nTo change it: Settings, Enhanced"
 LANG_RUSSIAN        "Видеокарта дважды перестала отвечать\nна DirectX %d. Теперь игра работает на DirectX 9.\nВернуть: «Настройки», Enhanced"
 
+REFERENCE           MW2COOP_GPU_FMT
+LANG_ENGLISH        "The game runs on %s.\nThis PC also has the faster %s.\nUse it? The game will restart."
+LANG_RUSSIAN        "Игра работает на %s.\nВ этом компьютере есть карта мощнее: %s.\nПерейти на неё? Игра перезапустится."
+
 REFERENCE           MW2COOP_UPDATE_CLOSE
 LANG_ENGLISH        "Close"
 LANG_RUSSIAN        "Закрыть"

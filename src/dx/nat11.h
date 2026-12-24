@@ -40,6 +40,7 @@ typedef struct {
 	unsigned desktop_w, desktop_h; // the monitor
 	char adapter[128];
 	unsigned vram_mb; // dedicated video memory of the adapter
+	unsigned vendor, device_id; // the adapter the device was made on (gpu.c)
 } nat_caps;
 
 // ------------------------------------------------------------------------------------------------------------------------------------------------------------------ before a device exists

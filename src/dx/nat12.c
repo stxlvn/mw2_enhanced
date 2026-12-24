@@ -1267,11 +1267,16 @@ static void fill_caps(nat_device *d)
 	c->desktop_w = (unsigned)GetSystemMetrics(SM_CXSCREEN);
 	c->desktop_h = (unsigned)GetSystemMetrics(SM_CYSCREEN);
 	IDXGIAdapter1 *ad = NULL;
-	if (SUCCEEDED(IDXGIFactory4_EnumAdapters1(d->factory, 0, &ad)) && ad) {
+	const LUID luid = ID3D12Device_GetAdapterLuid(d->dev); // the adapter the device was made on (a laptop's driver may give another one than the first of the list)
+	if (FAILED(IDXGIFactory4_EnumAdapterByLuid(d->factory, luid, &IID_IDXGIAdapter1, (void **)&ad)))
+		ad = NULL;
+	if (ad || (SUCCEEDED(IDXGIFactory4_EnumAdapters1(d->factory, 0, &ad)) && ad)) {
 		DXGI_ADAPTER_DESC1 desc;
 		if (SUCCEEDED(IDXGIAdapter1_GetDesc1(ad, &desc))) {
 			WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, c->adapter, sizeof(c->adapter), NULL, NULL);
 			c->vram_mb = (unsigned)(desc.DedicatedVideoMemory >> 20);
+			c->vendor = desc.VendorId;
+			c->device_id = desc.DeviceId;
 		}
 		IDXGIOutput *out = NULL;
 		if (SUCCEEDED(IDXGIAdapter1_EnumOutputs(ad, 0, &out)) && out) {

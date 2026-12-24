@@ -326,12 +326,20 @@ static void fill_caps(nat_device *d)
 	c->desktop_w = (unsigned)GetSystemMetrics(SM_CXSCREEN);
 	c->desktop_h = (unsigned)GetSystemMetrics(SM_CYSCREEN);
 	IDXGIAdapter *ad = NULL;
-	if (SUCCEEDED(IDXGIFactory_EnumAdapters(d->factory, 0, &ad)) && ad) {
+	IDXGIDevice *xd = NULL; // the adapter the device was made on (a laptop's driver may give another one than the first of the list)
+	if (SUCCEEDED(ID3D11Device_QueryInterface(d->dev, &IID_IDXGIDevice, (void **)&xd)) && xd) {
+		if (FAILED(IDXGIDevice_GetAdapter(xd, &ad)))
+			ad = NULL;
+		IDXGIDevice_Release(xd);
+	}
+	if (ad || (SUCCEEDED(IDXGIFactory_EnumAdapters(d->factory, 0, &ad)) && ad)) {
 		DXGI_ADAPTER_DESC desc;
-		if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc)))
+		if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc))) {
 			WideCharToMultiByte(CP_UTF8, 0, desc.Description, -1, c->adapter, sizeof(c->adapter), NULL, NULL);
-		if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc)))
 			c->vram_mb = (unsigned)(desc.DedicatedVideoMemory >> 20);
+			c->vendor = desc.VendorId;
+			c->device_id = desc.DeviceId;
+		}
 		IDXGIOutput *out = NULL;
 		if (SUCCEEDED(IDXGIAdapter_EnumOutputs(ad, 0, &out)) && out) {
 			DXGI_OUTPUT_DESC od;
