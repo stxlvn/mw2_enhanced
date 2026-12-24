@@ -111,7 +111,21 @@ Modern Warfare 2 Enhanced grows from a co-op mod into an improvement of the whol
 
 **Updates:** when a newer release is out, the main menu offers it. **Update** downloads it, checks its SHA-256, puts the files in place and restarts the game; your settings, saves and logs stay, and if anything goes wrong every file is put back. The request carries nothing about you but the mod's version. Settings → Enhanced → "Check for updates" turns it off. Update both PCs.
 
-> **Nightly builds:** every change of the code is published as the pre-release [nightly](https://github.com/stxlvn/mw2_enhanced/releases/tag/nightly). It is only compiled, not played: back up your `winmm.dll` and `mw2coop` folder, and expect bugs.
+> **Nightly builds:** every change of the code is published as the pre-release [nightly](https://github.com/stxlvn/mw2_enhanced/releases/tag/nightly). It is only compiled and run through the tests that need no game, not played: back up your `winmm.dll` and `mw2coop` folder, and expect bugs.
+
+<a id="verify"></a>
+<details>
+<summary>🔏 <b>Check that a nightly was built from this code</b></summary>
+
+GitHub signs each nightly archive and the `winmm.dll` in it: which commit it was built from, and by which run. With [GitHub's command line tool](https://cli.github.com) (signed in):
+
+```
+gh attestation verify mw2coop-nightly-<date>-<commit>.zip --repo stxlvn/mw2_enhanced
+```
+
+Only nightlies are signed, from the end of December 2026 on: the releases and the older nightlies give an error there. GitHub shows the SHA-256 of each archive next to it on the release's page.
+
+</details>
 
 **To uninstall:** delete `winmm.dll` and the `mw2coop` folder.
 
