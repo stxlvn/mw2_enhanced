@@ -3,12 +3,14 @@
 // into the exe found on the stack, then lets the exception go on as before (the game's own
 // handlers or Windows still decide what happens).
 #include <windows.h>
+#include <psapi.h>
 #include <stdint.h>
 #include <string.h>
 #include <tlhelp32.h>
 
 #include "crash.h"
 #include "game.h"
+#include "hang.h"
 #include "hook.h"
 #include "native.h"
 #include "natguard.h"
@@ -245,12 +247,29 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *info)
 	return EXCEPTION_CONTINUE_SEARCH;
 }
 
+// "module+offset" of an address in code (at most 48 characters). The name is read from the module list as another process would read it: GetModuleFileName waits for
+// the loader's lock, which a hung thread may hold.
+static int module_offset(char *out, uintptr_t at)
+{
+	MEMORY_BASIC_INFORMATION mbi;
+	WCHAR name[48];
+	if (!VirtualQuery((void *)at, &mbi, sizeof(mbi)) || mbi.Type != MEM_IMAGE)
+		return wsprintfA(out, "address %p", (void *)at);
+	if (!K32GetModuleBaseNameW(GetCurrentProcess(), (HMODULE)mbi.AllocationBase, name, 48))
+		lstrcpyW(name, L"?");
+	return wsprintfA(out, "%.32ls+%lx", name, (unsigned long)(at - (uintptr_t)mbi.AllocationBase));
+}
+
 // Return addresses into the exe among the first stack slots from sp (a rough call stack).
 static void stack_rvas(HANDLE out, const char *what, uintptr_t rip, const uintptr_t *sp, int slots)
 {
 	char line[1536];
-	int n = wsprintfA(line, "%s at %s %lx, stack rvas:", what, in_image(rip) ? "rva" : "address",
-			  (unsigned long)(in_image(rip) ? rip - image_base : rip));
+	int n = wsprintfA(line, "%s at ", what);
+	if (in_image(rip))
+		n += wsprintfA(line + n, "rva %lx", (unsigned long)(rip - image_base));
+	else
+		n += module_offset(line + n, rip);
+	n += wsprintfA(line + n, ", stack rvas:");
 	int found = 0;
 	for (int i = 0; i < slots && found < 48; i++) {
 		uintptr_t v = sp[i];
@@ -260,13 +279,8 @@ static void stack_rvas(HANDLE out, const char *what, uintptr_t rip, const uintpt
 		} else if (v > 0x10000 && n < (int)sizeof(line) - 60) { // code of another module (the Direct3D runtime, the driver): name+offset, to see what a stuck thread waits in
 			MEMORY_BASIC_INFORMATION mbi;
 			if (VirtualQuery((void *)v, &mbi, sizeof(mbi)) && mbi.Type == MEM_IMAGE && (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY))) {
-				char path[MAX_PATH];
-				DWORD len = GetModuleFileNameA((HMODULE)mbi.AllocationBase, path, sizeof(path));
-				const char *name = path;
-				for (DWORD k = 0; k < len; k++)
-					if (path[k] == '\\')
-						name = path + k + 1;
-				n += wsprintfA(line + n, " %s+%lx", len ? name : "?", (unsigned long)(v - (uintptr_t)mbi.AllocationBase));
+				line[n++] = ' ';
+				n += module_offset(line + n, v);
 				found++;
 			}
 		}
@@ -276,12 +290,47 @@ static void stack_rvas(HANDLE out, const char *what, uintptr_t rip, const uintpt
 	WriteFile(out, line, lstrlenA(line), &wrote, NULL);
 }
 
-// QA, for a hang: every other thread of the game, where it is and what called it, into
-// <game dir>\mw2coop\stacks.txt. A thread of its own runs it when <game dir>\mw2coop\dumpstacks
-// appears (and deletes that file); it takes no lock of the game's or the log's, which a hung game
-// may hold (the control thread stopped with it, 2026-10-24).
-static void dump_threads(HANDLE out)
+typedef struct {
+	DWORD id;
+	ULONGLONG used; // its processor time, 100 ns
+} thread_time_t;
+static ULONGLONG thread_used(HANDLE t)
 {
+	FILETIME made, gone, kernel, user;
+	if (!GetThreadTimes(t, &made, &gone, &kernel, &user))
+		return 0;
+	return (((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime) + (((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime);
+}
+static int thread_times(thread_time_t *list, int max)
+{
+	int n = 0;
+	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+	if (snap == INVALID_HANDLE_VALUE)
+		return 0;
+	THREADENTRY32 te = {.dwSize = sizeof(te)};
+	for (BOOL ok = Thread32First(snap, &te); ok && n < max; ok = Thread32Next(snap, &te)) {
+		HANDLE t = te.th32OwnerProcessID == GetCurrentProcessId() ? OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID) : NULL;
+		if (!t)
+			continue;
+		list[n++] = (thread_time_t){te.th32ThreadID, thread_used(t)};
+		CloseHandle(t);
+	}
+	CloseHandle(snap);
+	return n;
+}
+
+// For a hang: every other thread of the game, where it is and what called it: into mw2coop.log when the game has stopped by itself (hang.c), and into
+// <game dir>\mw2coop\stacks.txt when the QA asks for it (the file <game dir>\mw2coop\dumpstacks appears; it is deleted). A thread of its own runs it; it takes no
+// lock of the game's or the log's, which a hung game may hold (the control thread stopped with it, 2026-10-24).
+// tag: what each line begins with. main_thread: the thread to call that (0: none). busy_ms: over how long the threads' processor time is measured first (0: not at all).
+static void dump_threads(HANDLE out, const char *tag, DWORD main_thread, DWORD busy_ms)
+{
+	static thread_time_t before[256];
+	const int nbefore = busy_ms ? thread_times(before, 256) : 0;
+	const DWORD t0 = GetTickCount();
+	if (busy_ms)
+		Sleep(busy_ms);
+	const DWORD wall = GetTickCount() - t0;
 	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 	if (snap == INVALID_HANDLE_VALUE)
 		return;
@@ -290,9 +339,13 @@ static void dump_threads(HANDLE out)
 	for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
 		if (te.th32OwnerProcessID != pid || te.th32ThreadID == self)
 			continue;
-		HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, FALSE, te.th32ThreadID);
+		HANDLE t = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
 		if (!t)
 			continue;
+		int busy = -1;
+		for (int i = 0; i < nbefore && wall; i++)
+			if (before[i].id == te.th32ThreadID)
+				busy = (int)((thread_used(t) - before[i].used) / 100 / wall); // (100 ns to 0.01 ms: percent of one core)
 		// copy what is needed while it is suspended, write only after it runs again (it may hold a
 		// lock the writing needs)
 		static uintptr_t stack[1024];
@@ -312,8 +365,12 @@ static void dump_threads(HANDLE out)
 			ResumeThread(t);
 		}
 		if (rip) {
-			char what[64];
-			wsprintfA(what, "stacks: thread %lu", te.th32ThreadID);
+			char what[96];
+			int n = wsprintfA(what, "%s %lu", tag, te.th32ThreadID);
+			if (te.th32ThreadID == main_thread)
+				n += wsprintfA(what + n, " (the main thread)");
+			if (busy >= 0)
+				wsprintfA(what + n, ", %d%% busy,", busy);
 			stack_rvas(out, what, rip, stack, got);
 		}
 		CloseHandle(t);
@@ -327,7 +384,7 @@ static void dump_threads(HANDLE out)
 // DAT_00c3e85c = 1, DAT_00a961a4 = the answer of 0x4d3e70.
 static void dump_db_state(HANDLE out)
 {
-	if (game_is_iw4x()) {
+	if (game_is_iw4x() || !image_base) {
 		(void)out; // these addresses are the official build's; not mapped for the 1.0.159 exe
 		return;
 	}
@@ -379,6 +436,14 @@ static void abort_hook(void)
 }
 #endif
 
+void crash_threads_to(HANDLE out, const char *tag, DWORD main_thread, DWORD busy_ms)
+{
+	dump_threads(out, tag, main_thread, busy_ms);
+#ifndef _WIN64
+	dump_db_state(out);
+#endif
+}
+
 static char flag_path[MAX_PATH], out_path[MAX_PATH];
 
 static DWORD WINAPI watchdog(LPVOID arg)
@@ -386,15 +451,13 @@ static DWORD WINAPI watchdog(LPVOID arg)
 	(void)arg;
 	for (;;) {
 		Sleep(500);
+		hang_tick();
 		if (!DeleteFileA(flag_path))
 			continue;
 		HANDLE out = CreateFileA(out_path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, 0, NULL);
 		if (out == INVALID_HANDLE_VALUE)
 			continue;
-		dump_threads(out);
-#ifndef _WIN64
-		dump_db_state(out);
-#endif
+		crash_threads_to(out, "stacks: thread", 0, 0);
 		CloseHandle(out);
 	}
 	return 0;

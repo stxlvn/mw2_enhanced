@@ -39,6 +39,11 @@ void log_open(void)
 	log_file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
+void *log_file_handle(void)
+{
+	return log_file;
+}
+
 void log_raw(const char *text)
 {
 	if (log_file == INVALID_HANDLE_VALUE)

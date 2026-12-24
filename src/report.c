@@ -90,7 +90,7 @@ static char *read_tail(const char *path, unsigned max, int *out_len)
 	at.QuadPart = size.QuadPart - n;
 	SetFilePointerEx(h, at, NULL, FILE_BEGIN);
 	const int cap = (int)n + 65536;
-	char *buf = HeapAlloc(GetProcessHeap(), 0, cap);
+	char *buf = HeapAlloc(GetProcessHeap(), 0, cap + 1);
 	DWORD got = 0;
 	if (buf && !ReadFile(h, buf, n, &got, NULL))
 		got = 0;
@@ -107,6 +107,7 @@ static char *read_tail(const char *path, unsigned max, int *out_len)
 		if (!buf[i])
 			buf[i] = ' '; // (the partner's pieces travel as text)
 	*out_len = scrub(buf, len, cap);
+	buf[*out_len] = 0;
 	return buf;
 }
 
@@ -428,6 +429,11 @@ static DWORD WINAPI make_thread(LPVOID arg)
 	char *own = read_tail(file, OWN_LOG_MAX, &len);
 	if (own) {
 		zip_add(&z, "mw2coop.log", own, (uint32_t)len);
+		int hangs = 0;
+		for (const char *h = own; (h = strstr(h, "] HANG: the game has stopped")) != NULL; h++)
+			hangs++;
+		if (hangs)
+			snprintf(notes, sizeof(notes), "- mw2coop.log holds %d record(s) of the game not answering (search for HANG)\r\n", hangs);
 		HeapFree(GetProcessHeap(), 0, own);
 	} else
 		lstrcatA(notes, "- this PC's log could not be read\r\n");

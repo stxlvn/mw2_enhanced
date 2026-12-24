@@ -34,6 +34,7 @@
 #include "fonts.h"
 #include "scrdebug.h"
 #include "game.h"
+#include "hang.h"
 #include "pads.h"
 #include "access.h"
 #include "firewall.h"
@@ -5221,6 +5222,7 @@ void menus_poll(void)
 	game_dvar_raw("mapname", mapname, sizeof(mapname));
 	int ui_state = *(volatile int *)(base + RVA_UI_STATE);
 	console_com_maxfps_level_poll(v[0] == '1', ui_state, mapname);
+	hang_state(mapname, ui_state, *(volatile int *)(base + RVA_CLIENT_STATE), v[0] == '1');
 	rejoin_poll(ui_state, *(volatile int *)(base + RVA_CLIENT_STATE), v[0] == '1'); // (a network session's break: rejoin.c)
 	// menus_poll runs on the control thread during a level; tick_f deliberately does not.
 	// Record the local mission here so tick_f can detect its end as soon as the menus return.

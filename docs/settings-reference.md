@@ -5,7 +5,7 @@ comment, a hand-written note in `tools/settings_notes.txt`, or the comment in th
 rest are switches for testing and measuring (log more, force a path, skip a step) and are not meant for players. `[native]` is the split screen's section. A key is read at the start
 of the game or of a session (a few more often); change it in the file with the game closed.
 
-406 keys; 382 have a description from `settings.ini`, a note or a comment in the code, the other 24 a generic line (read the source line for those).
+407 keys; 383 have a description from `settings.ini`, a note or a comment in the code, the other 24 a generic line (read the source line for those).
 
 ## [chat]
 
@@ -109,7 +109,8 @@ of the game or of a session (a few more often); change it in the file with the g
 
 | Key | Default | What it does | Source |
 |---|---|---|---|
-| `crashdump` **ini** | `1` | crashdump: 1 (the default): when the game crashes, the mod writes a dump of the process (its threads' stacks and its modules, a few MB) to mw2coop\crash.dmp, next to mw2coop.log; send both with a crash report. Only the last crash's dump is kept. 0: no dump. | `src/crash.c:454` |
+| `crashdump` **ini** | `1` | crashdump: 1 (the default): when the game crashes, the mod writes a dump of the process (its threads' stacks and its modules, a few MB) to mw2coop\crash.dmp, next to mw2coop.log; send both with a crash report. Only the last crash's dump is kept. 0: no dump. | `src/crash.c:517` |
+| `hanglog` **ini** | `1` | hanglog: 1 (the default): when the game stops answering for 15 s (a minute while a level loads), the mod writes what each of its threads is doing into mw2coop.log (some 15 KB); wait about 20 s before you end a frozen game (over a minute on a loading screen), then send that log. 0: not. | `src/hang.c:131` |
 
 ## [native]
 

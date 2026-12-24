@@ -143,7 +143,7 @@ The host needs UDP port **28960** reachable from outside. The mod asks your rout
 
 No way to forward the port? Join through a **Steam invite**: when the host does not answer within 3 seconds, the join goes through Steam by itself, behind any router. Or use a shared VPN such as Radmin VPN: the host's game shows up in the partner's list, or the partner types the host's VPN address. The iw4x-sp client has no Steam path: use a VPN there.
 
-Something wrong? Open the pause menu → **Report a bug** and attach the zip to an [issue](https://github.com/stxlvn/mw2_enhanced/issues) ([how to write one](docs/reporting-issues.md)). If the join never gets through, see [below](#joining).
+Something wrong? Open the pause menu → **Report a bug** and attach the zip to an [issue](https://github.com/stxlvn/mw2_enhanced/issues) ([how to write one](docs/reporting-issues.md)). If the game froze, wait about 20 seconds before you end it (over a minute on a loading screen): the mod writes into its log what the game was doing, and the report made after the next start has it. If the join never gets through, see [below](#joining).
 
 <a id="known-issues"></a>
 ## ⚠️ Known issues

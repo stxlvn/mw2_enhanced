@@ -11,11 +11,13 @@ Before you write: look at the [known issues](../README.md#known-issues), the [ch
 3. **Where.** The mission name (as the game shows it, any language is fine) and the moment: "right after the first white screen", "when the helicopter crashes", "at the door breach in the shipyard". If you can, say how long into the mission and whether you had restarted from a checkpoint.
 4. **What happened, what you expected.** Two short sentences are enough. "I walk forward on my own and cannot go back" is a good sentence. "It's broken" is not.
 5. **Steps.** What you did, in order, from loading the mission. If it does not happen every time, say how often (for example "3 times out of 5").
-6. **The log.** Send `mw2coop\mw2coop.log` from the game folder, **from every PC that played**, right after the problem and **before you start the game again** (the file is replaced each time the game starts). Drag the file into the issue. It shows what both machines did, and it is the thing that most often finds the cause.
+6. **The log.** Send `mw2coop\mw2coop.log` from the game folder, **from every PC that played**, right after the problem (each start of the game writes on in the same file; past 5 MB the old part becomes `mw2coop.log.old`). Drag the file into the issue. It shows what both machines did, and it is the thing that most often finds the cause.
 7. **A video or screenshot** if the bug is something you see (a missing texture, a body in the wrong place, a stuck camera). Seconds before and after the problem help most.
 8. **Your setup**, if it could matter: Windows version, graphics card, windowed or full screen, a pad or keyboard and mouse.
 
 A crash: also say what was on screen and whether the game window closed or froze. The log of a crash holds the address of the fault; do not delete it. A crash also leaves `mw2coop\crash.dmp` (a dump of the process): attach it too (zip it if it is large).
+
+A freeze (the picture stands still, or Windows says that the game is not responding): **wait about 20 seconds before you end the game, and a bit over a minute if it froze on a loading screen.** After 15 seconds without an answer (a minute while a level loads) the mod writes what each part of the game was doing into `mw2coop.log` (the lines with `HANG`), and that is what finds the cause. Then end the game and send the log; **Report a bug** in the pause menu after the next start has it too.
 
 ## What to remove before you post
 

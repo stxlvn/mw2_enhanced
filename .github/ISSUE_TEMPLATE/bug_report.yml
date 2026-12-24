@@ -12,7 +12,8 @@ body:
         - **One problem per issue.** You can write in English or in Russian.
 
         ## The log is what finds the cause
-        Right after the problem, and **before you start the game again** (the file is replaced at every start), copy `mw2coop\mw2coop.log` from the game folder. Take it **from every PC that played** (host and client) and drag the files into the last box of this form.
+        Right after the problem, copy `mw2coop\mw2coop.log` from the game folder. Take it **from every PC that played** (host and client) and drag the files into the last box of this form.
+        The game **froze**? Wait about 20 seconds before you end it (over a minute on a loading screen): the mod then writes into the log what the game was doing.
 
         ## Remove before you post (everything here is public)
         - your Windows user name in folder paths: replace it with `<user>`;

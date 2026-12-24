@@ -13,6 +13,7 @@
 
 #include "access.h"
 #include "game.h"
+#include "hang.h"
 #include "log.h"
 #include "net.h"
 #include "netwatch.h"
@@ -1200,6 +1201,7 @@ static void note_long_message(const char *buf, int len, const struct sockaddr *f
 
 static int WINAPI my_recvfrom(SOCKET s, char *buf, int len, int flags, struct sockaddr *from, int *fromlen)
 {
+	hang_frame(); // (the game asks its socket in every turn of its main loop)
 	if (game_socket == INVALID_SOCKET)
 		learn_polled_socket(s);
 	if (s == game_socket)
