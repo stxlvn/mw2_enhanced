@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v1.8.5 (2026-12-25)
+
+The release notes: the changes since v1.8.4.
+
+- **Network co-op on a slow connection waits far less often**: in test pairs with a round trip of 400 to 500 ms (a far-away friend, a VPN) the players waited a third to two thirds of the time, now under 2 %.
+- **Network co-op: go on from a checkpoint with another partner**: a partner who does not have the save's checkpoint can get the file from the host in the lobby (64-bit game and iw4x-sp).
+- **Network co-op: fewer needless reloads.** A setting that differs between the two PCs no longer reloads the checkpoint, a failed mission reloads on both PCs even when packets are lost, and a level's own timer (the run to the submarine in Contingency) no longer sends you back to the start of the level.
+- **The Hornet's Nest: whoever runs ahead to the helicopter no longer falls past the rope ladder.**
+- **DirectX 11 / 12: when the renderer cannot start or the graphics card is lost, the game starts again by itself**, with DirectX 9 if need be, and the main menu says what happened.
+- **A game that freezes writes into the log what it was doing**: wait about 20 seconds before you end it (over a minute on a loading screen), then send the log.
+- **A PC with two graphics cards: the main menu offers the faster one.**
+- **The 32-bit game and iw4x-sp no longer ask about "optimal settings"** when only the processor was busy during the start.
+- **Fixed: a crash when a level started from the main menu**, on a PC that draws slowly.
+- **Better ambient occlusion on DirectX 11 / 12**, after Intel's XeGTAO (off by default): no more dark halos round people and weapons in front of a wall.
+- **Linux and Steam Deck: an install script.** Tested only with the iw4x-sp client in Linux inside Windows (WSL 2); the official games, a real Linux PC and a Steam Deck are not tested.
+
+Every change since v1.8.4 in detail:
+
 - **Linux and Steam Deck: an install script, and the mod knows when it runs under Wine.** `mw2coop-linux.sh` finds the game in the Steam libraries (Steam's own package, Flatpak, Snap, other disks), installs or updates the mod with its SHA-256 checked and switches it on in the game's Proton prefix; by hand it is the launch option `WINEDLLOVERRIDES="winmm=n,b" %command%`. Under Wine the log and the bug report name Wine and the Linux kernel, the report leaves out the player's Linux home folder and name, and the mod no longer says that the firewall lets the game through: Wine's stand-in for PowerShell always answers that all is well. Tested under Ubuntu's Wine and GE-Proton with both builds in a stand-in program (loading, log, updater's download and restart), and with the game itself in the iw4x-sp client under GE-Proton 11 in WSL 2: the menu, the films, S.S.D.D., and a network game with a Linux host and a Windows partner (62 s of the level, no divergence). The official games, a real Linux PC and a Steam Deck are not tested.
 - **Network co-op: a partner who does not have the save's checkpoint can get it from the host.** A save that goes on from a checkpoint could be continued only with the player it was made with; anyone else was offered a new game. Now the partner's lobby asks "Get the checkpoint file from <host>?", and after Yes the host's file comes over the game's own connection. It is taken only from the host of this session, only from the same build of the mod, and only when its SHA-256 is the one the host announced; the copy the partner had stays beside it. The 64-bit game and iw4x-sp (the official 32-bit game loads no checkpoints in co-op).
 - **Network co-op: forged packets from the partner's address are ignored.** Each PC gives its partner a random number for the session, and the partner ends every packet of the mod with it. A start, checkpoint, restart, chat or voice packet that somebody else sends from the same address (another PC behind the same router or VPN address) no longer gets through.
@@ -21,7 +39,7 @@
 - **"Enter an address" takes a name too** (a DDNS or VPN name instead of the numbers).
 - **The partner's lobby shows the host's settings**: friendly fire, "If not revived" and the change of looks, as dimmed rows.
 - **Both PCs' link figures in each log**: once a minute each PC writes how long it waited for the other and the round trip, and sends the line into the partner's log, so one player's report has both sides; beside it, how many packets and bytes a second it sends and gets. At each level the host's log also says how far behind the partner may fall before the host waits. The console command `mw2coop_steam_status` writes the state of the Steam path.
-- **Tests on GitHub on every change.** `python -I tools/run_tests.py` builds and runs the 22 checks that need no game, side by side, in about 15 seconds: the updater, the packet guard, the settings and menu readers, the generated files, and the DirectX 11 and 12 renderer, which draws and reads the pixels back. The new workflow `tests.yml` runs it on every push and pull request. The renderer's tests from November no longer linked and are up to date again. The mod in the game itself is still tested by hand.
+- **Tests on GitHub on every change.** `python -I tools/run_tests.py` builds and runs the 24 checks that need no game, side by side, in about 15 seconds: the updater, the packet guard, the settings and menu readers, the generated files, and the DirectX 11 and 12 renderer, which draws and reads the pixels back. The new workflow `tests.yml` runs it on every push and pull request. The renderer's tests from November no longer linked and are up to date again. The mod in the game itself is still tested by hand.
 - **Better ambient occlusion on DirectX 11 / 12 (Enhanced > Picture, off by default as before).** The setting now works after Intel's XeGTAO: for each pixel the mod looks how much of the sky the surface still sees, up to about a metre round it. The dark halos round people and weapons in front of a wall are gone, and corners, the ground under cars and foliage, which the old way left nearly flat at a distance, have their shade. It costs about as much as before (0.9 ms a frame at 1080p on DirectX 12, RTX 3060 laptop). The same strength can look darker in narrow places: set it lower if you like it lighter. It works with FSR 3 / DLSS upscaling (drawn before it), with MSAA and in both halves of the split screen.
 - **Nightly builds are signed by GitHub.** `gh attestation verify <file> --repo stxlvn/mw2_enhanced` tells whether an archive, or the `winmm.dll` from it, was built here and from which commit ([README](README.md#verify)).
 
