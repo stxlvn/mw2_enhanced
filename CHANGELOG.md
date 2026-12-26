@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Ultrawide screens (21:9, 32:9): nothing is stretched any more, on all three versions of the game.** The game knows three screen shapes, 4:3, 16:10 and 16:9, and counts every wider screen as 16:9. Found by a comparison with other wide-screen patches (COD-Ultrawide), measured in the game:
+  - **HUD, menus and texts** were drawn too wide in full screen and in the borderless mode, by a third at 21:9 and twice at 32:9. The game now gets the screen's own shape (`[display] wide_aspect=1`; `0` = the game's own way). A 4:3 or 16:10 you picked in the video options stays.
+  - **The view of the world on the 32-bit game and iw4x-sp** was stretched sideways on such a screen. The mod has corrected it on 64 bits since v1.0.0; on 32 bits it looked for the picture's size at a wrong address.
+  - **The films on the 32-bit game and iw4x-sp** were stretched too: the mod's fitting never found that version's film player. They are now 16:9 with black bars at the sides, as on 64 bits. On all versions the fitting could also stay off for a whole run by chance, when another library was being loaded at that moment of the start; fixed too.
+  - **The menus' background** reaches both edges of the screen: the soldier's picture stands at the right edge, and the clouds and the bands go across the whole width.
+  - A full-screen resolution of another shape than the monitor's (1024x768 on a 16:9 screen) no longer makes people too thin or too wide on 64 bits.
+
 ## v1.8.5 (2026-12-25)
 
 The release notes: the changes since v1.8.4.

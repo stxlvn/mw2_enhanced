@@ -40,6 +40,7 @@
 #include "padglyphs.h"
 #include "rawinput.h"
 #include "weaponfov.h"
+#include "widescreen.h"
 #include "inputlog.h"
 #include "loadprof.h"
 #include "rumble.h"
@@ -142,8 +143,6 @@ static uint8_t *base;
 #define WD_AIM_RANGE_ADS 0x430
 #define WD_AUTO_RANGE 0x428
 #define WEAPON_DEF(w) (((const uint8_t *(*)(int64_t))(base + XR(0x85850)))(w))
-#define RVA_RENDER_WIDTH XR(0x4113720) // the active render/backbuffer dimensions
-#define RVA_RENDER_HEIGHT XR(0x4113724)
 #define RVA_CG_ASPECT XR(0x43c640) // the cgame's aspect
 #define RVA_WAIT_ALPHA_SITE XR(0x94039)
 #define RVA_ENT_FLAGS XR(0x52c300) // the bit set of entities the snapshot transition flagged for the cleanup
@@ -225,8 +224,6 @@ static uint8_t *base;
 #define WD_AIM_RANGE_ADS 0x2e8
 #define WD_AUTO_RANGE 0x2e0
 #define WEAPON_DEF(w) (*(const uint8_t *const *)(base + XR(0x1669d08) + (size_t)(w) * 4)) // the table of weapon def pointers
-#define RVA_RENDER_WIDTH XR(0x1c8ed9c) // the active render/backbuffer dimensions
-#define RVA_RENDER_HEIGHT XR(0x1c8eda0)
 #define RVA_CG_ASPECT XR(0x35f018)
 #define RVA_WAIT_ALPHA_SITE 0x15ef17 // (a call site: hook_calls32 translates it)
 #define RVA_ENT_FLAGS XR(0x46b280)
@@ -496,13 +493,20 @@ static int bink_patch_module_import(HMODULE image, const char *symbol, void *rep
 
 static int bink_patch_import(const char *symbol, void *replacement, void **original)
 {
-	HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+	// The game's own module without the list: the list of modules cannot be read while another thread loads or frees one (ERROR_BAD_LENGTH, ERROR_PARTIAL_COPY), and one
+	// start in some ten had its films stretched for that (seen 2026-12-26: "Open 0, frame 1, Close 1"). The list is asked for again then.
+	int patched = bink_patch_module_import(GetModuleHandleA(NULL), symbol, replacement, original);
+	HANDLE snap = INVALID_HANDLE_VALUE;
+	for (int tries = 0; tries < 50 && snap == INVALID_HANDLE_VALUE; tries++) {
+		if (tries)
+			Sleep(2);
+		snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+	}
 	if (snap == INVALID_HANDLE_VALUE)
-		return 0;
+		return patched;
 	MODULEENTRY32 me;
 	memset(&me, 0, sizeof(me));
 	me.dwSize = sizeof(me);
-	int patched = 0;
 	if (Module32First(snap, &me)) {
 		do {
 			patched += bink_patch_module_import(me.hModule, symbol, replacement, original);
@@ -570,12 +574,19 @@ static void WINAPI bink_close_hook(void *handle)
 	}
 }
 
+// The 32-bit player exports its functions under their stdcall names (_BinkOpen@8). Until 2026-12-26 only the 64-bit names were looked for, so on the 32-bit game and
+// iw4x-sp no film was fitted: at 21:9 and 32:9 they were stretched over the whole screen.
+#ifdef _WIN64
+#define BINK_IMPORT(name, stack) name
+#else
+#define BINK_IMPORT(name, stack) "_" name "@" stack
+#endif
 static void bink_hooks_install(void)
 {
-	int open = bink_patch_import("BinkOpen", (void *)bink_open_hook, (void **)&bink_open_original);
-	int frame = bink_patch_import("BinkDoFrame", (void *)bink_do_frame_hook, (void **)&bink_do_frame_original);
-	int copy = bink_patch_import("BinkCopyToBuffer", (void *)bink_copy_to_buffer_hook, (void **)&bink_copy_to_buffer_original);
-	int close = bink_patch_import("BinkClose", (void *)bink_close_hook, (void **)&bink_close_original);
+	int open = bink_patch_import(BINK_IMPORT("BinkOpen", "8"), (void *)bink_open_hook, (void **)&bink_open_original);
+	int frame = bink_patch_import(BINK_IMPORT("BinkDoFrame", "4"), (void *)bink_do_frame_hook, (void **)&bink_do_frame_original);
+	int copy = bink_patch_import(BINK_IMPORT("BinkCopyToBuffer", "28"), (void *)bink_copy_to_buffer_hook, (void **)&bink_copy_to_buffer_original);
+	int close = bink_patch_import(BINK_IMPORT("BinkClose", "4"), (void *)bink_close_hook, (void **)&bink_close_original);
 	if (!open || (!frame && !copy) || !close)
 		log_printf("native: Bink 16:9 fitting unavailable: import hooks incomplete (Open %d, frame %d, Close %d)", open, frame + copy, close);
 }
@@ -3179,40 +3190,23 @@ static void begin_frame_hook(void)
 static unsigned cg_draw_count, hook_counts[8]; // QA counters: snapshot take, ps publish, server step, usercmd step, snapshot msg, server cmds
 static int ctx_on;
 
-// The engine's r_aspectRatio dvar selects a small set of display ratios. The cgame's FOV calculation
-// instead needs the actual active render dimensions, including arbitrary window sizes and ultrawide modes.
-static int cg_aspect_full_window_value(int width, int height, float *aspect)
-{
-	if (!aspect || width <= 0 || height <= 0)
-		return 0;
-	*aspect = (float)width / (float)height;
-	return 1;
-}
+// The engine's r_aspectRatio dvar selects a small set of display ratios. The cgame's FOV calculation instead needs the shape of the picture as the player sees it, any window size and
+// ultrawide screens included: widescreen_ratio (src/widescreen.c), the window's size in a window and the monitor's in full screen. (Until 2026-12-26 it was the game's resolution in full
+// screen too, so a resolution of another shape than the monitor's, shown stretched to the whole screen, was built for the unstretched picture: people too wide or too thin.)
 static void cg_aspect_apply_full_window(void)
 {
 	static int logged_width, logged_height, refused;
-	// iw4x-sp: XR() gives 0 for an address tools/gen_addr159.py could not map (the render size is one): base + 0 is the exe's "MZ" header, read
-	// as 9460301x9460301, which made the cgame's aspect 1.0 and stretched the view across the window (owner's screenshot, 2026-11-08). Then, or
-	// for a size no window has, the game's own aspect stays.
-	if (!RVA_RENDER_WIDTH || !RVA_RENDER_HEIGHT || !RVA_CG_ASPECT) {
+	if (!RVA_CG_ASPECT)
+		return;
+	int width, height;
+	const float aspect = widescreen_ratio(&width, &height);
+	if (!(aspect > 0.0f)) { // a build whose addresses are not known, or no picture yet: the game's own ratio stays
 		if (!refused) {
 			refused = 1;
-			log_printf("native: full-window aspect correction off: the render size's address is not known in this build");
+			log_printf("native: full-window aspect correction off: the picture's size is not known");
 		}
 		return;
 	}
-	int width = *(int *)(base + RVA_RENDER_WIDTH);
-	int height = *(int *)(base + RVA_RENDER_HEIGHT);
-	float aspect;
-	if (width < 160 || height < 120 || width > 16384 || height > 16384) {
-		if (refused != 2) {
-			refused = 2;
-			log_printf("native: full-window aspect correction skipped: render size %dx%d is not a window size", width, height);
-		}
-		return;
-	}
-	if (!cg_aspect_full_window_value(width, height, &aspect))
-		return;
 	*(float *)(base + RVA_CG_ASPECT) = aspect;
 	if (width != logged_width || height != logged_height) {
 		logged_width = width;

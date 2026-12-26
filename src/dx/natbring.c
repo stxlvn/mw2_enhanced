@@ -9,6 +9,7 @@
 #include "../natguard.h"
 #include "../settings.h"
 #include "../upscale.h"
+#include "../widescreen.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -391,7 +392,15 @@ int nbr_start(nbr *n, uint8_t *p)
 		RD_I32(e, 0x4113260) = 0;
 	}
 	RD_I32(e, 0x4113730) = RD_I32(p, 8);
-	ngs_display_globals(&n->ngs_, caps, RD_I32(p, 0xc) != 0, np.width, np.height, (unsigned)RD_I32(p, 0x18), (unsigned)RD_I32(p, 0x1c));
+	n->ngs_.wide_aspect = settings_wide_aspect();
+	nat_caps seen = *caps;
+	int windowed = RD_I32(p, 0xc) != 0, qa_w, qa_h;
+	if (widescreen_qa_desktop(&qa_w, &qa_h)) { // QA: a window that counts as full screen on such a monitor (src/widescreen.h)
+		windowed = 0;
+		seen.desktop_w = (unsigned)qa_w;
+		seen.desktop_h = (unsigned)qa_h;
+	}
+	ngs_display_globals(&n->ngs_, &seen, windowed, np.width, np.height, (unsigned)RD_I32(p, 0x18), (unsigned)RD_I32(p, 0x1c));
 	RD_I32(e, 0x4358e80) = (int32_t)np.width;
 	RD_I32(e, 0x4358e84) = (int32_t)np.height;
 	RD_PTR(e, 0x4358e78) = NULL;

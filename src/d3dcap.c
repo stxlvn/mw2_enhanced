@@ -27,6 +27,7 @@
 #include "modtex.h"
 #include "settings.h"
 #include "startbox.h"
+#include "widescreen.h"
 #include "upscale.h"
 #include "window.h"
 #include "dx/stateprobe.h"
@@ -1127,6 +1128,7 @@ static IDirect3D9 *WINAPI create9_hook(UINT version)
 {
 	IDirect3D9 *d3d = NULL;
 	startbox_install(); // (the game's question about "optimal settings" comes later in the start)
+	widescreen_install(); // (the ratio the game picks for its picture at each video start, from the first one on: widescreen.c)
 	window_fit_early(); // (the game's main thread before it makes its window: the window's size hook goes on here, window.c)
 	if (!use_ex && settings_d3d9on12()) { // experimental, the plain interface: the game's Direct3D 9 on top of Direct3D 12
 		HMODULE d3d9 = GetModuleHandleA("d3d9.dll");

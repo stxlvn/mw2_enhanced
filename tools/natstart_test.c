@@ -1,4 +1,5 @@
 // Test of src/dx/natstart.c on synthetic game memory.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -80,6 +81,30 @@ int main(void)
 	CHECK(F32(exe, 0x4113738) == 1.3333f, "auto aspect 4:3");
 	ngs_display_globals(&s, &c, 0, 1024, 768, 1024, 768); // full screen takes the monitor's ratio (16:9)
 	CHECK(F32(exe, 0x4113738) == 1.7777f && F32(exe, 0x4113740) > 0.99f && F32(exe, 0x4113740) < 1.01f, "full screen: aspect of the monitor (%g, %g)", F32(exe, 0x4113738), F32(exe, 0x4113740));
+	{ // a screen wider than 16:9: the game's own way (a pixel of 0.5 at 32:9, the HUD twice as wide), and with [display] wide_aspect the screen's ratio (a pixel of 1)
+		nat_caps wide = c;
+		wide.desktop_w = 5120;
+		wide.desktop_h = 1440;
+		F32(exe, 0x385a88) = 16.0f / 9.0f;
+		ngs_display_globals(&s, &wide, 0, 5120, 1440, 5120, 1440);
+		CHECK(F32(exe, 0x4113738) == 16.0f / 9.0f && fabsf(F32(exe, 0x4113740) - 0.5f) < 0.001f, "32:9, the game's own way (%g, pixel %g)", F32(exe, 0x4113738), F32(exe, 0x4113740));
+		s.wide_aspect = 1;
+		ngs_display_globals(&s, &wide, 0, 5120, 1440, 5120, 1440);
+		CHECK(fabsf(F32(exe, 0x4113738) - 32.0f / 9.0f) < 0.001f && fabsf(F32(exe, 0x4113740) - 1.0f) < 0.001f && fabsf(F32(exe, 0x411373c) - 1.0f) < 0.001f, "32:9 full screen (%g, pixel %g %g)",
+		      F32(exe, 0x4113738), F32(exe, 0x411373c), F32(exe, 0x4113740));
+		ngs_display_globals(&s, &wide, 0, 1920, 1080, 1920, 1080); // a 16:9 resolution shown on the whole 32:9 monitor
+		CHECK(fabsf(F32(exe, 0x4113738) - 32.0f / 9.0f) < 0.001f, "32:9 monitor, 16:9 resolution (%g)", F32(exe, 0x4113738));
+		ngs_display_globals(&s, &wide, 1, 1280, 720, 1280, 720); // a 16:9 window on it
+		CHECK(F32(exe, 0x4113738) == 16.0f / 9.0f && F32(exe, 0x4113740) == 1.0f, "a 16:9 window on a 32:9 monitor (%g)", F32(exe, 0x4113738));
+		ngs_display_globals(&s, &c, 1, 1720, 720, 1720, 720); // a 21:9 window on a 16:9 monitor
+		CHECK(fabsf(F32(exe, 0x4113738) - 1720.0f / 720.0f) < 0.001f && F32(exe, 0x4113740) == 1.0f && fabsf(F32(exe, 0x411373c) - 1.0f) < 0.001f, "a 21:9 window (%g)", F32(exe, 0x4113738));
+		ngs_display_globals(&s, &c, 1, 1024, 768, 1024, 768);
+		CHECK(F32(exe, 0x4113738) == 1.3333f, "4:3 stays with wide_aspect (%g)", F32(exe, 0x4113738));
+		dvar_aspect[4] = 1;
+		ngs_display_globals(&s, &wide, 0, 5120, 1440, 5120, 1440);
+		CHECK(F32(exe, 0x4113738) == 1.3333f, "a 4:3 picked in the options stays (%g)", F32(exe, 0x4113738));
+		s.wide_aspect = 0;
+	}
 	dvar_aspect[4] = 2;
 	ngs_display_globals(&s, &c, 1, 1280, 720, 1280, 720);
 	CHECK(F32(exe, 0x4113738) == 1.6f, "forced 16:10");

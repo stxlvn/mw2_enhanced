@@ -8,6 +8,7 @@
 typedef struct {
 	uint8_t *exe;                                  // the game's image base
 	void (*set_aspect_dvar)(void *dvar, int flag); // 0x26d800 (the game's own function, called with the dvar at rva 0x1325c38)
+	int wide_aspect;                               // a screen wider than 16:9 gets its own ratio (src/widescreen.h); 0: the game's choice
 } ngs;
 
 // 0xef10: the capability globals and the depth / render-target format decision (the success case: hardware depth textures)

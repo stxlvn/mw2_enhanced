@@ -57,7 +57,7 @@
 - ⚡ **Faster level loads**: a level loaded again opens about a fifth faster.
 - 🔫 **cg_weaponFov**: the weapon keeps its normal size however wide you set the view.
 - ⌨️ **A developer console** on the `~` key, with search, Tab completion and pinned variables.
-- 🧾 **The HUD stays on the screen** while a subtitle shows, and on ultrawide monitors the menus stay off the far edges.
+- 🧾 **The HUD stays on the screen** while a subtitle shows, and on ultrawide monitors (21:9, 32:9) the view, the HUD, the menus and the films keep their proportions.
 - 🔭 **Upscalers and new renderers** (experimental, off by default, 64-bit): AMD FSR 3, NVIDIA DLSS, and DirectX 11 and 12 with HDR and low latency. [More](#upscalers).
 - 🔤 **Fonts closer to the English original** and corrected lines in the Russian game.
 - 🔊 **The 64-bit game's own bugs**: rooms echo and the scenes' sound filters work again, the music goes on after a checkpoint instead of starting over, and swapping the flare for a weapon on the floor in Whiskey Hotel no longer drops to the menu.

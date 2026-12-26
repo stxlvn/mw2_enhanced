@@ -41,6 +41,7 @@ static int darktitle_on = 1;
 static int window_fit_on = 1;
 static int marker_distance_on = 1;
 static int safearea_on = 1;
+static int wide_aspect_on = 1;
 static int hwgamma_on = 1;
 static int unlinkguard_on = 1;
 static int hotguards_on = 1;
@@ -272,6 +273,7 @@ void settings_load(void)
 	window_fit_on = GetPrivateProfileIntA("display", "window_fit", 1, path) != 0;
 	marker_distance_on = GetPrivateProfileIntA("display", "marker_distance", 1, path) != 0;
 	safearea_on = GetPrivateProfileIntA("display", "safearea_auto", 1, path) != 0;
+	wide_aspect_on = GetPrivateProfileIntA("display", "wide_aspect", 1, path) != 0;
 	hwgamma_on = GetPrivateProfileIntA("display", "hwgamma", 1, path) != 0;
 	unlinkguard_on = GetPrivateProfileIntA("native", "unlinkguard", 1, path) != 0;
 	hotguards_on = GetPrivateProfileIntA("native", "hotguards", 1, path) != 0;
@@ -433,6 +435,11 @@ int settings_marker_distance(void)
 int settings_safearea(void)
 {
 	return safearea_on;
+}
+
+int settings_wide_aspect(void)
+{
+	return wide_aspect_on;
 }
 
 int settings_hwgamma(void)

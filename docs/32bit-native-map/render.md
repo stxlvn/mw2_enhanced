@@ -157,13 +157,13 @@ are wrong or incomplete (see the end).
 ## Video globals (native.c video_push / video_pop, mode 9 only; cgame aspect and pixel aspect also used in modes 7, 8 and 10)
 | global | 64-bit rva | 32-bit VA (rva) | evidence |
 |---|---|---|---|
-| render width | 0x4113720 | 0x1c8ed9c (0x108ed9c) | 64 8210 `iVar2 = DAT_144113720` and 32 0x507b10 `iVar1 = DAT_01c8ed9c`, used as `x*w/divisor`; 32 writer 0x50a4f0 `DAT_01c8ed9c = in[0x14]` (64: 10550 `DAT_144113720 = param_1[3]`) |
-| render height ("h1") | **0x4113724** | **0x1c8eda0** (0x108eda0) | same code, y: `param_1[1]*h/divisor` |
+| render width | 0x4113720 | 0x1c8ed9c (rva 0x188ed9c) | 64 8210 `iVar2 = DAT_144113720` and 32 0x507b10 `iVar1 = DAT_01c8ed9c`, used as `x*w/divisor`; 32 writer 0x50a4f0 `DAT_01c8ed9c = in[0x14]` (64: 10550 `DAT_144113720 = param_1[3]`) |
+| render height ("h1") | **0x4113724** | **0x1c8eda0** (rva 0x188eda0) | same code, y: `param_1[1]*h/divisor` |
 | window width divisor | 0x4113728 | 0x1c8eda4 | same |
-| window height ("h2") | **0x411372c** | **0x1c8eda8** (0x108eda8) | same; both write the 4 values together (64: 10550 lines `DAT_144113720..2c`; 32: 0x50a4f0) |
+| window height ("h2") | **0x411372c** | **0x1c8eda8** (rva 0x188eda8) | same; both write the 4 values together (64: 10550 lines `DAT_144113720..2c`; 32: 0x50a4f0) |
 | renderer viewport height ("h3") | **0x4358e84** (struct 0x4358e78: x, y, w, h) | **0x2163b28** (struct 0x2163b1c: x, y, w, h) | 64 0x453c0 `_DAT_144358e78 = 0; ...e80 = DAT_144113728; DAT_144358e84 = DAT_14411372c`; 32 0x539680 `DAT_02163b1c = 0; b20 = 0; b24 = DAT_01c8eda4; b28 = DAT_01c8eda8` |
-| aspect ("a[0]") | **0x4113738** | **0x1c8edb4** (0x108edb4) | 64 10550 sets it from a switch on dvar `r_aspectRatio` (constants 4/3, 16/10, 16/9) then `pixel = height*aspect/width`; 32 0x50a4f0 same switch; image holds 1.7778 |
-| pixel aspect ("a[1]", [native] pixelaspect) | **0x411373c** | **0x1c8edb8** (0x108edb8) | `_DAT_01c8edb8 = aspect*h/w` in 0x50a4f0 (64: `_DAT_14411373c = DAT_144113724*DAT_144113738/DAT_144113720`); the two floats are adjacent in both, so the 8-byte `memcpy` of mode 7 carries over |
+| aspect ("a[0]") | **0x4113738** | **0x1c8edb4** (rva 0x188edb4) | 64 10550 sets it from a switch on dvar `r_aspectRatio` (constants 4/3, 16/10, 16/9) then `pixel = height*aspect/width`; 32 0x50a4f0 same switch; image holds 1.7778 |
+| pixel aspect ("a[1]", [native] pixelaspect) | **0x411373c** | **0x1c8edb8** (rva 0x188edb8) | `_DAT_01c8edb8 = aspect*h/w` in 0x50a4f0 (64: `_DAT_14411373c = DAT_144113724*DAT_144113738/DAT_144113720`); the two floats are adjacent in both, so the 8-byte `memcpy` of mode 7 carries over |
 | next float (64 0x4113740) | | 0x1c8edbc | not used by native.c |
 - video setup function (64: rva 0x10550): 32-bit VA **0x50a4f0**, register convention (EAX = pointer to the video mode struct, no stack arguments); not hooked by native.c.
 - confidence: verified

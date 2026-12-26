@@ -54,6 +54,7 @@
 #include "missions.h"
 #include "menutable.h"
 #include "logo.h"
+#include "widescreen.h"
 #include "settings.h"
 #include "upnp.h"
 #include "menus.h"
@@ -377,8 +378,11 @@ void menus_find_text(const char *needle)
 			const char *mtn = mat && !IsBadReadPtr(mat, 8) ? *(const char **)mat : NULL;
 			if (mtn && IsBadStringPtrA(mtn, 40))
 				mtn = NULL;
-			if ((nm && ci_has(nm, needle)) || (tx && ci_has(tx, needle)) || (mtn && ci_has(mtn, needle)))
-				log_printf("menus: found in %s[%d]: name '%s' text '%s' material '%s'", mn ? mn : "?", i, nm ? nm : "-", tx ? tx : "-", mtn ? mtn : "-");
+			if ((nm && ci_has(nm, needle)) || (tx && ci_has(tx, needle)) || (mtn && ci_has(mtn, needle))) {
+				const float *r = (const float *)(items[i] + ITEM_RECT);
+				log_printf("menus: found in %s[%d]: name '%s' text '%s' material '%s' rect %g %g %g %g align %d/%d", mn ? mn : "?", i, nm ? nm : "-", tx ? tx : "-", mtn ? mtn : "-", r[0], r[1], r[2], r[3],
+					   items[i][ITEM_RECT_ALIGN_H], items[i][ITEM_RECT_ALIGN_V]);
+			}
 		}
 	}
 }
@@ -809,6 +813,119 @@ static int is_selection_logo(const char *name)
 {
 	return name && (!strcmp(name, "logo_cod2") || !strcmp(name, "mw2coop_logo_original") ||
 		!strcmp(name, "mw2coop_logo_enhanced"));
+}
+
+// The menus' backdrop on a screen wider than 16:9. Two of its layers are made for 16:9 exactly: the soldier's picture (854 units in the middle, 480 to the screen's height; it fades out to
+// the left and ends hard at its right edge) and the two moving layers of clouds (1708 wide, going round every 854 from -107, the left edge of a 16:9 screen). Wider, the picture's right
+// edge and the clouds' ends stood in the open as upright lines. The picture goes to the screen's right edge, its size kept; the clouds and their round grow to the screen's width, and so do
+// the bands and panels that go from edge to edge at 16:9 (the difficulty question's, with their shadows). The numbers are changed in the game's own items (no pointer is), so they are put to the new width after a change of the resolution too.
+// (backdrop_numbers: the whole numbers in an item's position expressions: from[k] becomes to[k]; with to NULL only counted)
+static int backdrop_numbers(const uint8_t *it, const int *from, const int *to, int pairs)
+{
+	const int exps = *(const int *)(it + ITEM_FLOAT_EXP_COUNT);
+	const uint8_t *fexp = *(uint8_t *const *)(it + ITEM_FLOAT_EXPS);
+	int found = 0;
+	for (int k = 0; fexp && k < exps && k < 16; k++) {
+		const uint8_t *st = *(uint8_t *const *)(fexp + FLOAT_EXP_SIZE * k + FLOAT_EXP_STATEMENT);
+		uint8_t *entries = st ? *(uint8_t *const *)(st + STATEMENT_ENTRIES) : NULL;
+		const int tokens = st ? *(const int *)st : 0;
+		for (int e = 0; entries && e < tokens && e < 64; e++) {
+			uint8_t *at = entries + EXP_ENTRY_SIZE * e;
+			if (*(const int *)at != 1 || *(const int *)(at + EXP_ENTRY_OP) != 0)
+				continue;
+			int *v = (int *)(at + EXP_ENTRY_VALUE);
+			for (int p = 0; p < pairs; p++) {
+				if (*v != from[p])
+					continue;
+				found++;
+				if (to)
+					*v = to[p];
+				break;
+			}
+		}
+	}
+	return found;
+}
+static void wide_backdrop_tick(void)
+{
+	static int last_round = 854, last_left = 107, on;
+	static float last_band = 854.0f;
+	static float last_units;
+	static uintptr_t last_sum;
+	float units = widescreen_units();
+	if (!(units > 0.0f))
+		return;
+	if (units < 854.5f) {
+		if (!on)
+			return; // (16:9 and narrower: the game's own numbers)
+		units = 854.0f;
+	}
+	uint8_t *ui = base + RVA_UI_CONTEXT;
+	const int count = *(int *)(ui + UI_MENU_COUNT);
+	uint8_t **menus = (uint8_t **)(ui + UI_MENUS);
+	uintptr_t sum = (uintptr_t)count;
+	for (int m = 0; m < count && m < UI_MAX_MENUS; m++)
+		sum = sum * 31 + (uintptr_t)menus[m] + (menus[m] ? (uintptr_t)*(uint8_t ***)(menus[m] + MENU_ITEMS) : 0);
+	if (sum == last_sum && units == last_units)
+		return;
+	last_sum = sum;
+	last_units = units;
+	const int round = units > 854.0f ? (int)ceilf(units) + 1 : 854;
+	int left = units > 854.0f ? (int)ceilf((units - 640.0f) * 0.5f) : 107;
+	left += left == 854; // (one number for both would be taken for the other the next time)
+	const float band = units > 854.0f ? units + 1.0f : 854.0f;
+	int pictures = 0, clouds = 0, bands = 0;
+	for (int m = 0; m < count && m < UI_MAX_MENUS; m++) {
+		if (!menus[m])
+			continue;
+		const int n = *(int *)(menus[m] + MENU_ITEM_COUNT);
+		uint8_t **items = *(uint8_t ***)(menus[m] + MENU_ITEMS);
+		for (int i = 0; items && i < n && i < 1024; i++) {
+			uint8_t *it = items[i];
+			if (!it)
+				continue;
+			float *rect = (float *)(it + ITEM_RECT), *client = (float *)(it + ITEM_RECT_CLIENT_Y - 4);
+			const float w = fabsf(rect[2]), x = rect[0];
+			const int side = w == 64.0f && it[ITEM_RECT_ALIGN_H] == 2 ? (x == last_band * 0.5f) - (x == last_band * -0.5f - 64.0f) : 0; // a band's shadow beyond its right (1) or left (-1) end
+			if (w != 854.0f && w != last_band && w != 1708.0f && w != 2.0f * (float)last_round && !side)
+				continue;
+			const char *mat = item_material_name(it);
+			if (side) {
+				if (!strncmp(mat, "drop_shadow_", 12)) {
+					rect[0] = side > 0 ? band * 0.5f : band * -0.5f - 64.0f;
+					client[0] += rect[0] - x;
+				}
+				continue;
+			}
+			const size_t len = strlen(mat);
+			if (!strncmp(mat, "mw2_main_", 9) && len > 6 && !strcmp(mat + len - 6, "_image")) {
+				if (it[ITEM_RECT_ALIGN_H] != 2 || w != 854.0f || rect[3] != 480.0f)
+					continue;
+				rect[0] = units > 854.0f ? units * 0.5f - 853.5f : -427.0f;
+				client[0] += rect[0] - x; // (its own numbers may count from the middle of the 640 x 480 area: set_rect)
+				pictures++;
+			} else if (it[ITEM_RECT_ALIGN_H] == 2 && x == rect[2] * -0.5f && (w == 854.0f || w == last_band)) {
+				const char *text = *(const char **)(it + ITEM_TEXT);
+				if ((text && *text) || *(void **)(it + ITEM_TEXT_EXP) || !strcmp(mat, "victory_iw4")) // (a line of text keeps its place; the last is a picture of its own)
+					continue;
+				rect[0] = band * -0.5f;
+				client[0] += rect[0] - x;
+				rect[2] = client[2] = band;
+				bands++;
+			} else if (!strcmp(mat, "mw2_main_cloud_overlay") || (!strncmp(mat, "mw2_popup_bg_fog", 16) && backdrop_numbers(it, (const int[]){300}, NULL, 1))) {
+				// (the second: the mist in the band of the difficulty question, "0 - (854 - 300) * 0.5 - t * 854" from the window's left edge; a small window's mist has no 300 and is wide enough)
+				rect[2] = client[2] = copysignf(2.0f * (float)round, client[2]);
+				rect[3] = client[3] = copysignf(480.0f * (float)round / 854.0f, client[3]);
+				backdrop_numbers(it, (const int[]){854, last_round, 107, last_left}, (const int[]){round, round, left, left}, 4);
+				clouds++;
+			}
+		}
+	}
+	on = units > 854.0f;
+	last_round = round;
+	last_left = left;
+	last_band = band;
+	log_printf("menus: the backdrop is laid out for a screen %.0f units wide (16:9: 853): %d pictures, %d layers of clouds, %d bands", (double)units, pictures, clouds, bands);
 }
 
 // The About page (menus.menu, menuDef "mw2coop_about"): a page of its own, made from a copy of the game's main menu. From the top: the logo centered in the header, the credits
@@ -5848,6 +5965,7 @@ static void tick_f(void)
 	picking_tick();
 	unlock_missions_tick();
 	find_tick();
+	wide_backdrop_tick(); // (after the mod's own pages are there: they are copies of the game's)
 	addr_scratch_check("in the menu tick's patches");
 	steamnet_tick(InterlockedCompareExchange(&join_began, 0, 0) != 0);
 	int campaign = campaign_lobby();

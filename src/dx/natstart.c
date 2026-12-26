@@ -1,4 +1,5 @@
 #include "natstart.h"
+#include "../widescreen.h"
 
 #include <math.h>
 #include <string.h>
@@ -83,6 +84,8 @@ void ngs_display_globals(ngs *s, const nat_caps *c, int windowed, unsigned width
 	}
 	if (s->set_aspect_dvar)
 		s->set_aspect_dvar(RP(e, G_ASPECT_FLAG_DVAR), changed);
+	if (s->wide_aspect)
+		WF(e, G_ASPECT, windowed == 0 && c->desktop_w > 0 && c->desktop_h > 0 ? widescreen_pick(RF(e, G_ASPECT), (int)c->desktop_w, (int)c->desktop_h) : widescreen_pick(RF(e, G_ASPECT), (int)win_w, (int)win_h));
 	WF(e, G_PIX_X, (float)win_h * RF(e, G_ASPECT) / (float)win_w);
 	WF(e, G_PIX_Y, windowed == 0 ? (float)c->desktop_h * RF(e, G_ASPECT) / (float)c->desktop_w : RF(e, C_ONE));
 }
